@@ -1,0 +1,13 @@
+*.apk
+*.idsig
+*.dex
+*.png
+dumped_dex/
+jadx*/
+playstore_apks/
+playstore_base_src/
+test_smali*/
+unpacked*/
+*.log
+puretube_web/node_modules/
+.superpowers/
