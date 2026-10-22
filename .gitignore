@@ -11,3 +11,4 @@ unpacked*/
 *.log
 puretube_web/node_modules/
 .superpowers/
+.playwright-cli/
