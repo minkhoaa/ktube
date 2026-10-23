@@ -83,6 +83,25 @@
   * **Sửa lỗi chính tả từ khóa (Typo Correction - P2)**: Tự động trích xuất `correctedQuery` từ YouTube (ví dụ: `pythn progrming` $\rightarrow$ `python programming`) và hiển thị banner "Có phải bạn muốn tìm..." có thể bấm để tìm kiếm ngay.
   * **Nhận diện từ đồng nghĩa & Phân loại ý định (P2)**: Module `searchIntelligence.ts` ánh xạ từ đồng nghĩa song ngữ Việt - Anh (nhạc $\leftrightarrow$ lofi/remix, phim $\leftrightarrow$ trailer/movie, v.v.) và nhận diện intent Live / Shorts.
 
+#### 6. Phân Hệ Trang Chủ & Gợi Ý Cá Nhân Hóa (Home & Discovery - P0, P1, P2):
+* **Cốt lõi & Trải nghiệm Nền tảng (P0)**:
+  * **Lưới video Responsive**: Tự động co giãn 2-4 cột tùy kích thước màn hình, tích hợp Singleton `thumbnailObserver` lazy-load ảnh thumbnail, hiển thị đầy đủ thời lượng, số lượt xem, thời gian đăng tải, tên kênh và avatar.
+  * **Phân loại Nội dung phong phú**: Hỗ trợ xem `Mới tải lên` (`sort_by: upload_date`), `Phổ biến` (`sort_by: view_count`), và danh mục theo chủ đề.
+  * **Cuộn vô tận thực sự (Infinite Scroll)**: Backend BFF tích hợp continuation token từ InnerTube (`yt.search.getContinuation()`), lưu instance trên `continuationCache` (TTL 15 phút) để tự động nạp tiếp 20 video mỗi lần cuộn xuống đáy không trùng lặp.
+  * **Xem trước khi rê chuột (400ms Hover Preview)**: Tự động kích hoạt luồng video xem trước tắt tiếng (240p/360p siêu nhẹ với Hls.js level 0) sau 400ms debounce, có thanh tiến trình preview mini 10 giây; giải phóng RAM và stream buffer ngay khi chuột rời thẻ.
+  * **Điều hướng linh hoạt**: Bấm thẻ video mở player; bấm vào avatar hoặc tên kênh chuyển hướng ngay sang trang chi tiết kênh (`ChannelPage`).
+* **Cá nhân hóa Cục bộ & Kiểm soát Nội dung (P1)**:
+  * **Hàng ngang "Tiếp tục xem" (Continue Watching Shelf)**: Băng cuộn ngang ở đầu Feed hiển thị các video xem dở ($5\% \le \text{tiến trình} < 95\%$), thanh đỏ tiến độ chính xác đến từng giây, thời gian còn lại (ví dụ "Còn 04:30") và nút Resume phát tiếp tức thì.
+  * **Menu ngữ cảnh 3 chấm ($\vdots$)**:
+    * 🚫 **"Không quan tâm"**: Ẩn thẻ video khỏi giao diện ngay lập tức với animation thu nhỏ mượt mà, lưu vào blacklist cục bộ.
+    * ⛔ **"Không đề xuất kênh này"**: Ẩn toàn bộ video của kênh này khỏi feed vĩnh viễn.
+    * 🔄 **Toast Hoàn tác (Undo)**: Hiển thị thông báo nổi ở góc màn hình cho phép hoàn tác lại hành động ẩn video/kênh nếu lỡ bấm nhầm.
+  * **Khám phá theo nhóm nội dung lớn**: Các endpoint `/api/explore` và chips chuyên biệt cho `Âm nhạc`, `Trò chơi`, `Tin tức`, `Trực tiếp`.
+  * **Thanh Topic Chips nâng cao**: Hỗ trợ cuộn ngang với nút trượt Trái/Phải (`‹` và `›`), kết hợp các danh mục chính cùng các chips chủ đề động sinh ra từ sở thích người dùng.
+* **Bộ Gợi Ý Thông Minh 100% Client-Side (P2)**:
+  * **Discovery Engine (`discoveryEngine.ts`)**: Tính điểm sở thích có time-decay ($e^{-\Delta t / 7\text{d}}$), cộng điểm Like, phạt điểm "Không quan tâm"/chặn kênh mà không bao giờ gửi lịch sử lên server (bảo vệ quyền riêng tư tuyệt đối).
+  * **Tỷ lệ phối trộn cân bằng (Feed Interleaving)**: Đan xen ~40% cá nhân hóa (kênh đăng ký + chủ đề yêu thích), ~35% thịnh hành/phổ biến, và ~25% khám phá mới lạ ngoài sở thích (serendipity) chống bẫy lọc thông tin.
+
 ---
 
 ## 2. Kết quả Đo lường & Kiểm thử Thực tế
