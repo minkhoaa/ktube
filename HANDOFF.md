@@ -15,7 +15,7 @@
 * **File APK thành phẩm chính thức (Deep Clean & No-Bloat)**:
   * **Đường dẫn**: `/home/khoa/Projects/rea/puretube/PureTuber_v5.6.1_NoBloat.apk`
   * **Dung lượng**: `64 MB`
-  * **Checksum SHA-256**: `3a2b7a3d085f574fffcbfdd8d9513f96b46fe2210af6f7abc711b1ed3dda0585`
+  * **Checksum SHA-256**: `75e74232c989c678661f0c28cc1acf11e3b8f75bc93d6a5b4360407237c153bf`
   * **Chữ ký**: Debug Keystore (`/home/khoa/debug.keystore`), Zipalign 4-byte, chuẩn v1/v2/v3 (Verified).
 * **Bản APK tham chiếu phiên trước**: `/home/khoa/Projects/rea/puretube/PureTuber_Premium_v5.6.1.apk`
 * **Các bản vá đã áp dụng**:
@@ -27,10 +27,11 @@
   6. *Sạch 100% Quảng cáo & Telemetry*: Vô hiệu hóa toàn bộ Mediation Framework (Pangle, Mintegral, InMobi, AppLovin, AdMob, Vungle...), gỡ sạch Content Providers quảng cáo, triệt tiêu Firebase Analytics, Crashlytics, APM và Internal Logging.
   7. *Triệt tiêu toàn bộ Game & Ad Injection*: `AdRecyclerItemProvider` (`classes5.dex`) trả về danh sách rỗng (`emptyList()`), triệt tiêu 100% thẻ game H5 (`TabGameItem`) và thẻ quảng cáo chèn xen kẽ trong Feed/Video Detail.
   8. *Đóng băng TabGameDataManager*: Vô hiệu hóa `k`, `va`, `v1`, `wq`, `wg` trong `TabGameDataManager` (`classes6.dex`), ngắt hoàn toàn mọi tiến trình chạy ngầm kéo dữ liệu game về máy.
-  9. *Tinh giản Bottom Navigation Bar*: Vô hiệu hóa `CoinsBottomALC`, `FansZoneBottomALC`, `PureEnjoyMainBottomALC`, `MinimalistMainBottomALC` (`classes6.dex`) và thiết lập bộ lọc trong `MainRouter.sf` (`classes5.dex`). Chỉ giữ lại các tab video cốt lõi: Trang chủ, Khám phá/Thịnh hành, Đăng ký, Thư viện và Shorts.
-  10. *Triệt tiêu Nút nổi Tích điểm*: Vô hiệu hóa `CoinsEntranceFragment` và `CoinsEntranceViewModel` (`classes6.dex`), xóa sạch icon đồng xu/rương quà lơ lửng trên màn hình.
-  11. *Triệt tiêu Pop-up phiền toái*: Vô hiệu hóa hộp thoại đánh giá 5 sao (`ReviewManager`), hộp thoại nhắc cập nhật/tải app ngoài (`UpgradeManager`), và giao diện quảng bá trên màn hình khóa (`LockScreenRemindingActivity`).
-  12. *Dọn sạch AndroidManifest*: Loại bỏ 87 thành phần rác (Activities, Providers, Services và Quyền quảng cáo `AD_ID`, `ACCESS_ADSERVICES_*`).
+  9. *Dọn sạch Toolbar Topbar*: Xóa bỏ icon Chuông thông báo (kèm chấm đỏ), icon PureLife, icon FansZone, icon Coins trong `h6.xml`; mở rộng thanh tìm kiếm nối thẳng tới icon Account.
+  10. *Triệt tiêu Tab Chips "Trò chơi" & "Trực tiếp"*: Khóa `q91.m` trong `oo0/m.smali` (`classes6.dex`), ẩn thanh TabLayout trong `ci.xml`, trả lại 100% không gian hiển thị cho Feed YouTube toàn màn hình.
+  11. *Tinh giản Bottom Navigation Bar*: Vô hiệu hóa `CoinsBottomALC`, `FansZoneBottomALC`, `PureEnjoyMainBottomALC`, `MinimalistMainBottomALC`, và `LocalMediaApp` ("Địa phương") (`classes6.dex`). Bộ lọc `MainRouter.sf` (`classes5.dex`) loại bỏ sạch các tab thừa. Chỉ giữ lại 3 tab video chuẩn mực: **Trang chủ (`Featured`), Shorts, và Video của tôi (`Library`)**.
+  12. *Triệt tiêu toàn bộ Pop-up & Balloon Guides*: Vô hiệu hóa `GuideComponent` (`j()` trả về `"show_main"`), `ReviewManager` (đánh giá 5 sao), `UpgradeManager` (nhắc cập nhật/tải APK ngoài), và `LockScreenRemindingActivity` (màn hình khóa).
+  13. *Dọn sạch AndroidManifest*: Loại bỏ 87 thành phần rác cùng 10 `activity-alias` mồ côi và toàn bộ quyền theo dõi quảng cáo `AD_ID`, `ACCESS_ADSERVICES_*`.
 
 ---
 
