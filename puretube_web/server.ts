@@ -14,7 +14,12 @@ const PORT = process.env.PORT || 3000;
 export const infoCache = new MemoryCache<any>({ maxItems: 500, defaultTtlMs: 60 * 60 * 1000 });
 export const manifestCache = new MemoryCache<string>({ maxItems: 500, defaultTtlMs: 30 * 60 * 1000 });
 export const subPlaylistCache = new MemoryCache<string>({ maxItems: 1000, defaultTtlMs: 30 * 60 * 1000 });
-export const segmentCache = new MemoryCache<{ buffer: Buffer; contentType: string }>({ maxItems: 80, defaultTtlMs: 15 * 60 * 1000 });
+export const segmentCache = new MemoryCache<{ buffer: Buffer; contentType: string }>({
+  maxItems: 200,
+  maxBytes: 100 * 1024 * 1024, // 100MB RAM budget
+  defaultTtlMs: 15 * 60 * 1000,
+  sizeCalculator: (item) => (item?.buffer ? item.buffer.length : 0)
+});
 export const suggestionsCache = new MemoryCache<string[]>({ maxItems: 500, defaultTtlMs: 15 * 60 * 1000 });
 export const commentsCache = new MemoryCache<any>({ maxItems: 500, defaultTtlMs: 15 * 60 * 1000 });
 export const feedCache = new MemoryCache<any>({ maxItems: 50, defaultTtlMs: 10 * 60 * 1000 });
@@ -727,32 +732,34 @@ app.get('/api/info', async (req, res) => {
   }
 });
 
-// 3. HLS Master Manifest endpoint
-app.get('/api/stream/master.m3u8', async (req, res) => {
-  try {
-    const videoId = cleanVideoId(req.query.v as string);
-    if (!videoId) {
-      return res.status(400).send('Missing video parameter v');
-    }
+// 3. HLS Master Manifest endpoint & Single-Flight Coalescing
+const inFlightMasterRequests = new Map<string, Promise<{ rewritten: string; infoDur: number; masterDur: number }>>();
 
-    const cached = manifestCache.get(videoId);
-    if (cached) {
-      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cache-Control', 'public, max-age=900');
-      return res.send(cached);
-    }
+async function fetchAndRewriteMasterManifest(videoId: string): Promise<{ rewritten: string; infoDur: number; masterDur: number }> {
+  const cached = manifestCache.get(videoId);
+  if (cached) {
+    return { rewritten: cached, infoDur: 0, masterDur: 0 };
+  }
 
+  const existingPromise = inFlightMasterRequests.get(videoId);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const task = (async () => {
+    const t0 = performance.now();
     const info = await getBasicInfoShared(videoId);
-    const hlsUrl = info.streaming_data?.hls_manifest_url;
+    const infoDur = performance.now() - t0;
 
+    const hlsUrl = info.streaming_data?.hls_manifest_url;
     if (!hlsUrl) {
-      return res.status(404).send('HLS stream not available for this video');
+      throw new Error('HLS stream not available for this video');
     }
 
+    const tMaster0 = performance.now();
     const upstreamRes = await fetch(hlsUrl);
     if (!upstreamRes.ok) {
-      return res.status(upstreamRes.status).send('Failed to fetch upstream manifest');
+      throw new Error(`Failed to fetch upstream manifest: ${upstreamRes.status}`);
     }
 
     const manifestText = await upstreamRes.text();
@@ -816,52 +823,101 @@ app.get('/api/stream/master.m3u8', async (req, res) => {
     }
     manifestCache.set(videoId, rewritten, manifestTtlMs);
 
+    const masterDur = performance.now() - tMaster0;
+    return { rewritten, infoDur, masterDur };
+  })();
+
+  inFlightMasterRequests.set(videoId, task);
+  try {
+    return await task;
+  } finally {
+    inFlightMasterRequests.delete(videoId);
+  }
+}
+
+app.get('/api/stream/master.m3u8', async (req, res) => {
+  try {
+    const videoId = cleanVideoId(req.query.v as string);
+    if (!videoId) {
+      return res.status(400).send('Missing video parameter v');
+    }
+
+    const cached = manifestCache.get(videoId);
+    if (cached) {
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'public, max-age=900');
+      res.setHeader('Server-Timing', 'hit;desc="RAM Manifest Cache"');
+      return res.send(cached);
+    }
+
+    const { rewritten, infoDur, masterDur } = await fetchAndRewriteMasterManifest(videoId);
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=900');
+    res.setHeader('Server-Timing', `info;dur=${infoDur.toFixed(1)};desc="VisionOS Info", master;dur=${masterDur.toFixed(1)};desc="Master Rewrite"`);
     res.send(rewritten);
   } catch (err: any) {
     console.error('Master HLS error:', err);
+    if (err.message?.includes('not available')) {
+      return res.status(404).send(err.message);
+    }
     res.status(500).send(err.message);
   }
 });
 
-async function fetchAndRewriteSubPlaylist(targetUrl: string): Promise<string> {
+const inFlightSubRequests = new Map<string, Promise<{ rewritten: string; subDur: number }>>();
+
+async function fetchAndRewriteSubPlaylist(targetUrl: string): Promise<{ rewritten: string; subDur: number }> {
   const cached = subPlaylistCache.get(targetUrl);
-  if (cached) return cached;
+  if (cached) return { rewritten: cached, subDur: 0 };
 
-  const upstreamRes = await fetch(targetUrl);
-  if (!upstreamRes.ok) {
-    throw new Error(`Failed to fetch sub-playlist: ${upstreamRes.status}`);
+  const existingPromise = inFlightSubRequests.get(targetUrl);
+  if (existingPromise) return existingPromise;
+
+  const task = (async () => {
+    const t0 = performance.now();
+    const upstreamRes = await fetch(targetUrl);
+    if (!upstreamRes.ok) {
+      throw new Error(`Failed to fetch sub-playlist: ${upstreamRes.status}`);
+    }
+
+    const playlistText = await upstreamRes.text();
+
+    // Rewrite segment URLs & map URIs
+    const lines = playlistText.split('\n');
+    const rewritten = lines.map(line => {
+      line = line.trim();
+      if (!line) return line;
+
+      // Handle map/init segment URIs
+      if (line.includes('URI="http')) {
+        return line.replace(/URI="(https?:\/\/[^"]+)"/g, (_, url) => {
+          const encoded = encodeURIComponent(url);
+          return `URI="/api/stream/segment?url=${encoded}"`;
+        });
+      }
+
+      // Handle segment URLs
+      if (line.startsWith('http://') || line.startsWith('https://')) {
+        const encoded = encodeURIComponent(line);
+        return `/api/stream/segment?url=${encoded}`;
+      }
+
+      return line;
+    }).join('\n');
+
+    subPlaylistCache.set(targetUrl, rewritten);
+    const subDur = performance.now() - t0;
+    return { rewritten, subDur };
+  })();
+
+  inFlightSubRequests.set(targetUrl, task);
+  try {
+    return await task;
+  } finally {
+    inFlightSubRequests.delete(targetUrl);
   }
-
-  const playlistText = await upstreamRes.text();
-
-  // Rewrite segment URLs & map URIs
-  const lines = playlistText.split('\n');
-  const rewritten = lines.map(line => {
-    line = line.trim();
-    if (!line) return line;
-
-    // Handle map/init segment URIs
-    if (line.includes('URI="http')) {
-      return line.replace(/URI="(https?:\/\/[^"]+)"/g, (_, url) => {
-        const encoded = encodeURIComponent(url);
-        return `URI="/api/stream/segment?url=${encoded}"`;
-      });
-    }
-
-    // Handle segment URLs
-    if (line.startsWith('http://') || line.startsWith('https://')) {
-      const encoded = encodeURIComponent(line);
-      return `/api/stream/segment?url=${encoded}`;
-    }
-
-    return line;
-  }).join('\n');
-
-  subPlaylistCache.set(targetUrl, rewritten);
-  return rewritten;
 }
 
 // 4. HLS Sub-playlist endpoint
@@ -876,10 +932,15 @@ app.get('/api/stream/sub', async (req, res) => {
       return res.status(403).send('Forbidden');
     }
 
-    const rewritten = await fetchAndRewriteSubPlaylist(targetUrl);
+    const { rewritten, subDur } = await fetchAndRewriteSubPlaylist(targetUrl);
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=1800');
+    if (subDur > 0) {
+      res.setHeader('Server-Timing', `sub;dur=${subDur.toFixed(1)};desc="Sub Rewrite"`);
+    } else {
+      res.setHeader('Server-Timing', 'hit;desc="RAM Sub-Playlist Cache"');
+    }
     res.send(rewritten);
   } catch (err: any) {
     console.error('Sub-playlist error:', err);

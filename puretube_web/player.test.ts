@@ -92,3 +92,62 @@ test('TTFF Performance Measurement Telemetry executes and calculates duration cl
   performance.clearMarks('puretube:first-frame');
   performance.clearMeasures('puretube:ttff');
 });
+
+test('VideoCard prefetch state machine handles in-flight, success, failure and cooldown', async () => {
+  const { prefetchVideo, prefetchStateMap, RETRY_COOLDOWN_MS } = await import('./src/components/Feed/VideoCard');
+
+  // Clear map before testing
+  prefetchStateMap.clear();
+
+  // Mock global fetch
+  const originalFetch = globalThis.fetch;
+  let shouldFail = false;
+  let fetchCallCount = 0;
+
+  globalThis.fetch = (async (url: string) => {
+    fetchCallCount++;
+    if (shouldFail) {
+      return { ok: false, status: 500 } as any;
+    }
+    return { ok: true, status: 200 } as any;
+  }) as any;
+
+  try {
+    // 1. Success path
+    const p1 = prefetchVideo('vid_success');
+    expect(prefetchStateMap.get('vid_success')?.status).toBe('in-flight');
+    await p1;
+    expect(prefetchStateMap.get('vid_success')?.status).toBe('success');
+
+    // Duplicate call within TTL should be a no-op
+    const countBefore = fetchCallCount;
+    prefetchVideo('vid_success');
+    expect(fetchCallCount).toBe(countBefore);
+
+    // 2. Failure & Cooldown path
+    shouldFail = true;
+    const pFail = prefetchVideo('vid_fail');
+    expect(prefetchStateMap.get('vid_fail')?.status).toBe('in-flight');
+    await pFail;
+    expect(prefetchStateMap.get('vid_fail')?.status).toBe('failure');
+
+    // Immediate retry within cooldown is ignored
+    const countAfterFail = fetchCallCount;
+    prefetchVideo('vid_fail');
+    expect(fetchCallCount).toBe(countAfterFail);
+
+    // Artificially age the failure record past RETRY_COOLDOWN_MS
+    const record = prefetchStateMap.get('vid_fail')!;
+    record.timestamp = Date.now() - (RETRY_COOLDOWN_MS + 100);
+
+    // Now retry should trigger a new attempt
+    shouldFail = false;
+    const pRetry = prefetchVideo('vid_fail');
+    expect(prefetchStateMap.get('vid_fail')?.status).toBe('in-flight');
+    await pRetry;
+    expect(prefetchStateMap.get('vid_fail')?.status).toBe('success');
+  } finally {
+    globalThis.fetch = originalFetch;
+    prefetchStateMap.clear();
+  }
+});

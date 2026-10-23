@@ -83,4 +83,47 @@ describe("MemoryCache", () => {
     expect(cache.get("foo")).toBe("bar");
     expect(cache.size).toBe(1);
   });
+
+  it("should evict items when maxBytes is exceeded", () => {
+    const cache = new MemoryCache<Buffer>({
+      maxBytes: 1000,
+      sizeCalculator: (buf) => buf.length
+    });
+    cache.set("a", Buffer.alloc(400));
+    cache.set("b", Buffer.alloc(400));
+    expect(cache.size).toBe(2);
+    expect(cache.currentBytes).toBe(800);
+
+    // Adding 'c' (400 bytes) -> total 1200 > 1000 -> should evict 'a'
+    cache.set("c", Buffer.alloc(400));
+    expect(cache.size).toBe(2);
+    expect(cache.has("a")).toBe(false);
+    expect(cache.has("b")).toBe(true);
+    expect(cache.has("c")).toBe(true);
+    expect(cache.currentBytes).toBe(800);
+  });
+
+  it("should update currentBytes correctly on delete, overwrite, and clear", () => {
+    const cache = new MemoryCache<Buffer>({
+      maxBytes: 2000,
+      sizeCalculator: (buf) => buf.length
+    });
+    cache.set("x", Buffer.alloc(500));
+    expect(cache.currentBytes).toBe(500);
+
+    // Overwrite with smaller buffer
+    cache.set("x", Buffer.alloc(300));
+    expect(cache.currentBytes).toBe(300);
+
+    // Delete
+    cache.delete("x");
+    expect(cache.currentBytes).toBe(0);
+
+    // Clear
+    cache.set("y", Buffer.alloc(200));
+    cache.set("z", Buffer.alloc(300));
+    expect(cache.currentBytes).toBe(500);
+    cache.clear();
+    expect(cache.currentBytes).toBe(0);
+  });
 });

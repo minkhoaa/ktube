@@ -14,7 +14,16 @@ interface VideoCardProps {
   onHideChannel?: (channelName: string) => void;
 }
 
-const prefetchedIds = new Set<string>();
+export interface PrefetchRecord {
+  status: 'in-flight' | 'success' | 'failure';
+  timestamp: number;
+  promise?: Promise<void>;
+}
+
+export const PREFETCH_TTL_MS = 5 * 60 * 1000; // 5 minutes
+export const RETRY_COOLDOWN_MS = 30 * 1000; // 30 seconds
+
+export const prefetchStateMap = new Map<string, PrefetchRecord>();
 
 let globalActivePreviewId: string | null = null;
 const previewListeners = new Set<(id: string | null) => void>();
@@ -28,14 +37,54 @@ function setActivePreview(id: string | null) {
   }
 }
 
-function prefetchVideo(id: string) {
-  if (!id || prefetchedIds.has(id)) return;
-  prefetchedIds.add(id);
-  if (typeof window !== 'undefined') {
-    (window as any).__preloadedVideos = prefetchedIds;
+export function prefetchVideo(id: string): Promise<void> | undefined {
+  if (!id) return;
+
+  const now = Date.now();
+  const existing = prefetchStateMap.get(id);
+
+  if (existing) {
+    if (existing.status === 'in-flight') {
+      return existing.promise;
+    }
+    if (existing.status === 'success' && now - existing.timestamp < PREFETCH_TTL_MS) {
+      return;
+    }
+    if (existing.status === 'failure' && now - existing.timestamp < RETRY_COOLDOWN_MS) {
+      return;
+    }
   }
-  fetch(`/api/info?v=${encodeURIComponent(id)}`, { priority: 'low' } as any).catch(() => {});
-  fetch(`/api/stream/master.m3u8?v=${encodeURIComponent(id)}`, { priority: 'low' } as any).catch(() => {});
+
+  const record: PrefetchRecord = {
+    status: 'in-flight',
+    timestamp: now
+  };
+
+  const p = Promise.all([
+    fetch(`/api/info?v=${encodeURIComponent(id)}`, { priority: 'low' } as any).then(res => {
+      if (!res.ok) throw new Error(`Info fetch failed: ${res.status}`);
+    }),
+    fetch(`/api/stream/master.m3u8?v=${encodeURIComponent(id)}`, { priority: 'low' } as any).then(res => {
+      if (!res.ok) throw new Error(`Master fetch failed: ${res.status}`);
+    })
+  ]).then(() => {
+    record.status = 'success';
+    record.timestamp = Date.now();
+    delete record.promise;
+  }).catch(() => {
+    record.status = 'failure';
+    record.timestamp = Date.now();
+    delete record.promise;
+  });
+
+  record.promise = p;
+  prefetchStateMap.set(id, record);
+
+  if (typeof window !== 'undefined') {
+    (window as any).__preloadedVideos = prefetchStateMap;
+  }
+
+  return p;
 }
 
 export function VideoCard({
