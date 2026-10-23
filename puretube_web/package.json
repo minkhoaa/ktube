@@ -11,7 +11,8 @@
     "dev:ui": "vite",
     "build:ui": "vite build",
     "typecheck": "bun check",
-    "bench:playback": "bun benchmark/playback_ab.runner.ts"
+    "bench:playback": "bun benchmark/playback_ab.runner.ts",
+    "auth": "bun run auth.ts"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",

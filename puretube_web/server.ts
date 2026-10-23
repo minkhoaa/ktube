@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { Innertube, Log, ClientType } from 'youtubei.js';
+import { Innertube, Log, ClientType, UniversalCache } from 'youtubei.js';
 import path from 'path';
 import fs from 'fs';
 import { Readable } from 'node:stream';
@@ -10,6 +10,9 @@ Log.setLevel(Log.Level.NONE);
 
 export const app = express();
 const PORT = process.env.PORT || 3000;
+
+const cacheDir = path.join(__dirname, '.cache');
+export const sharedYtCache = new UniversalCache(true, cacheDir);
 
 export const infoCache = new MemoryCache<any>({ maxItems: 500, defaultTtlMs: 60 * 60 * 1000 });
 export const manifestCache = new MemoryCache<string>({ maxItems: 500, defaultTtlMs: 30 * 60 * 1000 });
@@ -78,14 +81,22 @@ const inFlightBasicInfo = new Map<string, Promise<any>>();
 
 function getYtWeb() {
   if (!ytWebPromise) {
-    ytWebPromise = Innertube.create({ client_type: ClientType.WEB });
+    ytWebPromise = Innertube.create({
+      client_type: ClientType.WEB,
+      cache: sharedYtCache,
+      cookie: process.env.YOUTUBE_COOKIE
+    });
   }
   return ytWebPromise;
 }
 
 function getYtVision() {
   if (!ytVisionPromise) {
-    ytVisionPromise = Innertube.create({ client_type: ClientType.VISIONOS });
+    ytVisionPromise = Innertube.create({
+      client_type: ClientType.VISIONOS,
+      cache: sharedYtCache,
+      cookie: process.env.YOUTUBE_COOKIE
+    });
   }
   return ytVisionPromise;
 }
