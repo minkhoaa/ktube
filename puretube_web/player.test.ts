@@ -72,3 +72,23 @@ test('HD initial level selection chooses 1080p/720p without 240p downscaling', (
   expect(selected).toBe(1);
   expect(mock720Only[selected].height).toBe(720);
 });
+
+test('TTFF Performance Measurement Telemetry executes and calculates duration cleanly', () => {
+  performance.clearMarks('puretube:play-requested');
+  performance.clearMarks('puretube:first-frame');
+  performance.clearMeasures('puretube:ttff');
+
+  performance.mark('puretube:play-requested');
+  // Simulate delay
+  const start = performance.now();
+  while (performance.now() - start < 5) {}
+  performance.mark('puretube:first-frame');
+
+  const measure = performance.measure('puretube:ttff', 'puretube:play-requested', 'puretube:first-frame');
+  expect(measure.name).toBe('puretube:ttff');
+  expect(measure.duration).toBeGreaterThanOrEqual(4.5);
+
+  performance.clearMarks('puretube:play-requested');
+  performance.clearMarks('puretube:first-frame');
+  performance.clearMeasures('puretube:ttff');
+});

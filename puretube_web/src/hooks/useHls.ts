@@ -45,6 +45,26 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
     setError(null);
     setIsLoading(true);
 
+    // Ensure play-requested mark exists for TTFF telemetry
+    try {
+      if (typeof performance !== 'undefined' && !performance.getEntriesByName('puretube:play-requested').length) {
+        performance.mark('puretube:play-requested');
+      }
+    } catch {}
+
+    const onFirstFrame = () => {
+      try {
+        if (typeof performance !== 'undefined') {
+          performance.mark('puretube:first-frame');
+          const measure = performance.measure('puretube:ttff', 'puretube:play-requested', 'puretube:first-frame');
+          const isPreloaded = typeof window !== 'undefined' && (window as any).__preloadedVideos?.has?.(videoId);
+          console.log(`[TTFF] First frame rendered in ${measure.duration.toFixed(1)}ms (Preloaded: ${Boolean(isPreloaded)})`);
+        }
+      } catch {}
+    };
+
+    video.addEventListener('loadeddata', onFirstFrame, { once: true });
+
     const streamUrl = `/api/stream/master.m3u8?v=${encodeURIComponent(videoId)}`;
 
     if (Hls.isSupported()) {
@@ -205,6 +225,7 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
     }
 
     return () => {
+      video.removeEventListener('loadeddata', onFirstFrame);
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;

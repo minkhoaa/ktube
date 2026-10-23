@@ -31,6 +31,9 @@ function setActivePreview(id: string | null) {
 function prefetchVideo(id: string) {
   if (!id || prefetchedIds.has(id)) return;
   prefetchedIds.add(id);
+  if (typeof window !== 'undefined') {
+    (window as any).__preloadedVideos = prefetchedIds;
+  }
   fetch(`/api/info?v=${encodeURIComponent(id)}`, { priority: 'low' } as any).catch(() => {});
   fetch(`/api/stream/master.m3u8?v=${encodeURIComponent(id)}`, { priority: 'low' } as any).catch(() => {});
 }
@@ -145,6 +148,12 @@ export function VideoCard({
   };
 
   const handleCardClick = () => {
+    try {
+      performance.clearMarks('puretube:play-requested');
+      performance.clearMarks('puretube:first-frame');
+      performance.clearMeasures('puretube:ttff');
+      performance.mark('puretube:play-requested');
+    } catch {}
     startPageLoading();
     if (hoverTimer.current) {
       clearTimeout(hoverTimer.current);
