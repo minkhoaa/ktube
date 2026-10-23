@@ -1,0 +1,65 @@
+import '../innertube/models/video_item.dart';
+import '../innertube/models/audio_track.dart';
+
+enum PlaybackStatus {
+  idle,
+  loading,
+  playing,
+  paused,
+  completed,
+  error,
+}
+
+class KtuberPlayerState {
+  final PlaybackStatus status;
+  final VideoItem? currentVideo;
+  final Duration position;
+  final Duration duration;
+  final String? errorMessage;
+  final String? selectedQuality;
+  final AudioTrack? selectedAudioTrack;
+  final List<AudioTrack> availableAudioTracks;
+
+  const KtuberPlayerState({
+    required this.status,
+    this.currentVideo,
+    this.position = Duration.zero,
+    this.duration = Duration.zero,
+    this.errorMessage,
+    this.selectedQuality,
+    this.selectedAudioTrack,
+    this.availableAudioTracks = const [],
+  });
+
+  bool get isPlaying => status == PlaybackStatus.playing;
+  bool get isLoading => status == PlaybackStatus.loading;
+  bool get isIdle => status == PlaybackStatus.idle;
+
+  double get progress {
+    if (duration.inMilliseconds <= 0) return 0.0;
+    final val = position.inMilliseconds / duration.inMilliseconds;
+    return val.clamp(0.0, 1.0);
+  }
+
+  KtuberPlayerState copyWith({
+    PlaybackStatus? status,
+    VideoItem? currentVideo,
+    Duration? position,
+    Duration? duration,
+    String? errorMessage,
+    String? selectedQuality,
+    AudioTrack? selectedAudioTrack,
+    List<AudioTrack>? availableAudioTracks,
+  }) {
+    return KtuberPlayerState(
+      status: status ?? this.status,
+      currentVideo: currentVideo ?? this.currentVideo,
+      position: position ?? this.position,
+      duration: duration ?? this.duration,
+      errorMessage: errorMessage ?? this.errorMessage,
+      selectedQuality: selectedQuality ?? this.selectedQuality,
+      selectedAudioTrack: selectedAudioTrack ?? this.selectedAudioTrack,
+      availableAudioTracks: availableAudioTracks ?? this.availableAudioTracks,
+    );
+  }
+}
