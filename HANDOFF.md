@@ -1,7 +1,7 @@
 # 📋 TÀI LIỆU HANDOFF KỸ THUẬT: PURE TUBER APK & HIGH-PERFORMANCE WEB STREAMING (YOUTUBE ARCHITECTURE)
 
-> **Ngày cập nhật**: 22/10/2026  
-> **Trạng thái dự án**: Hoàn thiện toàn diện (Production Ready for Streaming, Web Clone UI & Android APK)  
+> **Ngày cập nhật**: 23/10/2026  
+> **Trạng thái dự án**: Hoàn thiện toàn diện (Production Ready for Streaming, Web Clone UI & Android APK Tinh Gọn Không Rác)  
 > **Phiên bản Web**: `v2.0.0` (YouTube Kevlar Architecture + Experience Expansion)  
 > **Cổng truy cập Web**: `http://localhost:3000` (đang chạy ngầm ổn định)  
 
@@ -9,14 +9,15 @@
 
 ## 1. Thông tin tổng quan & Thành phẩm đã hoàn thành
 
-### A. Bản Mod Android APK (Pure Tuber Native)
+### A. Bản Mod Android APK (Pure Tuber Native - Tinh Gọn Triệt Để)
 * **Ứng dụng mục tiêu**: Pure Tuber (`v5.6.1.003`, versionCode `50601003`, targetSdk 36)
 * **Package ID**: `free.tube.premium.advanced.tuber`
-* **File APK thành phẩm chính thức**:
-  * **Đường dẫn**: `/home/khoa/Projects/rea/puretube/PureTuber_Premium_v5.6.1.apk`
+* **File APK thành phẩm chính thức (Deep Clean & No-Bloat)**:
+  * **Đường dẫn**: `/home/khoa/Projects/rea/puretube/PureTuber_v5.6.1_NoBloat.apk`
   * **Dung lượng**: `64 MB`
-  * **Checksum SHA-256**: `097ceebb99a441de5afac834ef58eae2cf11022d3fb0b11837694062fadda1e7`
-  * **Chữ ký**: Debug Keystore (`/home/khoa/debug.keystore`), Zipalign 4-byte, chuẩn v1/v2/v3.
+  * **Checksum SHA-256**: `3a2b7a3d085f574fffcbfdd8d9513f96b46fe2210af6f7abc711b1ed3dda0585`
+  * **Chữ ký**: Debug Keystore (`/home/khoa/debug.keystore`), Zipalign 4-byte, chuẩn v1/v2/v3 (Verified).
+* **Bản APK tham chiếu phiên trước**: `/home/khoa/Projects/rea/puretube/PureTuber_Premium_v5.6.1.apk`
 * **Các bản vá đã áp dụng**:
   1. *Packer Bypass*: Làm rỗng `ptoapp.m.wm()`, gỡ bỏ lớp vỏ `.so` giải mã động, MultiDex trực tiếp từ `classes.dex` đến `classes7.dex`.
   2. *Anti-Cloak / Anti-Decoy*: Ép `re0.o$m.m()` trả về `false`, xóa bỏ giao diện ngụy trang 4 app khi phát hiện giả lập, khôi phục 100% Home Feed YouTube.
@@ -24,6 +25,12 @@
   4. *Fix nghẽn băng thông Repack*: `RepackComponents.repackPair()` trả về `Pair("0", null)`, loại bỏ độ trễ 20-30s khi load Home.
   5. *Mở khóa Lồng tiếng Tiếng Việt*: Giữ lại `isAutoDubbed`, ưu tiên nạp luồng `defAudTrkId: vi.*` trong `PlayerRespParser`.
   6. *Sạch 100% Quảng cáo & Telemetry*: Vô hiệu hóa toàn bộ Mediation Framework (Pangle, Mintegral, InMobi, AppLovin, AdMob, Vungle...), gỡ sạch Content Providers quảng cáo, triệt tiêu Firebase Analytics, Crashlytics, APM và Internal Logging.
+  7. *Triệt tiêu toàn bộ Game & Ad Injection*: `AdRecyclerItemProvider` (`classes5.dex`) trả về danh sách rỗng (`emptyList()`), triệt tiêu 100% thẻ game H5 (`TabGameItem`) và thẻ quảng cáo chèn xen kẽ trong Feed/Video Detail.
+  8. *Đóng băng TabGameDataManager*: Vô hiệu hóa `k`, `va`, `v1`, `wq`, `wg` trong `TabGameDataManager` (`classes6.dex`), ngắt hoàn toàn mọi tiến trình chạy ngầm kéo dữ liệu game về máy.
+  9. *Tinh giản Bottom Navigation Bar*: Vô hiệu hóa `CoinsBottomALC`, `FansZoneBottomALC`, `PureEnjoyMainBottomALC`, `MinimalistMainBottomALC` (`classes6.dex`) và thiết lập bộ lọc trong `MainRouter.sf` (`classes5.dex`). Chỉ giữ lại các tab video cốt lõi: Trang chủ, Khám phá/Thịnh hành, Đăng ký, Thư viện và Shorts.
+  10. *Triệt tiêu Nút nổi Tích điểm*: Vô hiệu hóa `CoinsEntranceFragment` và `CoinsEntranceViewModel` (`classes6.dex`), xóa sạch icon đồng xu/rương quà lơ lửng trên màn hình.
+  11. *Triệt tiêu Pop-up phiền toái*: Vô hiệu hóa hộp thoại đánh giá 5 sao (`ReviewManager`), hộp thoại nhắc cập nhật/tải app ngoài (`UpgradeManager`), và giao diện quảng bá trên màn hình khóa (`LockScreenRemindingActivity`).
+  12. *Dọn sạch AndroidManifest*: Loại bỏ 87 thành phần rác (Activities, Providers, Services và Quyền quảng cáo `AD_ID`, `ACCESS_ADSERVICES_*`).
 
 ---
 
