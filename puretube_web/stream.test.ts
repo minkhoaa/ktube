@@ -33,8 +33,10 @@ describe("Stream Proxy Endpoint", () => {
     expect(text).toContain("Missing url parameter");
   });
 
+  const testVideoId = "9oxkJ__B-tk";
+
   it("should stream video segments with chunked transfer and correct headers", async () => {
-    const res = await fetch("http://localhost:3000/api/stream/master.m3u8?v=0e3GPea1Tyg");
+    const res = await fetch(`http://localhost:3000/api/stream/master.m3u8?v=${testVideoId}`);
     expect(res.status).toBe(200);
     const mText = await res.text();
     const subUrl = mText.split("\n").find(l => l.startsWith("/api/stream/sub?url="));
@@ -56,7 +58,7 @@ describe("Stream Proxy Endpoint", () => {
   }, 15000);
 
   it("should handle range requests when requested by client", async () => {
-    const mRes = await fetch("http://localhost:3000/api/stream/master.m3u8?v=0e3GPea1Tyg");
+    const mRes = await fetch(`http://localhost:3000/api/stream/master.m3u8?v=${testVideoId}`);
     const mText = await mRes.text();
     const subUrl = mText.split("\n").find(l => l.startsWith("/api/stream/sub?url="));
     expect(subUrl).toBeDefined();
@@ -76,7 +78,7 @@ describe("Stream Proxy Endpoint", () => {
   }, 15000);
 
   it("should clean up and abort upstream stream when client aborts request", async () => {
-    const mRes = await fetch("http://localhost:3000/api/stream/master.m3u8?v=0e3GPea1Tyg");
+    const mRes = await fetch(`http://localhost:3000/api/stream/master.m3u8?v=${testVideoId}`);
     const mText = await mRes.text();
     const subUrl = mText.split("\n").find(l => l.startsWith("/api/stream/sub?url="));
     expect(subUrl).toBeDefined();

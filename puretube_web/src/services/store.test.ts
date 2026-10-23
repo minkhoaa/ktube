@@ -12,7 +12,8 @@ import {
   setNextVideo,
   startPageLoading,
   completePageLoading,
-  subscribePageLoading
+  subscribePageLoading,
+  isPageLoadingState
 } from './store';
 
 test('store manages view, activeVideo, and notifies subscribers', () => {
@@ -77,3 +78,26 @@ test('store manages page loading state notifications', () => {
 
   unsub();
 });
+
+test('playVideo triggers startPageLoading for first and subsequent video switches', () => {
+  let loadingStates: boolean[] = [];
+  const unsub = subscribePageLoading((isLoading) => {
+    loadingStates.push(isLoading);
+  });
+
+  playVideo({ id: 'video1', title: 'Video 1', author: 'Author 1', thumbnail: 'thumb1.jpg' });
+  expect(isPageLoadingState()).toBe(true);
+  expect(loadingStates[loadingStates.length - 1]).toBe(true);
+
+  // Complete loading for video 1
+  completePageLoading();
+  expect(isPageLoadingState()).toBe(false);
+
+  // User clicks video 2
+  playVideo({ id: 'video2', title: 'Video 2', author: 'Author 2', thumbnail: 'thumb2.jpg' });
+  expect(isPageLoadingState()).toBe(true);
+  expect(loadingStates[loadingStates.length - 1]).toBe(true);
+
+  unsub();
+});
+

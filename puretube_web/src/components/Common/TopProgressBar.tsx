@@ -18,18 +18,24 @@ export function TopProgressBar() {
 
       if (isLoading) {
         setVisible(true);
-        setProgress(20);
+        setProgress(0);
+
+        timersRef.current.push(
+          setTimeout(() => {
+            setProgress(25);
+          }, 16)
+        );
 
         timersRef.current.push(
           setTimeout(() => {
             setProgress(55);
-          }, 80)
+          }, 100)
         );
 
         timersRef.current.push(
           setTimeout(() => {
             setProgress(85);
-          }, 240)
+          }, 250)
         );
       } else {
         // Complete loading
@@ -38,7 +44,7 @@ export function TopProgressBar() {
           setTimeout(() => {
             setVisible(false);
             setProgress(0);
-          }, 180)
+          }, 200)
         );
       }
     });
@@ -52,7 +58,8 @@ export function TopProgressBar() {
         className="top-progress-bar-fill"
         style={{
           width: `${progress}%`,
-          opacity: progress === 100 ? 0 : 1
+          opacity: progress === 100 ? 0 : 1,
+          transition: progress === 0 ? 'none' : undefined
         }}
       >
         <div className="top-progress-bar-glow" />

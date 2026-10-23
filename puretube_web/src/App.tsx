@@ -86,9 +86,8 @@ export function App() {
     });
 
     const videoEl = document.querySelector('.persistent-player-wrapper video') as HTMLVideoElement;
-    if (videoEl) {
-      videoEl.muted = false;
-      videoEl.play().catch(() => {});
+    if (videoEl && id !== appState.activeVideo?.id) {
+      videoEl.pause();
     }
 
     requestAnimationFrame(() => {

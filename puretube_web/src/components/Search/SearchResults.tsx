@@ -10,7 +10,7 @@ import './SearchResults.css';
 
 interface SearchResultsProps {
   query: string;
-  onSelectVideo: (videoId: string) => void;
+  onSelectVideo: (videoId: string, title?: string, author?: string, thumbnail?: string) => void;
 }
 
 const prefetchedIds = new Set<string>();
@@ -162,7 +162,7 @@ export function SearchResults({ query, onSelectVideo }: SearchResultsProps) {
                 <PlaylistCard
                   key={pl.id}
                   playlist={pl}
-                  onSelect={(p) => onSelectVideo(p.id)}
+                  onSelect={(p) => onSelectVideo(p.id, p.title, p.author, p.thumbnail)}
                 />
               ))}
             </div>
@@ -181,7 +181,7 @@ export function SearchResults({ query, onSelectVideo }: SearchResultsProps) {
                   <div
                     key={v.id}
                     className={`search-video-item ${isShort ? 'short-item' : ''}`}
-                    onClick={() => onSelectVideo(v.id)}
+                    onClick={() => onSelectVideo(v.id, v.title, v.author, v.thumbnail)}
                     onMouseEnter={() => prefetchVideo(v.id)}
                     onTouchStart={() => prefetchVideo(v.id)}
                   >

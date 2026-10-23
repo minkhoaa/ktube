@@ -35,6 +35,13 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
       hlsRef.current = null;
     }
 
+    try {
+      video.pause();
+      video.currentTime = 0;
+      video.removeAttribute('src');
+      video.load();
+    } catch {}
+
     setError(null);
     setIsLoading(true);
 
@@ -202,6 +209,9 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
+      try {
+        video.pause();
+      } catch {}
     };
   }, [videoId]);
 

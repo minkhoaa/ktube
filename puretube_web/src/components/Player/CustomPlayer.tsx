@@ -35,6 +35,8 @@ export function CustomPlayer({ videoId, thumbnail, isTheater, onToggleTheater, o
   const [showAutoplayCountdown, setShowAutoplayCountdown] = useState(false);
   const [showSplash, setShowSplash] = useState(true);
   const [isRevealing, setIsRevealing] = useState(false);
+  const revealTimerRef = useRef<any>(null);
+  const revealedVideoIdRef = useRef<string | null>(null);
   const [isAmbientEnabled, setIsAmbientEnabled] = useState(() => {
     try {
       return localStorage.getItem('puretube_ambient_enabled') === 'true';
@@ -103,6 +105,11 @@ export function CustomPlayer({ videoId, thumbnail, isTheater, onToggleTheater, o
     setShowAutoplayCountdown(false);
     setShowSplash(true);
     setIsRevealing(false);
+    revealedVideoIdRef.current = null;
+    if (revealTimerRef.current) {
+      clearTimeout(revealTimerRef.current);
+      revealTimerRef.current = null;
+    }
   }, [videoId]);
 
   // Sync video events
@@ -124,16 +131,24 @@ export function CustomPlayer({ videoId, thumbnail, isTheater, onToggleTheater, o
     };
 
     const checkReveal = () => {
-      if (video.currentTime > 0 || video.readyState >= 3) {
+      if (revealedVideoIdRef.current === videoId) return;
+
+      const isReady = video.currentTime > 0 || video.readyState >= 3 || (!video.paused && video.readyState >= 2);
+      if (isReady) {
+        revealedVideoIdRef.current = videoId;
         setIsRevealing(true);
         completePageLoading();
-        setTimeout(() => setShowSplash(false), 250);
+        if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
+        revealTimerRef.current = setTimeout(() => {
+          setShowSplash(false);
+        }, 250);
       }
     };
 
     video.addEventListener('timeupdate', checkReveal);
     video.addEventListener('playing', checkReveal);
     video.addEventListener('loadeddata', checkReveal);
+    video.addEventListener('canplay', checkReveal);
 
     const onEnded = () => {
       setIsPlaying(false);
@@ -156,17 +171,21 @@ export function CustomPlayer({ videoId, thumbnail, isTheater, onToggleTheater, o
     video.addEventListener('ended', onEnded);
 
     return () => {
+      if (revealTimerRef.current) {
+        clearTimeout(revealTimerRef.current);
+      }
       video.removeEventListener('play', onPlay);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('timeupdate', onTimeUpdate);
       video.removeEventListener('timeupdate', checkReveal);
       video.removeEventListener('playing', checkReveal);
       video.removeEventListener('loadeddata', checkReveal);
+      video.removeEventListener('canplay', checkReveal);
       video.removeEventListener('durationchange', onDurationChange);
       video.removeEventListener('volumechange', onVolumeChange);
       video.removeEventListener('ended', onEnded);
     };
-  }, [isLoop, onNext]);
+  }, [videoId, isLoop, onNext]);
 
   // Idle timer to auto-hide controls
   const resetIdleTimer = () => {

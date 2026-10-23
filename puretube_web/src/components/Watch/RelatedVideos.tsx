@@ -6,7 +6,7 @@ import './RelatedVideos.css';
 
 interface RelatedVideosProps {
   currentVideoId: string;
-  onSelectVideo: (videoId: string) => void;
+  onSelectVideo: (videoId: string, title?: string, author?: string, thumbnail?: string) => void;
   onNextReady?: (videoId: string) => void;
 }
 
@@ -83,7 +83,7 @@ export function RelatedVideos({ currentVideoId, onSelectVideo, onNextReady }: Re
         <div
           key={v.id}
           className="compact-video-card"
-          onClick={() => onSelectVideo(v.id)}
+          onClick={() => onSelectVideo(v.id, v.title, v.author, v.thumbnail)}
           onMouseEnter={() => prefetchVideo(v.id)}
           onTouchStart={() => prefetchVideo(v.id)}
         >

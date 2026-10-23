@@ -125,6 +125,7 @@ export function setView(view: AppView): void {
 }
 
 export function playVideo(video: ActiveVideo): void {
+  startPageLoading();
   state = {
     ...state,
     view: 'watch',
