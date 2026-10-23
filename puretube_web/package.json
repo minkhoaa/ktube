@@ -10,7 +10,8 @@
     "dev": "bun --watch server.ts",
     "dev:ui": "vite",
     "build:ui": "vite build",
-    "typecheck": "bun check"
+    "typecheck": "bun check",
+    "bench:playback": "bun benchmark/playback_ab.runner.ts"
   },
   "devDependencies": {
     "@preact/preset-vite": "^2.10.6",
