@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'preact/hooks';
 import Hls from 'hls.js';
 import { getResumeTime } from '../services/libraryStore';
+import { getPlayerConfig } from '../services/playerConfig';
 
 export interface QualityLevel {
   id: number;
@@ -45,9 +46,24 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
     const video = videoRef.current;
     if (!video || !videoId) return;
 
+    const config = getPlayerConfig();
+
     if (hlsRef.current) {
-      hlsRef.current.destroy();
-      hlsRef.current = null;
+      if (config.reuseHlsInstance) {
+        try {
+          hlsRef.current.stopLoad();
+          hlsRef.current.detachMedia();
+          if (typeof (hlsRef.current as any).removeAllListeners === 'function') {
+            (hlsRef.current as any).removeAllListeners();
+          }
+          setAudioTracks([]);
+          setCurrentAudioTrack(0);
+          setHasVietnameseDub(false);
+        } catch {}
+      } else {
+        hlsRef.current.destroy();
+        hlsRef.current = null;
+      }
     }
 
     try {
@@ -144,17 +160,22 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
     const streamUrl = `/api/stream/master.m3u8?v=${encodeURIComponent(videoId)}&attemptId=${encodeURIComponent(attemptId)}`;
 
     if (Hls.isSupported()) {
-      const hls = new Hls({
-        capLevelToPlayerSize: false, // Do not downscale based on player DOM size
-        testBandwidth: false, // Do not load lowest level (240p) to test bandwidth
-        abrEwmaDefaultEstimate: 5000000, // 5 Mbps initial bandwidth estimate to start at HD
-        startFragPrefetch: false, // Avoid loading unneeded level fragments before levels are parsed
-        maxBufferLength: 15, // Buffer 15s (fast start without network flooding)
-        maxMaxBufferLength: 30,
-        enableWorker: true,
-        lowLatencyMode: true
-      });
-      hlsRef.current = hls;
+      let hls: Hls;
+      if (config.reuseHlsInstance && hlsRef.current) {
+        hls = hlsRef.current;
+      } else {
+        hls = new Hls({
+          capLevelToPlayerSize: false, // Do not downscale based on player DOM size
+          testBandwidth: false, // Do not load lowest level (240p) to test bandwidth
+          abrEwmaDefaultEstimate: 5000000, // 5 Mbps initial bandwidth estimate to start at HD
+          startFragPrefetch: false, // Avoid loading unneeded level fragments before levels are parsed
+          maxBufferLength: 15, // Buffer 15s (fast start without network flooding)
+          maxMaxBufferLength: 30,
+          enableWorker: true,
+          lowLatencyMode: true
+        });
+        hlsRef.current = hls;
+      }
 
       hls.loadSource(streamUrl);
       hls.attachMedia(video);
@@ -207,14 +228,23 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
               setCurrentLevel(foundIdx);
             }
           } else {
-            // Auto mode: start initial chunk at 720p (or 1080p) for instantaneous <200ms first-frame decode
-            const idx720 = data.levels.findIndex(l => l.height === 720);
-            const idx1080 = data.levels.findIndex(l => l.height === 1080);
-            const initialFastHd = idx720 !== -1 ? idx720 : (idx1080 !== -1 ? idx1080 : -1);
-            if (initialFastHd !== -1) {
-              hls.nextLoadLevel = initialFastHd;
+            const ladder = config.startupLadder;
+            if (ladder === 'low-first') {
+              const lowestIdx = data.levels.length - 1;
+              hls.nextLoadLevel = lowestIdx;
+              setCurrentLevel(lowestIdx);
+            } else if (ladder === 'auto') {
+              setCurrentLevel(-1);
+            } else {
+              // 'hd-first' (default crisp HD)
+              const idx720 = data.levels.findIndex(l => l.height === 720);
+              const idx1080 = data.levels.findIndex(l => l.height === 1080);
+              const initialFastHd = idx720 !== -1 ? idx720 : (idx1080 !== -1 ? idx1080 : -1);
+              if (initialFastHd !== -1) {
+                hls.nextLoadLevel = initialFastHd;
+              }
+              setCurrentLevel(-1);
             }
-            setCurrentLevel(-1);
           }
         } catch {
           setCurrentLevel(-1);

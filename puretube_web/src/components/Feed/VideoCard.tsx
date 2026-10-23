@@ -4,6 +4,7 @@ import type { VideoItem } from '../../types';
 import { thumbnailObserver } from '../../services/imageObserver';
 import { CardActionMenu } from './CardActionMenu';
 import { startPageLoading } from '../../services/store';
+import { getPlayerConfig } from '../../services/playerConfig';
 import './VideoCard.css';
 
 interface VideoCardProps {
@@ -38,7 +39,7 @@ function setActivePreview(id: string | null) {
 }
 
 export function prefetchVideo(id: string): Promise<void> | undefined {
-  if (!id) return;
+  if (!id || !getPlayerConfig().hoverPreloadEnabled) return;
 
   const now = Date.now();
   const existing = prefetchStateMap.get(id);
@@ -165,6 +166,7 @@ export function VideoCard({
   }, [isPreviewing, video.id]);
 
   const handleMouseEnter = () => {
+    if (!getPlayerConfig().hoverPreloadEnabled) return;
     prefetchVideo(video.id);
     if (hoverTimer.current) clearTimeout(hoverTimer.current);
     // 400ms debounce before starting video preview

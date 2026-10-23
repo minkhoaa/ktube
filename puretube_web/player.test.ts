@@ -208,3 +208,54 @@ test('PlaybackTraceReport records 7 stages and supports requestVideoFrameCallbac
 
   expect(calledMethod).toBe('loadeddata');
 });
+
+test('Player experiment config initializes defaults and updates via localStorage', async () => {
+  const { getPlayerConfig, updatePlayerConfig, resetPlayerConfig } = await import('./src/services/playerConfig');
+
+  // Verify default values
+  resetPlayerConfig();
+  const config = getPlayerConfig();
+  expect(config.hoverPreloadEnabled).toBe(true);
+  expect(config.reuseHlsInstance).toBe(false);
+  expect(config.startupLadder).toBe('hd-first');
+  expect(config.overlayOptimization).toBe(true);
+
+  // Update values
+  updatePlayerConfig({
+    hoverPreloadEnabled: false,
+    startupLadder: 'low-first',
+    reuseHlsInstance: true
+  });
+
+  const updated = getPlayerConfig();
+  expect(updated.hoverPreloadEnabled).toBe(false);
+  expect(updated.startupLadder).toBe('low-first');
+  expect(updated.reuseHlsInstance).toBe(true);
+  expect(updated.overlayOptimization).toBe(true);
+
+  // Clean up
+  resetPlayerConfig();
+  expect(getPlayerConfig().hoverPreloadEnabled).toBe(true);
+});
+
+test('Hls instance reuse resets media and listeners cleanly across video switching', () => {
+  const hls = new Hls();
+
+  // Attach sample listeners
+  hls.on(Hls.Events.MANIFEST_PARSED, () => {});
+  hls.on(Hls.Events.ERROR, () => {});
+  const beforeCount = hls.listenerCount(Hls.Events.MANIFEST_PARSED);
+  expect(beforeCount).toBeGreaterThan(0);
+
+  // Safe reuse reset logic
+  hls.stopLoad();
+  hls.detachMedia();
+  if (typeof (hls as any).removeAllListeners === 'function') {
+    (hls as any).removeAllListeners();
+  }
+
+  // Verify listeners are detached
+  expect(hls.listenerCount(Hls.Events.MANIFEST_PARSED)).toBe(0);
+
+  hls.destroy();
+});
