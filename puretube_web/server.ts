@@ -950,6 +950,7 @@ app.get('/api/stream/sub', async (req, res) => {
 
 // 5. Segment Proxy endpoint (Streams the video chunks with CORS)
 app.get('/api/stream/segment', async (req, res) => {
+  const segStartTime = performance.now();
   try {
     const targetUrl = req.query.url as string;
     if (!targetUrl) {
@@ -968,6 +969,7 @@ app.get('/api/stream/segment', async (req, res) => {
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Content-Type', cachedSeg.contentType);
         res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+        res.setHeader('Server-Timing', 'hit;desc="RAM Segment Cache"');
         if (req.headers.range) {
           const match = (req.headers.range as string).match(/bytes=(\d+)-(\d+)?/);
           if (match) {
@@ -991,10 +993,12 @@ app.get('/api/stream/segment', async (req, res) => {
     }
 
     const upstreamRes = await fetch(targetUrl, { headers, signal: req.signal });
+    const segTtfb = performance.now() - segStartTime;
 
     res.status(upstreamRes.status);
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+    res.setHeader('Server-Timing', `seg;dur=${segTtfb.toFixed(1)};desc="Segment Proxy TTFB"`);
     const contentType = upstreamRes.headers.get('content-type') || 'video/MP2T';
     res.setHeader('Content-Type', contentType);
 

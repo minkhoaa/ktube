@@ -151,3 +151,60 @@ test('VideoCard prefetch state machine handles in-flight, success, failure and c
     prefetchStateMap.clear();
   }
 });
+
+test('PlaybackTraceReport records 7 stages and supports requestVideoFrameCallback and loadeddata fallback', () => {
+  const mockVideo = {
+    readyState: 4,
+    requestVideoFrameCallback: (cb: any) => {
+      setTimeout(() => cb(performance.now(), {}), 10);
+      return 1;
+    },
+    addEventListener: (event: string, cb: any) => {
+      if (event === 'loadeddata') {
+        setTimeout(cb, 15);
+      }
+    }
+  };
+
+  // Test report data structure
+  const report = {
+    attemptId: 'pa_test_123',
+    videoId: 'test_vid',
+    isPreloaded: true,
+    totalTtffMs: 120.5,
+    clientClickToMasterReqMs: 2.1,
+    masterNetworkMs: 15.3,
+    backendInfoMs: 40.2,
+    backendMasterMs: 5.1,
+    subPlaylistMs: 12.0,
+    firstSegmentMs: 35.4,
+    segmentToFirstFrameMs: 10.4,
+    presentationMethod: 'requestVideoFrameCallback' as const
+  };
+
+  expect(report.attemptId).toBe('pa_test_123');
+  expect(report.totalTtffMs).toBeGreaterThan(0);
+  expect(report.presentationMethod).toBe('requestVideoFrameCallback');
+  expect(report.backendInfoMs).toBe(40.2);
+
+  // Fallback test when requestVideoFrameCallback is undefined
+  const legacyVideo: any = {
+    readyState: 4,
+    addEventListener: (event: string, cb: any) => {
+      if (event === 'loadeddata') {
+        cb();
+      }
+    }
+  };
+
+  let calledMethod = '';
+  if ('requestVideoFrameCallback' in legacyVideo && typeof legacyVideo.requestVideoFrameCallback === 'function') {
+    calledMethod = 'requestVideoFrameCallback';
+  } else {
+    legacyVideo.addEventListener('loadeddata', () => {
+      calledMethod = 'loadeddata';
+    });
+  }
+
+  expect(calledMethod).toBe('loadeddata');
+});

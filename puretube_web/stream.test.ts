@@ -51,6 +51,8 @@ describe("Stream Proxy Endpoint", () => {
     const res = await fetch(`http://localhost:${testPort}/api/stream/master.m3u8?v=${testVideoId}`);
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toContain("public");
+    expect(res.headers.get("server-timing")).toBeDefined();
+    expect(res.headers.get("server-timing")).toMatch(/(dur=|hit)/);
     const mText = await res.text();
     const subUrl = mText.split("\n").find(l => l.startsWith("/api/stream/sub?url="));
     expect(subUrl).toBeDefined();
@@ -58,6 +60,8 @@ describe("Stream Proxy Endpoint", () => {
     const subRes = await fetch(`http://localhost:${testPort}${subUrl}`);
     expect(subRes.status).toBe(200);
     expect(subRes.headers.get("cache-control")).toContain("public");
+    expect(subRes.headers.get("server-timing")).toBeDefined();
+    expect(subRes.headers.get("server-timing")).toMatch(/(dur=|hit)/);
     const sText = await subRes.text();
     const segUrl = sText.split("\n").find(l => l.startsWith("/api/stream/segment?url="));
     expect(segUrl).toBeDefined();
@@ -68,6 +72,8 @@ describe("Stream Proxy Endpoint", () => {
 
     expect(segRes.status).toBe(200);
     expect(segRes.headers.get("cache-control")).toContain("public");
+    expect(segRes.headers.get("server-timing")).toBeDefined();
+    expect(segRes.headers.get("server-timing")).toMatch(/(seg;dur=|hit)/);
     expect(segRes.headers.get("access-control-allow-origin")).toBe("*");
     expect((await segRes.arrayBuffer()).byteLength).toBeGreaterThan(1000);
   }, 15000);

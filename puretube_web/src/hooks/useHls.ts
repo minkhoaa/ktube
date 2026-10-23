@@ -16,6 +16,21 @@ export interface AudioTrackInfo {
   isVietnamese: boolean;
 }
 
+export interface PlaybackTraceReport {
+  attemptId: string;
+  videoId: string;
+  isPreloaded: boolean;
+  totalTtffMs: number;
+  clientClickToMasterReqMs: number;
+  masterNetworkMs: number;
+  backendInfoMs: number;
+  backendMasterMs: number;
+  subPlaylistMs: number;
+  firstSegmentMs: number;
+  segmentToFirstFrameMs: number;
+  presentationMethod: 'requestVideoFrameCallback' | 'loadeddata';
+}
+
 export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: string | null) {
   const hlsRef = useRef<Hls | null>(null);
   const [levels, setLevels] = useState<QualityLevel[]>([]);
@@ -46,26 +61,87 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
     setIsLoading(true);
 
     // Ensure play-requested mark exists for TTFF telemetry
-    try {
-      if (typeof performance !== 'undefined' && !performance.getEntriesByName('puretube:play-requested').length) {
-        performance.mark('puretube:play-requested');
-      }
-    } catch {}
+    const tClick = (typeof performance !== 'undefined' && performance.getEntriesByName('puretube:play-requested').length)
+      ? performance.getEntriesByName('puretube:play-requested')[0].startTime
+      : performance.now();
+    const tMasterReq = performance.now();
 
-    const onFirstFrame = () => {
+    let tMasterRes = 0;
+    let tSubRes = 0;
+    let tFirstFrag = 0;
+    let backendInfoMs = 0;
+    let backendMasterMs = 0;
+
+    let attemptId = '';
+    try {
+      attemptId = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('puretube_attempt_id')) ||
+        ('pa_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.removeItem('puretube_attempt_id');
+      }
+    } catch {
+      attemptId = 'pa_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    }
+
+    let traceFinalized = false;
+    const finalizeTrace = (method: 'requestVideoFrameCallback' | 'loadeddata') => {
+      if (traceFinalized) return;
+      traceFinalized = true;
+
+      const tNow = performance.now();
       try {
         if (typeof performance !== 'undefined') {
           performance.mark('puretube:first-frame');
-          const measure = performance.measure('puretube:ttff', 'puretube:play-requested', 'puretube:first-frame');
-          const isPreloaded = typeof window !== 'undefined' && (window as any).__preloadedVideos?.has?.(videoId);
-          console.log(`[TTFF] First frame rendered in ${measure.duration.toFixed(1)}ms (Preloaded: ${Boolean(isPreloaded)})`);
         }
       } catch {}
+
+      const isPreloaded = Boolean(
+        typeof window !== 'undefined' &&
+        ((window as any).__preloadedVideos?.get?.(videoId)?.status === 'success' ||
+         (window as any).__preloadedVideos?.has?.(videoId))
+      );
+
+      const report: PlaybackTraceReport = {
+        attemptId,
+        videoId,
+        isPreloaded,
+        totalTtffMs: Math.max(0, tNow - tClick),
+        clientClickToMasterReqMs: Math.max(0, tMasterReq - tClick),
+        masterNetworkMs: tMasterRes ? Math.max(0, tMasterRes - tMasterReq) : 0,
+        backendInfoMs,
+        backendMasterMs,
+        subPlaylistMs: (tSubRes && tMasterRes) ? Math.max(0, tSubRes - tMasterRes) : 0,
+        firstSegmentMs: (tFirstFrag && tSubRes) ? Math.max(0, tFirstFrag - tSubRes) : 0,
+        segmentToFirstFrameMs: tFirstFrag ? Math.max(0, tNow - tFirstFrag) : 0,
+        presentationMethod: method
+      };
+
+      if (typeof window !== 'undefined') {
+        (window as any).__LAST_PLAYBACK_TRACE__ = report;
+        const traces = (window as any).__PLAYBACK_TRACES__ || [];
+        traces.push(report);
+        if (traces.length > 50) traces.shift();
+        (window as any).__PLAYBACK_TRACES__ = traces;
+      }
+
+      console.log(
+        `%c[Playback Trace ${attemptId}]%c TTFF: ${report.totalTtffMs.toFixed(1)}ms | Method: ${method} | Preloaded: ${isPreloaded}`,
+        'color: #00ff88; font-weight: bold;',
+        'color: inherit;'
+      );
     };
 
-    video.addEventListener('loadeddata', onFirstFrame, { once: true });
+    // Register presentation observer with requestVideoFrameCallback or loadeddata fallback
+    if ('requestVideoFrameCallback' in video && typeof (video as any).requestVideoFrameCallback === 'function') {
+      (video as any).requestVideoFrameCallback(() => {
+        finalizeTrace('requestVideoFrameCallback');
+      });
+    }
+    video.addEventListener('loadeddata', () => {
+      finalizeTrace('loadeddata');
+    }, { once: true });
 
-    const streamUrl = `/api/stream/master.m3u8?v=${encodeURIComponent(videoId)}`;
+    const streamUrl = `/api/stream/master.m3u8?v=${encodeURIComponent(videoId)}&attemptId=${encodeURIComponent(attemptId)}`;
 
     if (Hls.isSupported()) {
       const hls = new Hls({
@@ -82,6 +158,31 @@ export function useHls(videoRef: { current: HTMLVideoElement | null }, videoId: 
 
       hls.loadSource(streamUrl);
       hls.attachMedia(video);
+
+      hls.on(Hls.Events.MANIFEST_LOADED, (_, data) => {
+        tMasterRes = performance.now();
+        try {
+          const timingHeader = (data as any)?.networkDetails?.getResponseHeader?.('Server-Timing');
+          if (timingHeader) {
+            const infoMatch = timingHeader.match(/info;dur=([0-9.]+)/);
+            if (infoMatch) backendInfoMs = parseFloat(infoMatch[1]);
+            const masterMatch = timingHeader.match(/master;dur=([0-9.]+)/);
+            if (masterMatch) backendMasterMs = parseFloat(masterMatch[1]);
+          }
+        } catch {}
+      });
+
+      hls.on(Hls.Events.LEVEL_LOADED, () => {
+        if (!tSubRes) {
+          tSubRes = performance.now();
+        }
+      });
+
+      hls.on(Hls.Events.FRAG_LOADED, () => {
+        if (!tFirstFrag) {
+          tFirstFrag = performance.now();
+        }
+      });
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
         setIsLoading(false);

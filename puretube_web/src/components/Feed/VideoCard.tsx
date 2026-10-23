@@ -197,7 +197,11 @@ export function VideoCard({
   };
 
   const handleCardClick = () => {
+    const attemptId = 'pa_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('puretube_attempt_id', attemptId);
+      }
       performance.clearMarks('puretube:play-requested');
       performance.clearMarks('puretube:first-frame');
       performance.clearMeasures('puretube:ttff');
