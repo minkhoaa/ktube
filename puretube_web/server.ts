@@ -91,7 +91,13 @@ function getBasicInfoShared(videoId: string): Promise<any> {
 
   const promise = (async () => {
     const yt = await getYtVision();
-    return await yt.getBasicInfo(videoId, ClientType.VISIONOS as any);
+    let info = await yt.getBasicInfo(videoId, ClientType.VISIONOS as any);
+    if (!info?.streaming_data?.hls_manifest_url) {
+      // Transient retry with small backoff if streaming data was omitted
+      await new Promise(r => setTimeout(r, 200));
+      info = await yt.getBasicInfo(videoId, ClientType.VISIONOS as any);
+    }
+    return info;
   })();
 
   inFlightBasicInfo.set(videoId, promise);
@@ -733,6 +739,7 @@ app.get('/api/stream/master.m3u8', async (req, res) => {
     if (cached) {
       res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
       res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'public, max-age=900');
       return res.send(cached);
     }
 
@@ -811,6 +818,7 @@ app.get('/api/stream/master.m3u8', async (req, res) => {
 
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=900');
     res.send(rewritten);
   } catch (err: any) {
     console.error('Master HLS error:', err);
@@ -871,6 +879,7 @@ app.get('/api/stream/sub', async (req, res) => {
     const rewritten = await fetchAndRewriteSubPlaylist(targetUrl);
     res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=1800');
     res.send(rewritten);
   } catch (err: any) {
     console.error('Sub-playlist error:', err);
@@ -892,11 +901,24 @@ app.get('/api/stream/segment', async (req, res) => {
 
     // Check RAM cache for segment 0
     const isSegment0 = targetUrl.includes('gosq%2F0') || targetUrl.includes('gosq/0') || targetUrl.includes('slices%3D0-');
-    if (isSegment0 && !req.headers.range) {
+    if (isSegment0) {
       const cachedSeg = segmentCache.get(targetUrl);
       if (cachedSeg) {
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Content-Type', cachedSeg.contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+        if (req.headers.range) {
+          const match = (req.headers.range as string).match(/bytes=(\d+)-(\d+)?/);
+          if (match) {
+            const start = parseInt(match[1], 10);
+            const end = match[2] ? parseInt(match[2], 10) : cachedSeg.buffer.length - 1;
+            const slice = cachedSeg.buffer.subarray(start, end + 1);
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${cachedSeg.buffer.length}`);
+            res.setHeader('Content-Length', slice.length);
+            return res.send(slice);
+          }
+        }
         res.setHeader('Content-Length', cachedSeg.buffer.length);
         return res.send(cachedSeg.buffer);
       }
@@ -911,6 +933,7 @@ app.get('/api/stream/segment', async (req, res) => {
 
     res.status(upstreamRes.status);
     res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
     const contentType = upstreamRes.headers.get('content-type') || 'video/MP2T';
     res.setHeader('Content-Type', contentType);
 
