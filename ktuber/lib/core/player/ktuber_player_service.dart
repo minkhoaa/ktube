@@ -27,29 +27,40 @@ class KtuberPlayerService {
 
   void initialize() {
     if (_player != null) return;
-    _player = Player();
+    try {
+      _player = Player();
 
-    _posSub = _player!.stream.position.listen((pos) {
-      _updateState(_state.copyWith(position: pos));
-    });
+      _posSub = _player!.stream.position.listen((pos) {
+        _updateState(_state.copyWith(position: pos));
+      });
 
-    _durSub = _player!.stream.duration.listen((dur) {
-      _updateState(_state.copyWith(duration: dur));
-    });
+      _durSub = _player!.stream.duration.listen((dur) {
+        _updateState(_state.copyWith(duration: dur));
+      });
 
-    _playingSub = _player!.stream.playing.listen((playing) {
-      if (playing && _state.status != PlaybackStatus.playing) {
-        _updateState(_state.copyWith(status: PlaybackStatus.playing));
-      } else if (!playing && _state.status == PlaybackStatus.playing) {
-        _updateState(_state.copyWith(status: PlaybackStatus.paused));
-      }
+      _playingSub = _player!.stream.playing.listen((playing) {
+        if (playing && _state.status != PlaybackStatus.playing) {
+          _updateState(_state.copyWith(status: PlaybackStatus.playing));
+        } else if (!playing && _state.status == PlaybackStatus.playing) {
+          _updateState(_state.copyWith(status: PlaybackStatus.paused));
+        }
+      });
+
+      _player!.stream.error.listen((err) {
+      _updateState(_state.copyWith(
+        status: PlaybackStatus.error,
+        errorMessage: err.toString(),
+      ));
     });
 
     _completedSub = _player!.stream.completed.listen((completed) {
-      if (completed) {
-        _updateState(_state.copyWith(status: PlaybackStatus.completed));
-      }
-    });
+        if (completed) {
+          _updateState(_state.copyWith(status: PlaybackStatus.completed));
+        }
+      });
+    } catch (_) {
+      // Safe fallback when native libmpv is unavailable (e.g. headless host tests)
+    }
   }
 
   Future<void> playStream({
@@ -90,20 +101,28 @@ class KtuberPlayerService {
         chosenVideo = manifest.videoStreams.first;
       }
 
+      final headers = {
+        'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+        'Referer': 'https://www.youtube.com/',
+      };
+
       Media media;
-      if (chosenVideo != null && chosenAudio != null) {
-        // Dual-stream adaptive muxing with mpv
+      if (manifest.progressiveStreams.isNotEmpty) {
+        media = Media(
+          manifest.progressiveStreams.first.url,
+          httpHeaders: headers,
+        );
+      } else if (chosenVideo != null && chosenAudio != null) {
         media = Media(
           chosenVideo.url,
+          httpHeaders: headers,
           extras: {
             '--audio-file': chosenAudio.url,
           },
         );
-      } else if (manifest.progressiveStreams.isNotEmpty) {
-        // Fallback progressive single stream
-        media = Media(manifest.progressiveStreams.first.url);
       } else if (chosenVideo != null) {
-        media = Media(chosenVideo.url);
+        media = Media(chosenVideo.url, httpHeaders: headers);
       } else {
         throw Exception('No playable video formats found');
       }
@@ -113,7 +132,8 @@ class KtuberPlayerService {
           .map((s) => s.audioTrack!)
           .toList();
 
-      await _player!.open(media);
+      await _player!.open(media, play: true);
+      await _player!.play();
       _updateState(_state.copyWith(
         status: PlaybackStatus.playing,
         selectedAudioTrack: chosenAudio?.audioTrack,

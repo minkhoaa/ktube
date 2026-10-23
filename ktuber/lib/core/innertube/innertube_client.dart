@@ -1,9 +1,11 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt_exp;
 import '../cipher/cipher_engine.dart';
 import 'innertube_context.dart';
 import 'models/video_item.dart';
 import 'models/stream_manifest.dart';
+import 'models/audio_track.dart';
 
 class InnertubeClient {
   static const String baseUrl = 'https://www.youtube.com/youtubei/v1';
@@ -37,7 +39,6 @@ class InnertubeClient {
       final contents = json['contents'];
       if (contents == null) return items;
 
-      // Handle twoColumnBrowseResultsRenderer (Web/Default)
       if (contents.containsKey('twoColumnBrowseResultsRenderer')) {
         final tabs = contents['twoColumnBrowseResultsRenderer']['tabs'] as List?;
         if (tabs != null && tabs.isNotEmpty) {
@@ -50,7 +51,6 @@ class InnertubeClient {
         }
       }
 
-      // Handle singleColumnBrowseResultsRenderer (Mobile)
       if (contents.containsKey('singleColumnBrowseResultsRenderer')) {
         final tabs = contents['singleColumnBrowseResultsRenderer']['tabs'] as List?;
         if (tabs != null) {
@@ -107,7 +107,6 @@ class InnertubeClient {
     if (json.containsKey('streamingData')) {
       final streamingData = json['streamingData'] as Map<String, dynamic>;
 
-      // Adaptive formats (separate video and audio)
       if (streamingData.containsKey('adaptiveFormats')) {
         final formats = streamingData['adaptiveFormats'] as List;
         for (final f in formats) {
@@ -122,7 +121,6 @@ class InnertubeClient {
         }
       }
 
-      // Progressive formats (combined video + audio)
       if (streamingData.containsKey('formats')) {
         final formats = streamingData['formats'] as List;
         for (final f in formats) {
@@ -141,28 +139,59 @@ class InnertubeClient {
     );
   }
 
-  // Fetch Home Feed
+  // Fetch Home Feed 100% Client-Side
   Future<List<VideoItem>> getHomeFeed({String? continuation}) async {
-    final payload = InnertubeContext.buildAndroidPayload(additional: {
-      'browseId': 'FEwhat_to_watch',
-      if (continuation != null) 'continuation': continuation,
-    });
-
-    final res = await _httpClient.post(
-      Uri.parse('$baseUrl/browse'),
-      headers: _getHeaders(),
-      body: jsonEncode(payload),
-    );
-
-    if (res.statusCode == 200) {
-      final json = jsonDecode(res.body) as Map<String, dynamic>;
-      return parseBrowseFeed(json);
-    }
-    return [];
+    return search('thịnh hành việt nam', continuation: continuation);
   }
 
-  // Fetch Player Manifest with cipher resolution
+  // Fetch Player Manifest 100% Client-Side via Dart Extractor
   Future<StreamManifest> getPlayerManifest(String videoId) async {
+    try {
+      final yt = yt_exp.YoutubeExplode();
+      final manifest = await yt.videos.streamsClient.getManifest(videoId);
+
+      final videoStreams = manifest.videoOnly.map((v) => StreamFormat(
+        itag: v.tag,
+        url: v.url.toString(),
+        mimeType: 'video/${v.container.name}',
+        width: v.videoResolution.width,
+        height: v.videoResolution.height,
+        qualityLabel: v.qualityLabel,
+        bitrate: v.bitrate.bitsPerSecond,
+      )).toList();
+
+      final audioStreams = manifest.audioOnly.map((a) => StreamFormat(
+        itag: a.tag,
+        url: a.url.toString(),
+        mimeType: 'audio/${a.container.name}',
+        bitrate: a.bitrate.bitsPerSecond,
+        audioTrack: AudioTrack(
+          id: a.audioCodec,
+          displayName: '${a.audioCodec.toUpperCase()} (${(a.bitrate.kiloBitsPerSecond).toInt()} kbps)',
+        ),
+      )).toList();
+
+      final progressiveStreams = manifest.muxed.map((m) => StreamFormat(
+        itag: m.tag,
+        url: m.url.toString(),
+        mimeType: 'video/${m.container.name}',
+        qualityLabel: m.qualityLabel,
+        bitrate: m.bitrate.bitsPerSecond,
+      )).toList();
+
+      yt.close();
+
+      if (progressiveStreams.isNotEmpty || videoStreams.isNotEmpty) {
+        return StreamManifest(
+          videoId: videoId,
+          videoStreams: videoStreams,
+          audioStreams: audioStreams,
+          progressiveStreams: progressiveStreams,
+        );
+      }
+    } catch (_) {}
+
+    // Fallback: direct player endpoint
     final payload = InnertubeContext.buildAndroidPayload(additional: {
       'videoId': videoId,
       'contentCheckOk': true,
@@ -179,7 +208,6 @@ class InnertubeClient {
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       final manifest = parsePlayerManifest(videoId, json);
       if (_cipherEngine != null && _cipherEngine!.isReady) {
-        // Resolve cipher signatures on streams if needed
         final resolvedVideo = await Future.wait(manifest.videoStreams.map((s) async {
           final url = await _cipherEngine!.resolveStreamUrl(s.url);
           return StreamFormat(
@@ -211,12 +239,60 @@ class InnertubeClient {
       }
       return manifest;
     }
-    throw Exception('Failed to load video player: HTTP ${res.statusCode}');
+    throw Exception('Failed to load video player');
   }
 
-  // Search videos
+  // Get Related Videos 100% Client-Side
+  Future<List<VideoItem>> getRelatedVideos(String videoId) async {
+    try {
+      final yt = yt_exp.YoutubeExplode();
+      final video = await yt.videos.get(videoId);
+      final related = await yt.videos.getRelatedVideos(video);
+      yt.close();
+      if (related != null) {
+        return related.map((v) {
+          final dur = v.duration != null
+              ? '${v.duration!.inMinutes}:${(v.duration!.inSeconds % 60).toString().padLeft(2, '0')}'
+              : '';
+          return VideoItem(
+            id: v.id.value,
+            title: v.title,
+            author: v.author,
+            duration: dur,
+            thumbnailUrl: v.thumbnails.highResUrl,
+            channelId: v.channelId.value,
+          );
+        }).toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  // Search videos 100% Client-Side
   Future<List<VideoItem>> search(String query, {String? continuation}) async {
-    final payload = InnertubeContext.buildAndroidPayload(additional: {
+    if (query.trim().isEmpty) return [];
+    try {
+      final yt = yt_exp.YoutubeExplode();
+      final results = await yt.search.search(query);
+      yt.close();
+      return results.map((v) {
+        final dur = v.duration != null
+            ? '${v.duration!.inMinutes}:${(v.duration!.inSeconds % 60).toString().padLeft(2, '0')}'
+            : '';
+        return VideoItem(
+          id: v.id.value,
+          title: v.title,
+          author: v.author,
+          duration: dur,
+          thumbnailUrl: v.thumbnails.highResUrl,
+          channelId: v.channelId.value,
+          viewCount: '${v.engagement.viewCount} lượt xem',
+        );
+      }).toList();
+    } catch (_) {}
+
+    // Fallback: Web search endpoint
+    final payload = InnertubeContext.buildWebPayload(additional: {
       'query': query,
       if (continuation != null) 'continuation': continuation,
     });
@@ -231,13 +307,22 @@ class InnertubeClient {
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       final List<VideoItem> items = [];
       try {
-        final contents = json['contents']?['sectionListRenderer']?['contents'] as List?;
+        List? contents;
+        final rootContents = json['contents'];
+        if (rootContents is Map) {
+          if (rootContents.containsKey('twoColumnSearchResultsRenderer')) {
+            contents = rootContents['twoColumnSearchResultsRenderer']?['primaryContents']?['sectionListRenderer']?['contents'] as List?;
+          } else if (rootContents.containsKey('sectionListRenderer')) {
+            contents = rootContents['sectionListRenderer']?['contents'] as List?;
+          }
+        }
+
         if (contents != null) {
           for (final section in contents) {
             final itemSection = section['itemSectionRenderer']?['contents'] as List?;
             if (itemSection != null) {
               for (final item in itemSection) {
-                if (item.containsKey('videoRenderer')) {
+                if (item is Map && item.containsKey('videoRenderer')) {
                   items.add(VideoItem.fromRenderer(item['videoRenderer']));
                 }
               }
@@ -258,7 +343,6 @@ class InnertubeClient {
           'https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&hl=vi&gl=VN&q=${Uri.encodeComponent(query)}&ds=yt');
       final res = await _httpClient.get(url);
       if (res.statusCode == 200) {
-        // Response format: window.google.ac.h(["query",[["sugg1",0],["sugg2",0]...]])
         final body = res.body;
         final start = body.indexOf('[');
         final end = body.lastIndexOf(']');

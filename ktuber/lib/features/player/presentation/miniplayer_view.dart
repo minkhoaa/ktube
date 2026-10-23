@@ -1,20 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/player_provider.dart';
-import 'video_player_view.dart';
 
-class MiniplayerView extends ConsumerStatefulWidget {
+class MiniplayerView extends ConsumerWidget {
   const MiniplayerView({super.key});
 
   @override
-  ConsumerState<MiniplayerView> createState() => _MiniplayerViewState();
-}
-
-class _MiniplayerViewState extends ConsumerState<MiniplayerView> {
-  bool _isExpanded = false;
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final playerState = ref.watch(playerProvider);
     final video = playerState.currentVideo;
 
@@ -22,17 +14,10 @@ class _MiniplayerViewState extends ConsumerState<MiniplayerView> {
       return const SizedBox.shrink();
     }
 
-    if (_isExpanded) {
-      return AnimatedContainer(
-        duration: const Duration(milliseconds: 250),
-        child: VideoPlayerView(
-          onCollapse: () => setState(() => _isExpanded = false),
-        ),
-      );
-    }
-
     return GestureDetector(
-      onTap: () => setState(() => _isExpanded = true),
+      onTap: () {
+        ref.read(playerExpandedProvider.notifier).state = true;
+      },
       child: Container(
         height: 64,
         margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -41,8 +26,8 @@ class _MiniplayerViewState extends ConsumerState<MiniplayerView> {
           borderRadius: BorderRadius.circular(8),
           boxShadow: const [
             BoxShadow(
-              color: Colors.black38,
-              blurRadius: 6,
+              color: Colors.black45,
+              blurRadius: 8,
               offset: Offset(0, -2),
             ),
           ],
@@ -105,7 +90,10 @@ class _MiniplayerViewState extends ConsumerState<MiniplayerView> {
             ),
             IconButton(
               icon: const Icon(Icons.close, color: Colors.white70),
-              onPressed: () => ref.read(playerProvider.notifier).stop(),
+              onPressed: () {
+                ref.read(playerProvider.notifier).stop();
+                ref.read(playerExpandedProvider.notifier).state = false;
+              },
             ),
           ],
         ),

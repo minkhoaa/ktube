@@ -72,6 +72,7 @@ class FeedScreen extends ConsumerWidget {
                   video: video,
                   onTap: () {
                     ref.read(playerProvider.notifier).playVideo(video);
+                    ref.read(playerExpandedProvider.notifier).state = true;
                   },
                 );
               },

@@ -74,3 +74,5 @@ final playerProvider = StateNotifierProvider<PlayerNotifier, KtuberPlayerState>(
     innertubeClient: innertubeClient,
   );
 });
+
+final playerExpandedProvider = StateProvider<bool>((ref) => false);

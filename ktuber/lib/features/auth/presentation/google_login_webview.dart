@@ -41,7 +41,7 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
     try {
       final cookieManager = WebViewCookieManager();
       // On m.youtube.com domains
-      final cookies = await cookieManager.getCookies('https://m.youtube.com');
+      final cookies = await cookieManager.getCookies(domain: Uri.parse('https://m.youtube.com'));
       String sapisid = '';
       final StringBuffer cookieBuffer = StringBuffer();
 
