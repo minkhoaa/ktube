@@ -69,8 +69,19 @@
 * **Chế độ Lướt Shorts Dọc (`/shorts` hoặc `/?view=shorts`)**:
   * Endpoint `GET /api/shorts` nạp video ngắn thịnh hành.
   * Khung dọc tỉ lệ 9:16, cuộn chuột hoặc bấm phím mũi tên Lên/Xuống để chuyển bài (debounce 300ms), auto-loop, cụm nút tương tác bên phải.
-* **Search Box thông minh**:
+* **Search Box thông minh & Lịch sử tìm kiếm (P0, P1, P2)**:
   * Dropdown Autocomplete gợi ý từ khóa real-time (`/api/suggestions`), điều hướng phím mũi tên Lên/Xuống, nút xóa nhanh $\times$, và Voice search.
+  * Lịch sử tìm kiếm cục bộ (`libraryStore.searchHistory`) lưu tối đa 50 từ khóa trên `localStorage`, hiển thị icon 🕒, nút xóa từng từ ($\times$) và nút xóa tất cả.
+  * Gợi ý cá nhân hóa (✨) từ kênh đã đăng ký và chủ đề thường xem, không làm tăng độ trễ gõ phím.
+
+#### 5. Phân Hệ Tìm Kiếm & Khám Phá Nâng Cao (Search & Explore - P0, P1, P2):
+* **Chuẩn YouTube Advanced Search**:
+  * **Bộ lọc loại nội dung (P0)**: Lọc `Video`, `Shorts` (khung 9:16 có badge ⚡ Shorts), `Kênh` (ChannelCard có nút Subscribe), và `Danh sách phát` (PlaylistCard kèm số lượng video).
+  * **Bộ lọc 5 cột (FilterDrawer - P1)**: Ngày tải lên (Giờ qua, Hôm nay, Tuần này, Tháng này, Năm nay); Thời lượng (<4p, 4-20p, >20p); Loại nội dung; Đặc điểm video (Multi-select: HD, Phụ đề CC, Trực tiếp); Sắp xếp theo (Độ liên quan, Ngày tải, Lượt xem, Xếp hạng).
+  * **Tìm kiếm trong một kênh (In-channel Search - P1)**: Thanh tìm kiếm tích hợp trực tiếp trong tab Video của `ChannelPage` (`/api/channel/search`), có thanh báo kết quả và nút `✕ Quay lại tất cả video`.
+  * **Truy vấn liên quan (Refinements Shelf - P1)**: Hiển thị carousel các từ khóa mở rộng từ YouTube.
+  * **Sửa lỗi chính tả từ khóa (Typo Correction - P2)**: Tự động trích xuất `correctedQuery` từ YouTube (ví dụ: `pythn progrming` $\rightarrow$ `python programming`) và hiển thị banner "Có phải bạn muốn tìm..." có thể bấm để tìm kiếm ngay.
+  * **Nhận diện từ đồng nghĩa & Phân loại ý định (P2)**: Module `searchIntelligence.ts` ánh xạ từ đồng nghĩa song ngữ Việt - Anh (nhạc $\leftrightarrow$ lofi/remix, phim $\leftrightarrow$ trailer/movie, v.v.) và nhận diện intent Live / Shorts.
 
 ---
 
@@ -84,8 +95,8 @@
 | **Startup khi Click Video (Hover Preload)** | **`240 ms`** | ⚡ Dưới 0.25 giây |
 | **Chuyển trang Feed $\leftrightarrow$ Watch** | **`0 ms`** | DOM Recycling / Keep-Alive |
 | **Duy trì stream khi chuyển trang** | **Không gián đoạn** | Video tiếp tục chạy trong Miniplayer |
-| **Kiểm thử tự động (`bun test`)** | **24/24 PASS (100%)** | 89 assertions qua 5 test suites |
-| **Vite UI Production Build** | **~380 ms** | Clean build, không lỗi TypeScript |
+| **Kiểm thử tự động (`bun test`)** | **`48/48 PASS (100%)`** | 188 assertions qua 10 test suites |
+| **Vite UI Production Build** | **~230 ms** | Clean build, không lỗi TypeScript |
 
 ---
 
