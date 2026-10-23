@@ -79,24 +79,52 @@ let ytWebPromise: Promise<Innertube> | null = null;
 let ytVisionPromise: Promise<Innertube> | null = null;
 const inFlightBasicInfo = new Map<string, Promise<any>>();
 
+function getSavedOAuthCredentials(): any {
+  const credPath = path.join(__dirname, 'oauth_credentials.json');
+  if (fs.existsSync(credPath)) {
+    try {
+      return JSON.parse(fs.readFileSync(credPath, 'utf-8'));
+    } catch {}
+  }
+  return null;
+}
+
 function getYtWeb() {
   if (!ytWebPromise) {
-    ytWebPromise = Innertube.create({
-      client_type: ClientType.WEB,
-      cache: sharedYtCache,
-      cookie: process.env.YOUTUBE_COOKIE
-    });
+    ytWebPromise = (async () => {
+      const yt = await Innertube.create({
+        client_type: ClientType.WEB,
+        cache: sharedYtCache,
+        cookie: process.env.YOUTUBE_COOKIE
+      });
+      const creds = getSavedOAuthCredentials();
+      if (creds) {
+        try {
+          await yt.session.signIn(creds);
+        } catch {}
+      }
+      return yt;
+    })();
   }
   return ytWebPromise;
 }
 
 function getYtVision() {
   if (!ytVisionPromise) {
-    ytVisionPromise = Innertube.create({
-      client_type: ClientType.VISIONOS,
-      cache: sharedYtCache,
-      cookie: process.env.YOUTUBE_COOKIE
-    });
+    ytVisionPromise = (async () => {
+      const yt = await Innertube.create({
+        client_type: ClientType.VISIONOS,
+        cache: sharedYtCache,
+        cookie: process.env.YOUTUBE_COOKIE
+      });
+      const creds = getSavedOAuthCredentials();
+      if (creds) {
+        try {
+          await yt.session.signIn(creds);
+        } catch {}
+      }
+      return yt;
+    })();
   }
   return ytVisionPromise;
 }
