@@ -46,16 +46,28 @@
 * **Centralized Thumbnail Observer**:
   * 1 Singleton `IntersectionObserver` duy nhất ở tầng App quản lý lazy loading cho toàn bộ ảnh thumbnails theo lô (batching).
 
-#### 2. Tính Năng Trình Phát Nâng Cao (Advanced Player Experience):
-* **Hệ thống Phụ đề (Closed Captions - CC)**:
-  * Endpoint `GET /api/captions?v=...` nạp toàn bộ track phụ đề từ YouTube.
-  * Nút `[CC]` trên thanh điều khiển (phím tắt `c`), menu chọn ngôn ngữ trong Bánh răng cài đặt, và lớp chữ nổi `<CaptionsOverlay />` đồng bộ từng mili-giây.
+#### 2. Tính Năng Trình Phát Nâng Cao (Advanced Player Experience - P0, P1 Hoàn Thiện):
+* **Tự động chuyển bài (Autoplay Countdown Overlay - P0)**:
+  * Khi video kết thúc (`video.onended`), xuất hiện overlay `<AutoplayOverlay />` mờ ảo bao phủ player.
+  * Vòng tròn SVG đếm ngược động từ 5 về 0 giây, hiển thị thumbnail, tiêu đề và kênh của video kế tiếp.
+  * Hai nút hành động: **"HỦY"** (dừng lại, giữ nguyên màn hình kết thúc) và **"PHÁT NGAY"** (chuyển ngay lập tức). Phím tắt `Shift + N` và nút Next trên Controls luôn khả dụng.
+* **Tiếp tục xem từ vị trí đã xem (Resume Playback - P0)**:
+  * Hàm `getResumeTime(videoId)` tự động kiểm tra `libraryStore` và nhảy (`video.currentTime = resumeTime`) khi video sẵn sàng (nếu đã xem $>5$s và $<95\%$).
+* **Chế độ rạp chiếu phim (Theater Mode - P1)**:
+  * Trạng thái `isTheater` được đồng bộ toàn diện qua `store.ts`.
+  * Nút Theater trên thanh `Controls` và phím tắt `t` mở rộng trình phát chiếm 100% chiều ngang màn hình (`.theater-top-player`), đẩy cột đề xuất xuống dưới mượt mà theo chuẩn YouTube.
+* **Hệ thống Phụ đề thực tế (Closed Captions - CC - P1)**:
+  * Endpoint `GET /api/captions?v=...&lang=...` tải trực tiếp XML từ YouTube, giải mã ký tự HTML (`decodeHtmlEntities`) và parse ra mảng `cues: Array<{ start, end, text }>`.
+  * Lớp chữ nổi `<CaptionsOverlay />` đồng bộ thời gian thực theo từng giây video; hỗ trợ chuyển đổi đa ngôn ngữ mượt mà.
+* **Vòng lặp video (Loop) & Nút tua nhanh $\pm 10$s (P1)**:
+  * Tùy chọn "Vòng lặp (Loop)" (Bật/Tắt) trong Bánh răng Cài đặt (`SettingsMenu.tsx`), đồng bộ với `video.loop` (khi bật Loop, hết bài sẽ tự động lặp lại từ đầu mà không kích hoạt Autoplay).
+  * Hai nút bấm tua lùi 10 giây (j) và tua tiến 10 giây (l) với icon số 10 chuyên biệt gắn ngay cạnh nút Play.
 * **Ambient Mode (Cinematic Lighting)**:
   * Canvas ngầm 64x36 lấy mẫu màu sắc video theo thời gian thực (10 FPS, tự động ngắt khi pause để tiết kiệm CPU), tỏa ánh sáng nền mờ ảo (`blur(52px) opacity(0.65)`) quanh player.
 * **Tự động Lồng tiếng Tiếng Việt (Multi-audio Dubbing Engine)**:
   * Ưu tiên nạp và ép cờ `DEFAULT=YES` cho luồng âm thanh Tiếng Việt (MrBeast, v.v.), có menu đổi ngôn ngữ thủ công.
 * **Phím tắt toàn diện (Keyboard Shortcuts)**:
-  * `Space`/`k` (Play/Pause), `j`/`l` (Tua 10s), `m` (Tắt/Bật tiếng), `f` (Toàn màn hình), `t` (Rạp chiếu phim), `c` (Phụ đề), Mũi tên Trái/Phải (Tua 5s), Mũi tên Lên/Xuống (Âm lượng).
+  * `Space`/`k` (Play/Pause), `j`/`l` (Tua 10s), `m` (Tắt/Bật tiếng), `f` (Toàn màn hình), `t` (Rạp chiếu phim), `c` (Phụ đề), `Shift + N` (Video tiếp theo), Mũi tên Trái/Phải (Tua 5s), Mũi tên Lên/Xuống (Âm lượng).
 
 #### 3. Thư Viện Cá Nhân Cục Bộ (Privacy-First Local Library):
 * Lưu trữ an toàn 100% trên `localStorage` (`libraryStore.ts`), không cần tài khoản Google.
@@ -171,10 +183,12 @@
 │       │   ├── Player/
 │       │   │   ├── PersistentPlayer.tsx    # Singleton Player (Docked vs Floating Miniplayer)
 │       │   │   ├── CustomPlayer.tsx        # Custom controls, Ambient Canvas, Captions overlay
-│       │   │   ├── Controls.tsx            # Nút Play, Volume slider, Time, CC, Gear, Theater, PiP
+│       │   │   ├── Controls.tsx            # Nút Play, Tua +-10s, Volume, Time, CC, Gear, Theater, PiP
 │       │   │   ├── Seekbar.tsx             # Thanh trượt màu đỏ có tooltip thời gian
-│       │   │   ├── SettingsMenu.tsx        # Menu chọn chất lượng, tốc độ, audio, phụ đề, ambient
-│       │   │   └── CaptionsOverlay.tsx     # Lớp hiển thị chữ phụ đề nổi trên video
+│       │   │   ├── SettingsMenu.tsx        # Menu chọn chất lượng, tốc độ, audio, phụ đề, ambient, loop
+│       │   │   ├── CaptionsOverlay.tsx     # Lớp hiển thị chữ phụ đề nổi trên video
+│       │   │   ├── AutoplayOverlay.tsx     # Overlay đếm ngược 5s chuyển bài kèm vòng tròn SVG
+│       │   │   └── AutoplayOverlay.css     # Định dạng CSS overlay đếm ngược 5s mờ ảo
 │       │   ├── Watch/
 │       │   │   ├── WatchPage.tsx           # Bố cục xem video 2 cột chuẩn YouTube
 │       │   │   ├── VideoMetadata.tsx       # Tiêu đề, Tác giả, Subscribe, Like/Dislike pill
