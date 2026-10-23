@@ -27,8 +27,8 @@
 ### Task 1: P1 Benchmark — Hls.js Lifecycle & Stream Switching Overhead
 
 **Files:**
-- Create: `puretube_web/hls_lifecycle.bench.ts`
-- Test: `puretube_web/hls_lifecycle.bench.ts`
+- Create: `puretube_web/hls_lifecycle.bench.test.ts`
+- Test: `puretube_web/hls_lifecycle.bench.test.ts`
 
 **Interfaces:**
 - Consumes: `hls.js`
@@ -41,7 +41,7 @@
   Khởi tạo 2 manifest mẫu (một video có track tiếng Việt, một video có track tiếng Anh). Chạy 100 lần chuyển đổi giữa 2 manifest cho cả 2 mode, đo đạc `performance.now()`, đếm số listener và kiểm tra `audioTracks`.
 
 - [ ] **Step 2: Chạy benchmark bằng Bun**
-  Run: `cd puretube_web && bun test hls_lifecycle.bench.ts`
+  Run: `cd puretube_web && bun test hls_lifecycle.bench.test.ts`
   Expected: PASS và in ra bảng số liệu chi tiết so sánh CPU time và trạng thái track.
 
 - [ ] **Step 3: Phân tích kết quả P1**
@@ -49,7 +49,7 @@
 
 - [ ] **Step 4: Commit benchmark Task 1**
   ```bash
-  git add puretube_web/hls_lifecycle.bench.ts
+  git add puretube_web/hls_lifecycle.bench.test.ts
   git commit -m "test: add Hls.js lifecycle benchmark for P1 stream switching verification"
   ```
 
