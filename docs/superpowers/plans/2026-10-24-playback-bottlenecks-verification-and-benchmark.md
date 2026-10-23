@@ -58,8 +58,8 @@
 ### Task 2: P0 Benchmark — Backend Stream Caching & Latency Breakdown
 
 **Files:**
-- Create: `puretube_web/stream_caching.bench.ts`
-- Test: `puretube_web/stream_caching.bench.ts`
+- Create: `puretube_web/stream_caching.bench.test.ts`
+- Test: `puretube_web/stream_caching.bench.test.ts`
 
 **Interfaces:**
 - Consumes: `puretube_web/server.ts` (`app`, `manifestCache`, `subPlaylistCache`, `segmentCache`)
@@ -75,12 +75,12 @@
   Kiểm tra header `Cache-Control` trả về từ `/api/stream/segment` và `/api/stream/master.m3u8`.
 
 - [ ] **Step 2: Chạy benchmark bằng Bun**
-  Run: `cd puretube_web && bun test stream_caching.bench.ts`
+  Run: `cd puretube_web && bun test stream_caching.bench.test.ts`
   Expected: In ra số liệu chênh lệch giữa Cold và Warm cache.
 
 - [ ] **Step 3: Commit benchmark Task 2**
   ```bash
-  git add puretube_web/stream_caching.bench.ts
+  git add puretube_web/stream_caching.bench.test.ts
   git commit -m "test: add stream caching and latency benchmark for P0 verification"
   ```
 
