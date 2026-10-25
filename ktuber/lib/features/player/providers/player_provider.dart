@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../../core/innertube/models/audio_track.dart';
+import '../../../core/innertube/models/stream_manifest.dart';
+import '../../../core/innertube/models/watch_next_response.dart';
 import '../../../core/player/ktuber_player_service.dart';
 import '../../../core/player/player_state.dart';
 
@@ -37,14 +39,28 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       position: Duration.zero,
     );
     try {
-      final manifest = await _innertubeClient.getPlayerManifest(video.id);
+      final manifestFuture = _innertubeClient.getPlayerManifest(video.id);
+      final watchNextFuture = _innertubeClient.fetchWatchNext(video.id);
+      final results = await Future.wait([manifestFuture, watchNextFuture]);
+      final manifest = results[0] as StreamManifest;
+      final watchNext = results[1] as WatchNextResponse;
+
       await _playerService.playStream(video: video, manifest: manifest);
-      state = _playerService.state;
+      state = _playerService.state.copyWith(watchNextData: watchNext);
     } catch (e) {
       state = state.copyWith(
         status: PlaybackStatus.error,
         errorMessage: e.toString(),
       );
+    }
+  }
+
+  void handlePlaybackCompleted() {
+    if (state.isLooping) {
+      seek(Duration.zero);
+      resume();
+    } else if (state.watchNextData != null && state.watchNextData!.relatedVideos.isNotEmpty) {
+      playVideo(state.watchNextData!.relatedVideos.first);
     }
   }
 

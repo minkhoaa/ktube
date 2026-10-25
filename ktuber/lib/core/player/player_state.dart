@@ -1,5 +1,6 @@
 import '../innertube/models/video_item.dart';
 import '../innertube/models/audio_track.dart';
+import '../innertube/models/watch_next_response.dart';
 
 enum PlaybackStatus {
   idle,
@@ -22,6 +23,7 @@ class KtuberPlayerState {
   final String? selectedQuality;
   final AudioTrack? selectedAudioTrack;
   final List<AudioTrack> availableAudioTracks;
+  final WatchNextResponse? watchNextData;
 
   const KtuberPlayerState({
     required this.status,
@@ -35,6 +37,7 @@ class KtuberPlayerState {
     this.selectedQuality,
     this.selectedAudioTrack,
     this.availableAudioTracks = const [],
+    this.watchNextData,
   });
 
   bool get isPlaying => status == PlaybackStatus.playing;
@@ -59,6 +62,7 @@ class KtuberPlayerState {
     String? selectedQuality,
     AudioTrack? selectedAudioTrack,
     List<AudioTrack>? availableAudioTracks,
+    WatchNextResponse? watchNextData,
   }) {
     return KtuberPlayerState(
       status: status ?? this.status,
@@ -72,6 +76,7 @@ class KtuberPlayerState {
       selectedQuality: selectedQuality ?? this.selectedQuality,
       selectedAudioTrack: selectedAudioTrack ?? this.selectedAudioTrack,
       availableAudioTracks: availableAudioTracks ?? this.availableAudioTracks,
+      watchNextData: watchNextData ?? this.watchNextData,
     );
   }
 }
