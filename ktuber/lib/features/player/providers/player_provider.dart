@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/video_item.dart';
+import '../../../core/innertube/models/audio_track.dart';
 import '../../../core/player/ktuber_player_service.dart';
 import '../../../core/player/player_state.dart';
 
@@ -17,6 +19,7 @@ final playerServiceProvider = Provider<KtuberPlayerService>((ref) {
 class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   final KtuberPlayerService _playerService;
   final InnertubeClient _innertubeClient;
+  Timer? _sleepTimer;
 
   PlayerNotifier({
     required KtuberPlayerService playerService,
@@ -60,9 +63,43 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     state = state.copyWith(position: pos);
   }
 
+  Future<void> setSpeed(double speed) async {
+    await _playerService.setRate(speed);
+    state = state.copyWith(playbackRate: speed);
+  }
+
+  void toggleLoop(bool loop) {
+    _playerService.toggleLoop(loop);
+    state = state.copyWith(isLooping: loop);
+  }
+
+  void setSleepTimer(Duration? duration) {
+    _sleepTimer?.cancel();
+    if (duration != null) {
+      _sleepTimer = Timer(duration, () {
+        pause();
+      });
+    }
+  }
+
+  Future<void> setQuality(String quality) async {
+    state = state.copyWith(selectedQuality: quality);
+  }
+
+  Future<void> setAudioTrack(AudioTrack track) async {
+    state = state.copyWith(selectedAudioTrack: track);
+  }
+
   Future<void> stop() async {
+    _sleepTimer?.cancel();
     await _playerService.stop();
     state = const KtuberPlayerState(status: PlaybackStatus.idle);
+  }
+
+  @override
+  void dispose() {
+    _sleepTimer?.cancel();
+    super.dispose();
   }
 }
 
