@@ -15,6 +15,9 @@ class KtuberPlayerState {
   final VideoItem? currentVideo;
   final Duration position;
   final Duration duration;
+  final Duration bufferPosition;
+  final double playbackRate;
+  final bool isLooping;
   final String? errorMessage;
   final String? selectedQuality;
   final AudioTrack? selectedAudioTrack;
@@ -25,6 +28,9 @@ class KtuberPlayerState {
     this.currentVideo,
     this.position = Duration.zero,
     this.duration = Duration.zero,
+    this.bufferPosition = Duration.zero,
+    this.playbackRate = 1.0,
+    this.isLooping = false,
     this.errorMessage,
     this.selectedQuality,
     this.selectedAudioTrack,
@@ -46,6 +52,9 @@ class KtuberPlayerState {
     VideoItem? currentVideo,
     Duration? position,
     Duration? duration,
+    Duration? bufferPosition,
+    double? playbackRate,
+    bool? isLooping,
     String? errorMessage,
     String? selectedQuality,
     AudioTrack? selectedAudioTrack,
@@ -56,6 +65,9 @@ class KtuberPlayerState {
       currentVideo: currentVideo ?? this.currentVideo,
       position: position ?? this.position,
       duration: duration ?? this.duration,
+      bufferPosition: bufferPosition ?? this.bufferPosition,
+      playbackRate: playbackRate ?? this.playbackRate,
+      isLooping: isLooping ?? this.isLooping,
       errorMessage: errorMessage ?? this.errorMessage,
       selectedQuality: selectedQuality ?? this.selectedQuality,
       selectedAudioTrack: selectedAudioTrack ?? this.selectedAudioTrack,

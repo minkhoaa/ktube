@@ -9,6 +9,7 @@ class KtuberPlayerService {
   Player? _player;
   StreamSubscription? _posSub;
   StreamSubscription? _durSub;
+  StreamSubscription? _bufSub;
   StreamSubscription? _playingSub;
   StreamSubscription? _completedSub;
 
@@ -36,6 +37,10 @@ class KtuberPlayerService {
 
       _durSub = _player!.stream.duration.listen((dur) {
         _updateState(_state.copyWith(duration: dur));
+      });
+
+      _bufSub = _player!.stream.buffer.listen((buf) {
+        _updateState(_state.copyWith(bufferPosition: buf));
       });
 
       _playingSub = _player!.stream.playing.listen((playing) {
@@ -162,6 +167,15 @@ class KtuberPlayerService {
     await _player?.seek(position);
   }
 
+  Future<void> setRate(double rate) async {
+    await _player?.setRate(rate);
+    _updateState(_state.copyWith(playbackRate: rate));
+  }
+
+  void toggleLoop(bool loop) {
+    _updateState(_state.copyWith(isLooping: loop));
+  }
+
   Future<void> stop() async {
     await _player?.stop();
     _updateState(const KtuberPlayerState(status: PlaybackStatus.idle));
@@ -170,6 +184,7 @@ class KtuberPlayerService {
   void dispose() {
     _posSub?.cancel();
     _durSub?.cancel();
+    _bufSub?.cancel();
     _playingSub?.cancel();
     _completedSub?.cancel();
     _player?.dispose();
