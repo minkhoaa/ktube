@@ -22,7 +22,7 @@ class SubscribedChannelsCarousel extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         itemCount: channels.length,
-        separatorBuilder: (_, __) => const SizedBox(width: 14),
+        separatorBuilder: (context, index) => const SizedBox(width: 14),
         itemBuilder: (context, index) {
           final ch = channels[index];
           return InkWell(

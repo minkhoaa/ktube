@@ -2,6 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/presentation/google_login_webview.dart';
+import '../../history/presentation/history_screen.dart';
+import '../../settings/presentation/settings_screen.dart';
+import '../../sound_effects/presentation/equalizer_screen.dart';
+import '../../subscriptions/presentation/subscriptions_screen.dart';
+import '../../trending/presentation/trending_screen.dart';
 
 class LibraryScreen extends ConsumerWidget {
   const LibraryScreen({super.key});
@@ -106,31 +111,51 @@ class LibraryScreen extends ConsumerWidget {
             leading: const Icon(Icons.history, color: Colors.white),
             title: const Text('Lịch sử xem', style: TextStyle(color: Colors.white)),
             trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-            onTap: () {},
-          ),
-          ListTile(
-            leading: const Icon(Icons.thumb_up_alt_outlined, color: Colors.white),
-            title: const Text('Video đã thích', style: TextStyle(color: Colors.white)),
-            trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-            onTap: () {},
-          ),
-          ListTile(
-            leading: const Icon(Icons.playlist_play, color: Colors.white),
-            title: const Text('Danh sách phát', style: TextStyle(color: Colors.white)),
-            trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-            onTap: () {},
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const HistoryScreen()),
+              );
+            },
           ),
           ListTile(
             leading: const Icon(Icons.subscriptions_outlined, color: Colors.white),
             title: const Text('Kênh đã đăng ký', style: TextStyle(color: Colors.white)),
             trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-            onTap: () {},
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const SubscriptionsScreen()),
+              );
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.trending_up_rounded, color: Colors.white),
+            title: const Text('Thịnh hành & BXH Âm nhạc', style: TextStyle(color: Colors.white)),
+            trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const TrendingScreen()),
+              );
+            },
+          ),
+          ListTile(
+            leading: const Icon(Icons.graphic_eq_rounded, color: Colors.white),
+            title: const Text('Bộ Cân Bằng Âm Thanh (EQ)', style: TextStyle(color: Colors.white)),
+            trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const EqualizerScreen()),
+              );
+            },
           ),
           ListTile(
             leading: const Icon(Icons.settings_outlined, color: Colors.white),
             title: const Text('Cài đặt KTuber', style: TextStyle(color: Colors.white)),
             trailing: const Icon(Icons.chevron_right, color: Colors.white38),
-            onTap: () {},
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const SettingsScreen()),
+              );
+            },
           ),
         ],
       ),
