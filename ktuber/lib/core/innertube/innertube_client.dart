@@ -8,7 +8,13 @@ import 'models/stream_manifest.dart';
 import 'models/audio_track.dart';
 import 'models/watch_next_response.dart';
 import 'models/comment_thread.dart';
+import 'models/channel_detail.dart';
+import 'models/playlist_detail.dart';
+import 'models/shorts_item.dart';
 import 'endpoints/next_endpoint.dart';
+import 'endpoints/channel_endpoint.dart';
+import 'endpoints/playlist_endpoint.dart';
+import 'endpoints/shorts_endpoint.dart';
 
 class InnertubeClient {
   static const String baseUrl = 'https://www.youtube.com/youtubei/v1';
@@ -407,6 +413,76 @@ class InnertubeClient {
       if (res.statusCode == 200) {
         final json = jsonDecode(res.body) as Map<String, dynamic>;
         return NextEndpoint.parseCommentsJson(json);
+      }
+    } catch (_) {}
+
+    return [];
+  }
+
+  // Fetch Channel Details
+  Future<ChannelDetail> fetchChannel(String channelId) async {
+    final payload = InnertubeContext.buildAndroidPayload(additional: {
+      'browseId': channelId,
+    });
+
+    try {
+      final res = await _httpClient.post(
+        Uri.parse('$baseUrl/browse'),
+        headers: _getHeaders(),
+        body: jsonEncode(payload),
+      );
+
+      if (res.statusCode == 200) {
+        final json = jsonDecode(res.body) as Map<String, dynamic>;
+        final header = ChannelEndpoint.parseChannelHeader(json);
+        final videos = ChannelEndpoint.parseChannelVideos(json);
+        return header.copyWith(uploadVideos: videos);
+      }
+    } catch (_) {}
+
+    return ChannelDetail(channelId: channelId, title: '');
+  }
+
+  // Fetch Playlist Details
+  Future<PlaylistDetail> fetchPlaylist(String playlistId) async {
+    final browseId = playlistId.startsWith('VL') ? playlistId : 'VL$playlistId';
+    final payload = InnertubeContext.buildAndroidPayload(additional: {
+      'browseId': browseId,
+    });
+
+    try {
+      final res = await _httpClient.post(
+        Uri.parse('$baseUrl/browse'),
+        headers: _getHeaders(),
+        body: jsonEncode(payload),
+      );
+
+      if (res.statusCode == 200) {
+        final json = jsonDecode(res.body) as Map<String, dynamic>;
+        return PlaylistEndpoint.parsePlaylistJson(json, playlistId);
+      }
+    } catch (_) {}
+
+    return PlaylistDetail(id: playlistId, title: '', author: '');
+  }
+
+  // Fetch Shorts Feed
+  Future<List<ShortsItem>> fetchShortsFeed({String? continuation}) async {
+    final payload = InnertubeContext.buildAndroidPayload(additional: {
+      'browseId': 'FEshorts',
+      if (continuation != null) 'continuation': continuation,
+    });
+
+    try {
+      final res = await _httpClient.post(
+        Uri.parse('$baseUrl/browse'),
+        headers: _getHeaders(),
+        body: jsonEncode(payload),
+      );
+
+      if (res.statusCode == 200) {
+        final json = jsonDecode(res.body) as Map<String, dynamic>;
+        return ShortsEndpoint.parseShortsJson(json);
       }
     } catch (_) {}
 
