@@ -64,6 +64,10 @@ class _PersistentShellState extends ConsumerState<PersistentShell> {
                   label: 'Trang chủ',
                 ),
                 BottomNavigationBarItem(
+                  icon: Icon(Icons.bolt_rounded),
+                  label: 'Shorts',
+                ),
+                BottomNavigationBarItem(
                   icon: Icon(Icons.search),
                   label: 'Tìm kiếm',
                 ),

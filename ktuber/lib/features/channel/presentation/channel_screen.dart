@@ -65,7 +65,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                         background: CachedNetworkImage(
                           imageUrl: effectiveChannel.bannerUrl!,
                           fit: BoxFit.cover,
-                          errorWidget: (_, __, ___) => Container(color: Colors.white10),
+                          errorWidget: (context, url, error) => Container(color: Colors.white10),
                         ),
                       )
                     : null,

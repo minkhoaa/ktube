@@ -57,7 +57,7 @@ class _ShortsVideoCardState extends State<ShortsVideoCard> {
                 ? CachedNetworkImage(
                     imageUrl: widget.item.thumbnailUrl!,
                     fit: BoxFit.cover,
-                    errorWidget: (_, __, ___) => const Center(
+                    errorWidget: (context, url, error) => const Center(
                       child: Icon(Icons.videocam_rounded, color: Colors.white24, size: 64),
                     ),
                   )

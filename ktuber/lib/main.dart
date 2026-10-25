@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 import 'features/player/presentation/persistent_shell.dart';
 import 'features/feed/presentation/feed_screen.dart';
+import 'features/shorts/presentation/shorts_screen.dart';
 import 'features/search/presentation/search_screen.dart';
 import 'features/library/presentation/library_screen.dart';
 
@@ -42,6 +43,7 @@ class KTuberApp extends StatelessWidget {
       home: const PersistentShell(
         tabs: [
           FeedScreen(),
+          ShortsScreen(),
           SearchScreen(),
           LibraryScreen(),
         ],
