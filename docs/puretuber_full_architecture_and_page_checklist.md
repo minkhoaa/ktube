@@ -629,7 +629,7 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
 - [ ] **InnerTube API Client (Dart thuần)**
   - [ ] Cấu hình Client Context Spoofing (`ANDROID`, `TV_EMBEDDED`, `IOS`, `WEB`).
   - [ ] Xây dựng thuật toán tạo header `SAPISIDHASH` từ cookie Google.
-  - [ ] Endpoint `/youtubei/v1/browse` (Trang chủ, Kênh, Khám phá, Kênh đăng ký).
+  - [x] Endpoint `/youtubei/v1/browse` (Trang chủ, Kênh, Khám phá, Kênh đăng ký).
   - [ ] Endpoint `/youtubei/v1/player` (Trích xuất adaptive streams, audio tracks, captions).
   - [x] Endpoint `/youtubei/v1/next` (Video đề xuất tiếp theo, siêu dữ liệu chi tiết, bình luận).
   - [ ] Endpoint `/youtubei/v1/search` (Tìm kiếm video, lọc kết quả).
@@ -683,11 +683,11 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [ ] Nút xóa từng mục lịch sử và xóa toàn bộ lịch sử.
   - [ ] Danh sách kết quả tìm kiếm phân trang (Video, Kênh, Playlist).
   - [ ] BottomSheet bộ lọc kết quả tìm kiếm (Sắp xếp theo ngày, thời lượng, loại nội dung).
-- [ ] **Video Ngắn Shorts (P07)**
-  - [ ] Giao diện `PageView.builder` cuộn dọc 9:16 toàn màn hình.
-  - [ ] Tự động phát khi lướt tới và tự động lặp lại video (Loop).
-  - [ ] Cột nút tương tác bên phải: Like, Dislike, Comment, Share, Sound Disc.
-  - [ ] Thông tin kênh và tiêu đề video ở góc dưới bên trái.
+- [x] **Video Ngắn Shorts (P07)**
+  - [x] Giao diện `PageView.builder` cuộn dọc 9:16 toàn màn hình.
+  - [x] Tự động phát khi lướt tới và tự động lặp lại video (Loop).
+  - [x] Cột nút tương tác bên phải: Like, Dislike, Comment, Share, Sound Disc.
+  - [x] Thông tin kênh và tiêu đề video ở góc dưới bên trái.
   - [ ] BottomSheet xem bình luận dành riêng cho Shorts.
 - [ ] **Kênh Đăng Ký (P08)**
   - [ ] Dải Story cuộn ngang hiển thị avatar các kênh đã subscribe.
@@ -699,10 +699,10 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [ ] Hàng ngang video lịch sử đã xem (tap "Xem tất cả" mở màn hình Lịch sử chi tiết).
   - [ ] Danh sách playlist cá nhân (Video đã thích, Xem sau, Playlist tự tạo).
   - [ ] Quản lý lịch sử xem: Tìm kiếm trong lịch sử, Xóa từng video, Xóa hết, Tạm dừng ghi.
-- [ ] **Chi Tiết Kênh & Danh Sách Phát (P10 & P11)**
-  - [ ] Màn hình kênh: Banner, Avatar, Handle, Tabs (Trang chủ, Video, Shorts, Playlist, Giới thiệu).
-  - [ ] Nút Đăng ký và thông báo chuông trên trang kênh.
-  - [ ] Màn hình Playlist: Thông tin bìa, nút Phát tất cả, Phát xáo trộn, danh sách video có đánh số.
+- [x] **Chi Tiết Kênh & Danh Sách Phát (P10 & P11)**
+  - [x] Màn hình kênh: Banner, Avatar, Handle, Tabs (Trang chủ, Video, Shorts, Playlist, Giới thiệu).
+  - [x] Nút Đăng ký và thông báo chuông trên trang kênh.
+  - [x] Màn hình Playlist: Thông tin bìa, nút Phát tất cả, Phát xáo trộn, danh sách video có đánh số.
 - [x] **Bình Luận & Livestream (P12 & P13)**
   - [x] BottomSheet bình luận với phân trang vô tận.
   - [x] Đổi chế độ sắp xếp: "Bình luận hàng đầu" vs "Mới nhất".

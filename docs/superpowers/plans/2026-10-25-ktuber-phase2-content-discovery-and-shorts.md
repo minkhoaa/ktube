@@ -43,7 +43,7 @@
 - Consumes: `InnertubeClient`, `VideoItem`.
 - Produces: `ChannelDetail` (header info, tabs), `PlaylistDetail` (metadata, items), `ShortsItem`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/core/innertube/channel_playlist_shorts_endpoint_test.dart`:
 ```dart
@@ -159,22 +159,22 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/core/innertube/channel_playlist_shorts_endpoint_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement data models and endpoints**
+- [x] **Step 3: Implement data models and endpoints**
 
 Create `ChannelDetail`, `PlaylistDetail`, `ShortsItem`, and their respective parsers.
 Update `InnertubeClient` with `fetchChannel()`, `fetchPlaylist()`, and `fetchShortsFeed()`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/core/innertube/channel_playlist_shorts_endpoint_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/core/innertube/ ktuber/test/core/innertube/
@@ -196,7 +196,7 @@ git commit -m "feat(innertube): implement Channel, Playlist, and Shorts endpoint
 - Consumes: `ShortsItem`, `InnertubeClient`, `playerProvider`.
 - Produces: `ShortsScreen` with full-screen vertical swipe 9:16, auto-loop, like/dislike, comments bottom sheet.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/shorts/shorts_screen_test.dart`:
 ```dart
@@ -251,19 +251,19 @@ class MockShortsNotifier extends StateNotifier<ShortsState> implements ShortsNot
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/shorts/shorts_screen_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `ShortsActionBar`, `ShortsVideoCard`, `ShortsProvider`, and `ShortsScreen`**
+- [x] **Step 3: Implement `ShortsActionBar`, `ShortsVideoCard`, `ShortsProvider`, and `ShortsScreen`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/shorts/shorts_screen_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/shorts/ ktuber/test/features/shorts/
@@ -286,7 +286,7 @@ git commit -m "feat(shorts): implement full-screen vertical Shorts pager and int
 - Consumes: `ChannelDetail`, `InnertubeClient`.
 - Produces: `ChannelScreen` with banner, avatar, subscriber count, tabs (Home, Videos, About).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/channel/channel_screen_test.dart`:
 ```dart
@@ -325,19 +325,19 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/channel/channel_screen_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `ChannelScreen`, tabs, and `ChannelProvider`**
+- [x] **Step 3: Implement `ChannelScreen`, tabs, and `ChannelProvider`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/channel/channel_screen_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/channel/ ktuber/test/features/channel/
@@ -358,7 +358,7 @@ git commit -m "feat(channel): implement Channel detail screen with banner, tabs,
 - Consumes: `PlaylistDetail`, `playerProvider`.
 - Produces: `PlaylistScreen` with cover, play all, shuffle buttons, and video item list.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/playlist/playlist_screen_test.dart`:
 ```dart
@@ -411,19 +411,19 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/playlist/playlist_screen_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `PlaylistItemTile`, `PlaylistProvider`, and `PlaylistScreen`**
+- [x] **Step 3: Implement `PlaylistItemTile`, `PlaylistProvider`, and `PlaylistScreen`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/playlist/playlist_screen_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/playlist/ ktuber/test/features/playlist/
@@ -443,7 +443,7 @@ git commit -m "feat(playlist): implement Playlist detail screen with play all an
 - Consumes: `ShortsScreen`, `PersistentShell`, `FeedScreen`, `SearchScreen`, `LibraryScreen`.
 - Produces: Full 4-tab bottom navigation (Trang chủ, Shorts, Tìm kiếm, Thư viện) with persistent miniplayer.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/navigation/root_navigation_integration_test.dart`:
 ```dart
@@ -486,19 +486,19 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/navigation/root_navigation_integration_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Update `PersistentShell` and `main.dart` with the 4 core tabs**
+- [x] **Step 3: Update `PersistentShell` and `main.dart` with the 4 core tabs**
 
-- [ ] **Step 4: Run all Phase 2 tests**
+- [x] **Step 4: Run all Phase 2 tests**
 
 Run: `cd ktuber && flutter test test/core/innertube/ test/features/shorts/ test/features/channel/ test/features/playlist/ test/features/navigation/`
 Expected: ALL PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/ ktuber/test/
