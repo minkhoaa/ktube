@@ -101,7 +101,7 @@ class CommentsBottomSheet extends StatelessWidget {
                           child: ListView.separated(
                             padding: const EdgeInsets.symmetric(vertical: 8),
                             itemCount: comments.length + (isLoading ? 1 : 0),
-                            separatorBuilder: (_, __) => const SizedBox(height: 4),
+                            separatorBuilder: (context, index) => const SizedBox(height: 4),
                             itemBuilder: (context, index) {
                               if (index == comments.length) {
                                 return const Center(

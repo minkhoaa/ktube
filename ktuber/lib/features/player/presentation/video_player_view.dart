@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../../../../core/innertube/models/audio_track.dart';
-import '../../../../core/innertube/models/video_item.dart';
+
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
 import '../providers/player_provider.dart';
@@ -55,9 +55,6 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
 
   void _showMoreOptions(BuildContext context) {
     final playerState = ref.read(playerProvider);
-    final manifest = playerState.currentVideo != null
-        ? ref.read(playerServiceProvider).state
-        : null;
 
     showModalBottomSheet(
       context: context,

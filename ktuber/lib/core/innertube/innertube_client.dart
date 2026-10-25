@@ -210,9 +210,9 @@ class InnertubeClient {
     if (res.statusCode == 200) {
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       final manifest = parsePlayerManifest(videoId, json);
-      if (_cipherEngine != null && _cipherEngine!.isReady) {
+      if (_cipherEngine != null && _cipherEngine.isReady) {
         final resolvedVideo = await Future.wait(manifest.videoStreams.map((s) async {
-          final url = await _cipherEngine!.resolveStreamUrl(s.url);
+          final url = await _cipherEngine.resolveStreamUrl(s.url);
           return StreamFormat(
             itag: s.itag,
             url: url,
@@ -224,7 +224,7 @@ class InnertubeClient {
           );
         }));
         final resolvedAudio = await Future.wait(manifest.audioStreams.map((s) async {
-          final url = await _cipherEngine!.resolveStreamUrl(s.url);
+          final url = await _cipherEngine.resolveStreamUrl(s.url);
           return StreamFormat(
             itag: s.itag,
             url: url,

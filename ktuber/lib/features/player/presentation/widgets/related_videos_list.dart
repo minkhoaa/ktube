@@ -23,7 +23,7 @@ class RelatedVideosList extends StatelessWidget {
       physics: const NeverScrollableScrollPhysics(),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       itemCount: videos.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 12),
+      separatorBuilder: (context, index) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
         final item = videos[index];
         return InkWell(
@@ -45,7 +45,7 @@ class RelatedVideosList extends StatelessWidget {
                           ? CachedNetworkImage(
                               imageUrl: item.thumbnailUrl,
                               fit: BoxFit.cover,
-                              errorWidget: (_, __, ___) => const Icon(Icons.video_library_rounded, color: Colors.white24),
+                              errorWidget: (context, url, error) => const Icon(Icons.video_library_rounded, color: Colors.white24),
                             )
                           : const Icon(Icons.video_library_rounded, color: Colors.white24),
                     ),

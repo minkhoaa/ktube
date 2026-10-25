@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:media_kit/media_kit.dart';
-import '../innertube/models/audio_track.dart';
 import '../innertube/models/stream_manifest.dart';
 import '../innertube/models/video_item.dart';
 import 'player_state.dart';
