@@ -44,7 +44,7 @@
 - Produces: `CommentThread` with properties:
   - `String commentId`, `String authorName`, `String? authorAvatarUrl`, `String text`, `String publishedTimeText`, `int likeCount`, `int replyCount`, `bool isChannelOwner`, `String? replyContinuationToken`.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/core/innertube/next_endpoint_test.dart`:
 ```dart
@@ -156,22 +156,22 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/core/innertube/next_endpoint_test.dart`
 Expected: FAIL (files not found / NextEndpoint not defined).
 
-- [ ] **Step 3: Implement data models and NextEndpoint**
+- [x] **Step 3: Implement data models and NextEndpoint**
 
 Create `ktuber/lib/core/innertube/models/watch_next_response.dart`, `ktuber/lib/core/innertube/models/comment_thread.dart`, and `ktuber/lib/core/innertube/endpoints/next_endpoint.dart`.
 Add `fetchWatchNext(String videoId)` and `fetchComments(String continuationToken)` methods to `InnertubeClient`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/core/innertube/next_endpoint_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/core/innertube/ ktuber/test/core/innertube/
@@ -198,7 +198,7 @@ git commit -m "feat(innertube): implement WatchNext and comments continuation en
   - Fullscreen toggle button switching between `DeviceOrientation.landscapeLeft` and `DeviceOrientation.portraitUp`.
   - Auto-hide timer resetting after 3.5 seconds of user inactivity.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/player/player_controls_overlay_test.dart`:
 ```dart
@@ -248,22 +248,22 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/player/player_controls_overlay_test.dart`
 Expected: FAIL (`PlayerControlsOverlay` not defined).
 
-- [ ] **Step 3: Implement `PlayerSeekBar` and `PlayerControlsOverlay`**
+- [x] **Step 3: Implement `PlayerSeekBar` and `PlayerControlsOverlay`**
 
 Create `ktuber/lib/features/player/presentation/widgets/player_seek_bar.dart` rendering custom canvas or dual slider (elapsed + buffer line).
 Create `ktuber/lib/features/player/presentation/widgets/player_controls_overlay.dart` handling double-tap gestures, auto-hiding timer, and icons.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/player/player_controls_overlay_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/player/presentation/widgets/ ktuber/test/features/player/
@@ -287,7 +287,7 @@ git commit -m "feat(player): implement advanced player overlay controls, seekbar
   - Channel banner with subscriber count and reactive Subscribe/Subscribed toggle.
   - `ActionButtonsBar`: Like (optimistic count toggle), Dislike, Share (system dialog), Download, Save to Playlist, Background Play (headphones icon), PiP button.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/player/video_metadata_section_test.dart`:
 ```dart
@@ -340,22 +340,22 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/player/video_metadata_section_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `ActionButtonsBar` and `VideoMetadataSection`**
+- [x] **Step 3: Implement `ActionButtonsBar` and `VideoMetadataSection`**
 
 Build `ActionButtonsBar` with pill shapes and scrollable/fitting layout.
 Build `VideoMetadataSection` with collapsible description and channel info.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/player/video_metadata_section_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/player/presentation/widgets/ ktuber/test/features/player/
@@ -384,7 +384,7 @@ git commit -m "feat(player): implement video metadata section, channel subscribe
   - Sleep timer with background countdown timer.
   - Video loop toggle switch.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/player/player_more_options_sheet_test.dart`:
 ```dart
@@ -431,22 +431,22 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/player/player_more_options_sheet_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `PlayerMoreOptionsSheet` and selection sub-dialogs**
+- [x] **Step 3: Implement `PlayerMoreOptionsSheet` and selection sub-dialogs**
 
 Build `PlayerMoreOptionsSheet`, `QualitySelectorSheet`, `AudioTrackSelectorSheet`, and `SleepTimerSheet`.
 Connect `playerProvider.setQuality()`, `playerProvider.setAudioTrack()`, and `playerProvider.setSpeed()`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/player/player_more_options_sheet_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/player/ ktuber/test/features/player/
@@ -466,7 +466,7 @@ git commit -m "feat(player): implement player more options sheet, quality select
 - Consumes: `List<VideoItem>`, `playerProvider`.
 - Produces: `RelatedVideosList` widget; automatic transition to `relatedVideos.first` when playback completes.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/player/related_videos_autoplay_test.dart`:
 ```dart
@@ -504,22 +504,22 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/player/related_videos_autoplay_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `RelatedVideosList` and autoplay end-listener**
+- [x] **Step 3: Implement `RelatedVideosList` and autoplay end-listener**
 
 Create `ktuber/lib/features/player/presentation/widgets/related_videos_list.dart`.
 In `playerProvider`, listen to playback position reaching duration: if `!isLooping && relatedVideos.isNotEmpty`, trigger `playVideo(relatedVideos.first)`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/player/related_videos_autoplay_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/player/ ktuber/test/features/player/
@@ -546,7 +546,7 @@ git commit -m "feat(player): implement related videos recommendation feed and au
   - Timestamp regex parser (`\b(?:[0-9]{1,2}:)?[0-9]{1,2}:[0-9]{2}\b`) seeking player on click.
   - Nested replies expansion list.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/comments/comments_bottom_sheet_test.dart`:
 ```dart
@@ -599,22 +599,22 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/comments/comments_bottom_sheet_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `CommentTile`, `RepliesThreadView`, and `CommentsBottomSheet`**
+- [x] **Step 3: Implement `CommentTile`, `RepliesThreadView`, and `CommentsBottomSheet`**
 
 Build timestamp clickable text spans using regex `\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b`.
 Implement `CommentsProvider` fetching comments via `InnertubeClient.fetchComments()`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/comments/comments_bottom_sheet_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/comments/ ktuber/test/features/comments/
@@ -634,7 +634,7 @@ git commit -m "feat(comments): implement comments bottom sheet with sorting, rep
 - Consumes: Tasks 1 through 6.
 - Produces: Integrated `VideoPlayerView` containing video surface, interactive controls, metadata section, related feed, and comments bottom sheet.
 
-- [ ] **Step 1: Write the failing integration test**
+- [x] **Step 1: Write the failing integration test**
 
 Create `ktuber/test/features/player/video_player_integration_test.dart`:
 ```dart
@@ -673,12 +673,12 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it passes or check failure**
+- [x] **Step 2: Run test to verify it passes or check failure**
 
 Run: `cd ktuber && flutter test test/features/player/video_player_integration_test.dart`
 Expected: PASS or FAIL depending on component wiring.
 
-- [ ] **Step 3: Assemble `VideoPlayerView` with all components**
+- [x] **Step 3: Assemble `VideoPlayerView` with all components**
 
 Assemble `video_player_view.dart` integrating:
 - `VideoSurface` with `media_kit_video`.
@@ -686,12 +686,12 @@ Assemble `video_player_view.dart` integrating:
 - Scrollable body below video: `VideoMetadataSection`, `CommentsPreviewCard`, `RelatedVideosList`.
 - Gesture connection to collapse into miniplayer or expand.
 
-- [ ] **Step 4: Run all Phase 1 unit and widget tests**
+- [x] **Step 4: Run all Phase 1 unit and widget tests**
 
 Run: `cd ktuber && flutter test test/features/player/ test/features/comments/ test/core/innertube/`
 Expected: ALL PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/player/ ktuber/test/features/player/

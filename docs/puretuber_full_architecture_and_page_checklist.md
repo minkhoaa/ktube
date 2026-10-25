@@ -631,7 +631,7 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [ ] Xây dựng thuật toán tạo header `SAPISIDHASH` từ cookie Google.
   - [ ] Endpoint `/youtubei/v1/browse` (Trang chủ, Kênh, Khám phá, Kênh đăng ký).
   - [ ] Endpoint `/youtubei/v1/player` (Trích xuất adaptive streams, audio tracks, captions).
-  - [ ] Endpoint `/youtubei/v1/next` (Video đề xuất tiếp theo, siêu dữ liệu chi tiết, bình luận).
+  - [x] Endpoint `/youtubei/v1/next` (Video đề xuất tiếp theo, siêu dữ liệu chi tiết, bình luận).
   - [ ] Endpoint `/youtubei/v1/search` (Tìm kiếm video, lọc kết quả).
   - [ ] Endpoint gợi ý từ khóa Google Suggest (`suggestqueries.google.com`).
 - [ ] **Media Streaming Player Engine (`media_kit`)**
@@ -658,24 +658,24 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [ ] Hiệu ứng Shimmer Skeleton khi tải trang đầu tiên.
   - [ ] Cuộn vô tận (Infinite Scroll Pagination) với vòng xoay cuối trang.
   - [ ] Kéo xuống để làm mới (Pull-to-Refresh).
-- [ ] **Màn Hình Chi Tiết Video & Trình Phát (P03)**
-  - [ ] Khung chiếu video `VideoSurface` hỗ trợ đổi kích thước linh hoạt.
-  - [ ] Lớp phủ `PlayerControlsOverlay` tự ẩn sau 3 giây (Play, Pause, Tua 10s, Next, Prev).
-  - [ ] Thanh SeekBar tùy biến có hiển thị buffer time và timestamp hiện tại.
-  - [ ] Nút chuyển đổi Toàn màn hình ngang / dọc (`SystemChrome`).
-  - [ ] Khối thông tin video (Tiêu đề, Lượt xem, Ngày đăng, Mô tả mở rộng).
-  - [ ] Thanh thông tin kênh (Avatar, Tên, Số sub, Nút Đăng ký màu đỏ/xám).
-  - [ ] Dải nút chức năng: Thích, Không thích, Chia sẻ, Tải xuống, Lưu playlist, Nghe dưới nền, PiP.
-  - [ ] Khung xem trước bình luận (Preview Card mở Comments Sheet).
-  - [ ] Danh sách video liên quan (Related Videos) bên dưới trình phát.
-- [ ] **Menu Tùy Chọn Phát Nâng Cao (P04)**
-  - [ ] BottomSheet mở khi bấm icon Bánh răng cài đặt.
-  - [ ] Tùy chọn chất lượng video (1080p, 720p, 480p, 360p, Auto).
-  - [ ] Tùy chọn luồng âm thanh đa ngôn ngữ (Tiếng Việt lồng tiếng, Bản gốc...).
-  - [ ] Tùy chọn tốc độ phát (0.25x - 2.0x).
-  - [ ] Hẹn giờ tắt nhạc Sleep Timer (10m, 15m, 30m, hết bài...).
+- [x] **Màn Hình Chi Tiết Video & Trình Phát (P03)**
+  - [x] Khung chiếu video `VideoSurface` hỗ trợ đổi kích thước linh hoạt.
+  - [x] Lớp phủ `PlayerControlsOverlay` tự ẩn sau 3 giây (Play, Pause, Tua 10s, Next, Prev).
+  - [x] Thanh SeekBar tùy biến có hiển thị buffer time và timestamp hiện tại.
+  - [x] Nút chuyển đổi Toàn màn hình ngang / dọc (`SystemChrome`).
+  - [x] Khối thông tin video (Tiêu đề, Lượt xem, Ngày đăng, Mô tả mở rộng).
+  - [x] Thanh thông tin kênh (Avatar, Tên, Số sub, Nút Đăng ký màu đỏ/xám).
+  - [x] Dải nút chức năng: Thích, Không thích, Chia sẻ, Tải xuống, Lưu playlist, Nghe dưới nền, PiP.
+  - [x] Khung xem trước bình luận (Preview Card mở Comments Sheet).
+  - [x] Danh sách video liên quan (Related Videos) bên dưới trình phát.
+- [x] **Menu Tùy Chọn Phát Nâng Cao (P04)**
+  - [x] BottomSheet mở khi bấm icon Bánh răng cài đặt.
+  - [x] Tùy chọn chất lượng video (1080p, 720p, 480p, 360p, Auto).
+  - [x] Tùy chọn luồng âm thanh đa ngôn ngữ (Tiếng Việt lồng tiếng, Bản gốc...).
+  - [x] Tùy chọn tốc độ phát (0.25x - 2.0x).
+  - [x] Hẹn giờ tắt nhạc Sleep Timer (10m, 15m, 30m, hết bài...).
   - [ ] Bật / Tắt phụ đề (CC).
-  - [ ] Công tắc bật tự động lặp lại video (Loop).
+  - [x] Công tắc bật tự động lặp lại video (Loop).
 - [ ] **Tìm Kiếm & Gợi Ý Từ Khóa (P05 & P06)**
   - [ ] Thanh Search Bar tự động focus bàn phím.
   - [ ] Gợi ý từ khóa trực tiếp theo thời gian thực (Live Autocomplete) với độ trễ debounce.
@@ -703,10 +703,10 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [ ] Màn hình kênh: Banner, Avatar, Handle, Tabs (Trang chủ, Video, Shorts, Playlist, Giới thiệu).
   - [ ] Nút Đăng ký và thông báo chuông trên trang kênh.
   - [ ] Màn hình Playlist: Thông tin bìa, nút Phát tất cả, Phát xáo trộn, danh sách video có đánh số.
-- [ ] **Bình Luận & Livestream (P12 & P13)**
-  - [ ] BottomSheet bình luận với phân trang vô tận.
-  - [ ] Đổi chế độ sắp xếp: "Bình luận hàng đầu" vs "Mới nhất".
-  - [ ] Mở rộng và thu gọn danh sách câu trả lời con (Replies).
+- [x] **Bình Luận & Livestream (P12 & P13)**
+  - [x] BottomSheet bình luận với phân trang vô tận.
+  - [x] Đổi chế độ sắp xếp: "Bình luận hàng đầu" vs "Mới nhất".
+  - [x] Mở rộng và thu gọn danh sách câu trả lời con (Replies).
   - [ ] Khung Live Chat cuộn tự động cho các video phát trực tiếp.
 - [ ] **Đăng Nhập Google Không Cần MicroG (P16)**
   - [ ] Màn hình WebView đăng nhập trang chính thức `m.youtube.com/signin`.
