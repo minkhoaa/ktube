@@ -689,16 +689,16 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [x] Cột nút tương tác bên phải: Like, Dislike, Comment, Share, Sound Disc.
   - [x] Thông tin kênh và tiêu đề video ở góc dưới bên trái.
   - [ ] BottomSheet xem bình luận dành riêng cho Shorts.
-- [ ] **Kênh Đăng Ký (P08)**
-  - [ ] Dải Story cuộn ngang hiển thị avatar các kênh đã subscribe.
-  - [ ] Bảng tin tổng hợp các video mới nhất từ các kênh đăng ký.
+- [x] **Kênh Đăng Ký (P08)**
+  - [x] Dải Story cuộn ngang hiển thị avatar các kênh đã subscribe.
+  - [x] Bảng tin tổng hợp các video mới nhất từ các kênh đăng ký.
   - [ ] Bộ lọc video theo thời gian ("Hôm nay", "Chưa xem"...).
-  - [ ] Màn hình hướng dẫn đăng nhập nếu đang ở chế độ Guest.
-- [ ] **Thư Viện & Cá Nhân (P09 & P14)**
-  - [ ] Khung thông tin tài khoản Google hoặc nút Đăng nhập.
-  - [ ] Hàng ngang video lịch sử đã xem (tap "Xem tất cả" mở màn hình Lịch sử chi tiết).
-  - [ ] Danh sách playlist cá nhân (Video đã thích, Xem sau, Playlist tự tạo).
-  - [ ] Quản lý lịch sử xem: Tìm kiếm trong lịch sử, Xóa từng video, Xóa hết, Tạm dừng ghi.
+  - [x] Màn hình hướng dẫn đăng nhập nếu đang ở chế độ Guest.
+- [x] **Thư Viện & Cá Nhân (P09 & P14)**
+  - [x] Khung thông tin tài khoản Google hoặc nút Đăng nhập.
+  - [x] Hàng ngang video lịch sử đã xem (tap "Xem tất cả" mở màn hình Lịch sử chi tiết).
+  - [x] Danh sách playlist cá nhân (Video đã thích, Xem sau, Playlist tự tạo).
+  - [x] Quản lý lịch sử xem: Tìm kiếm trong lịch sử, Xóa từng video, Xóa hết, Tạm dừng ghi.
 - [x] **Chi Tiết Kênh & Danh Sách Phát (P10 & P11)**
   - [x] Màn hình kênh: Banner, Avatar, Handle, Tabs (Trang chủ, Video, Shorts, Playlist, Giới thiệu).
   - [x] Nút Đăng ký và thông báo chuông trên trang kênh.
@@ -713,13 +713,13 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [ ] Cơ chế tự động chặn bắt cookie (`SAPISID`, `LOGIN_INFO`, `SID`...).
   - [ ] Lưu cookie vào `flutter_secure_storage`.
   - [ ] Quản lý tài khoản: Xem avatar, chuyển đổi tài khoản, đăng xuất về Guest Mode.
-- [ ] **Cài Đặt & Tùy Biến Ứng Dụng (P17)**
-  - [ ] Cài đặt Theme: Chế độ Tối (Dark) chuẩn YouTube, Sáng (Light), Theo hệ thống.
-  - [ ] Cấu hình chất lượng mặc định khi dùng Wi-Fi vs 4G/5G.
-  - [ ] Cấu hình ưu tiên ngôn ngữ âm thanh (Tiếng Việt).
+- [x] **Cài Đặt & Tùy Biến Ứng Dụng (P17)**
+  - [x] Cài đặt Theme: Chế độ Tối (Dark) chuẩn YouTube, Sáng (Light), Theo hệ thống.
+  - [x] Cấu hình chất lượng mặc định khi dùng Wi-Fi vs 4G/5G.
+  - [x] Cấu hình ưu tiên ngôn ngữ âm thanh (Tiếng Việt).
   - [ ] Công tắc cho phép phát dưới nền khi tắt màn hình.
-  - [ ] Cấu hình vị trí quốc gia đề xuất nội dung.
-  - [ ] Xóa bộ nhớ đệm cache và dữ liệu tạm.
+  - [x] Cấu hình vị trí quốc gia đề xuất nội dung.
+  - [x] Xóa bộ nhớ đệm cache và dữ liệu tạm.
 
 ---
 

@@ -40,7 +40,7 @@
 - Consumes: `SubscribedChannel`, `VideoItem`, `InnertubeClient`, `playerProvider`.
 - Produces: `SubscriptionsScreen` with top story avatar bar and feed list.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/subscriptions/subscriptions_screen_test.dart`:
 ```dart
@@ -103,19 +103,19 @@ class MockSubscriptionsNotifier extends StateNotifier<SubscriptionsState> implem
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/subscriptions/subscriptions_screen_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `SubscribedChannel`, `SubscriptionsProvider`, `SubscribedChannelsCarousel`, and `SubscriptionsScreen`**
+- [x] **Step 3: Implement `SubscribedChannel`, `SubscriptionsProvider`, `SubscribedChannelsCarousel`, and `SubscriptionsScreen`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/subscriptions/subscriptions_screen_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/subscriptions/ ktuber/test/features/subscriptions/
@@ -136,7 +136,7 @@ git commit -m "feat(subscriptions): implement Subscriptions feed with story avat
 - Consumes: `HistoryItem`, `playerProvider`.
 - Produces: `HistoryScreen` with date grouping ("Hôm nay", "Hôm qua", "Tuần này"), search in history, and delete action.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/history/history_screen_test.dart`:
 ```dart
@@ -204,19 +204,19 @@ class MockHistoryNotifier extends StateNotifier<HistoryState> implements History
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/history/history_screen_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `HistoryItem`, `HistoryProvider`, and `HistoryScreen`**
+- [x] **Step 3: Implement `HistoryItem`, `HistoryProvider`, and `HistoryScreen`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/history/history_screen_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/history/ ktuber/test/features/history/
@@ -236,7 +236,7 @@ git commit -m "feat(history): implement watch history management with date group
 - Consumes: `VideoItem`, `playerProvider`.
 - Produces: `TrendingScreen` with tabs (Now, Music Charts, Gaming, Movies) and Top 100 ranking.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/trending/trending_screen_test.dart`:
 ```dart
@@ -289,19 +289,19 @@ class MockTrendingNotifier extends StateNotifier<TrendingState> implements Trend
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/trending/trending_screen_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `TrendingProvider` and `TrendingScreen`**
+- [x] **Step 3: Implement `TrendingProvider` and `TrendingScreen`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/trending/trending_screen_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/trending/ ktuber/test/features/trending/
@@ -321,7 +321,7 @@ git commit -m "feat(trending): implement trending feed and YouTube Music top cha
 - Consumes: None (global preferences).
 - Produces: `SettingsScreen` with options for Theme, Quality defaults, Audio dubbing priority, Seek interval, and Cache clearing.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/settings/settings_screen_test.dart`:
 ```dart
@@ -352,19 +352,19 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/settings/settings_screen_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `SettingsProvider` and `SettingsScreen`**
+- [x] **Step 3: Implement `SettingsProvider` and `SettingsScreen`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/settings/settings_screen_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/settings/ ktuber/test/features/settings/
@@ -384,7 +384,7 @@ git commit -m "feat(settings): implement application settings for theme, default
 - Consumes: `playerServiceProvider`.
 - Produces: `EqualizerScreen` with 5-band sliders (60Hz, 230Hz, 910Hz, 3.6kHz, 14kHz), Presets, Bass Boost, 3D Surround.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/sound_effects/equalizer_screen_test.dart`:
 ```dart
@@ -416,19 +416,19 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `cd ktuber && flutter test test/features/sound_effects/equalizer_screen_test.dart`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `EqualizerProvider` and `EqualizerScreen`**
+- [x] **Step 3: Implement `EqualizerProvider` and `EqualizerScreen`**
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `cd ktuber && flutter test test/features/sound_effects/equalizer_screen_test.dart`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/sound_effects/ ktuber/test/features/sound_effects/
@@ -447,11 +447,11 @@ git commit -m "feat(audio): implement Equalizer screen with 5-band frequency sli
 - Consumes: Tasks 1-5.
 - Produces: Integrated `LibraryScreen` linking to History, Playlists, Settings, and Equalizer.
 
-- [ ] **Step 1: Write failing test**
-- [ ] **Step 2: Run test to verify failure**
-- [ ] **Step 3: Update `LibraryScreen` with profile header, history carousel, and quick setting tiles**
-- [ ] **Step 4: Run all Phase 3 tests**
-- [ ] **Step 5: Commit**
+- [x] **Step 1: Write failing test**
+- [x] **Step 2: Run test to verify failure**
+- [x] **Step 3: Update `LibraryScreen` with profile header, history carousel, and quick setting tiles**
+- [x] **Step 4: Run all Phase 3 tests**
+- [x] **Step 5: Commit**
 
 ```bash
 git add ktuber/lib/features/library/ ktuber/test/features/library/
