@@ -6,6 +6,9 @@ import 'innertube_context.dart';
 import 'models/video_item.dart';
 import 'models/stream_manifest.dart';
 import 'models/audio_track.dart';
+import 'models/watch_next_response.dart';
+import 'models/comment_thread.dart';
+import 'endpoints/next_endpoint.dart';
 
 class InnertubeClient {
   static const String baseUrl = 'https://www.youtube.com/youtubei/v1';
@@ -357,6 +360,56 @@ class InnertubeClient {
         }
       }
     } catch (_) {}
+    return [];
+  }
+
+  // Fetch Watch Next details (metadata, related videos, comment continuation)
+  Future<WatchNextResponse> fetchWatchNext(String videoId) async {
+    final payload = InnertubeContext.buildAndroidPayload(additional: {
+      'videoId': videoId,
+    });
+
+    try {
+      final res = await _httpClient.post(
+        Uri.parse('$baseUrl/next'),
+        headers: _getHeaders(),
+        body: jsonEncode(payload),
+      );
+
+      if (res.statusCode == 200) {
+        final json = jsonDecode(res.body) as Map<String, dynamic>;
+        return NextEndpoint.parseWatchNextJson(json, videoId);
+      }
+    } catch (_) {}
+
+    return WatchNextResponse(
+      videoId: videoId,
+      title: '',
+      description: '',
+      channelId: '',
+      channelTitle: '',
+    );
+  }
+
+  // Fetch Comments using continuation token
+  Future<List<CommentThread>> fetchComments(String continuationToken) async {
+    final payload = InnertubeContext.buildAndroidPayload(additional: {
+      'continuation': continuationToken,
+    });
+
+    try {
+      final res = await _httpClient.post(
+        Uri.parse('$baseUrl/next'),
+        headers: _getHeaders(),
+        body: jsonEncode(payload),
+      );
+
+      if (res.statusCode == 200) {
+        final json = jsonDecode(res.body) as Map<String, dynamic>;
+        return NextEndpoint.parseCommentsJson(json);
+      }
+    } catch (_) {}
+
     return [];
   }
 }
