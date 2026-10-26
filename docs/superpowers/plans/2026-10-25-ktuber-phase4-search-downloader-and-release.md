@@ -1,6 +1,6 @@
 # KTuber Phase 4: Search & Filters, Offline Downloader, System Integration & Production Release Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Hoàn thiện 100% tất cả các phân hệ còn thiếu của KTuber để đưa ứng dụng thành bản Flutter hoàn chỉnh: Tìm kiếm nâng cao với lưu lịch sử cục bộ & bộ lọc (P05 & P06), Bộ quản lý tải video/nhạc offline (Downloader), Tích hợp hệ thống Android (Media Notification & Native PiP), Khung Live Chat (P13) & bình luận Shorts, Tối ưu hóa R8 ProGuard và đóng gói APK Release.
 
@@ -52,7 +52,7 @@
   2. Đang gõ (Debounce 300ms): Hiển thị danh sách gợi ý từ khóa trực tiếp.
   3. Đã tìm kiếm: Hiển thị kết quả có nút mở `SearchFilterBottomSheet` trên AppBar.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/search/search_history_and_filters_test.dart`:
 ```dart
@@ -81,26 +81,26 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 ```bash
 cd ktuber && flutter test test/features/search/search_history_and_filters_test.dart
 ```
 
-- [ ] **Step 3: Implement Search Filter Model and Storage**
+- [x] **Step 3: Implement Search Filter Model and Storage**
 Create `ktuber/lib/core/innertube/models/search_filter.dart` and `ktuber/lib/core/storage/search_history_store.dart`.
 
-- [ ] **Step 4: Implement Filter Bottom Sheet & History Widgets**
+- [x] **Step 4: Implement Filter Bottom Sheet & History Widgets**
 Create `search_filter_bottom_sheet.dart` and `search_history_view.dart`.
 
-- [ ] **Step 5: Integrate Debounce and History into `SearchNotifier` and `SearchScreen`**
+- [x] **Step 5: Integrate Debounce and History into `SearchNotifier` and `SearchScreen`**
 Update `ktuber/lib/features/search/providers/search_provider.dart` with `Timer? _debounceTimer` (300ms) and `SearchHistoryStore`.
 
-- [ ] **Step 6: Run tests and verify they pass**
+- [x] **Step 6: Run tests and verify they pass**
 ```bash
 cd ktuber && flutter test test/features/search/search_history_and_filters_test.dart
 ```
 
-- [ ] **Step 7: Commit changes**
+- [x] **Step 7: Commit changes**
 ```bash
 git add ktuber/lib/core/innertube/models/search_filter.dart ktuber/lib/core/storage/search_history_store.dart ktuber/lib/features/search/ ktuber/test/features/search/
 git commit -m "feat(search): implement search debouncing, local search history, and filter bottom sheet"
@@ -128,7 +128,7 @@ git commit -m "feat(search): implement search debouncing, local search history, 
 - Dialog `DownloadQualityDialog`: Hiển thị danh sách chất lượng có sẵn (Video: 1080p, 720p, 480p, 360p; Âm thanh: M4A/MP3) kèm dung lượng ước tính.
 - `DownloadsScreen`: Hiển thị danh sách file đã tải, tiến trình tải đang chạy, nút xóa file, bấm vào phát ngay lập tức trên `KtuberPlayerService` với đường dẫn file local (`file://...`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `ktuber/test/core/download/downloader_service_test.dart`:
 ```dart
@@ -153,26 +153,26 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 ```bash
 cd ktuber && flutter test test/core/download/downloader_service_test.dart
 ```
 
-- [ ] **Step 3: Implement Downloader Models and Storage**
+- [x] **Step 3: Implement Downloader Models and Storage**
 Create `download_task.dart` and `downloads_store.dart`.
 
-- [ ] **Step 4: Implement `KtuberDownloaderService`**
+- [x] **Step 4: Implement `KtuberDownloaderService`**
 Create `ktuber_downloader_service.dart` với stream download theo chunk để hỗ trợ tính phần trăm mượt mà và lưu file vào `getApplicationDocumentsDirectory()`.
 
-- [ ] **Step 5: Implement UI Dialog & Downloads Screen**
+- [x] **Step 5: Implement UI Dialog & Downloads Screen**
 Create `download_quality_dialog.dart`, `downloads_screen.dart`, và tích hợp vào nút Download trong `video_action_buttons.dart` và mục Downloads trong `library_screen.dart`.
 
-- [ ] **Step 6: Run tests and verify they pass**
+- [x] **Step 6: Run tests and verify they pass**
 ```bash
 cd ktuber && flutter test test/core/download/downloader_service_test.dart test/features/library/downloads_screen_test.dart
 ```
 
-- [ ] **Step 7: Commit changes**
+- [x] **Step 7: Commit changes**
 ```bash
 git add ktuber/lib/core/download/ ktuber/lib/core/storage/downloads_store.dart ktuber/lib/features/library/ ktuber/lib/features/player/presentation/widgets/download_quality_dialog.dart ktuber/lib/features/player/presentation/widgets/video_action_buttons.dart ktuber/test/
 git commit -m "feat(downloader): implement offline video/audio download manager and downloads library screen"
@@ -197,7 +197,7 @@ git commit -m "feat(downloader): implement offline video/audio download manager 
 - Khi người dùng bấm nút "PiP" hoặc bấm Home khi đang xem video, app tự động co nhỏ vào góc màn hình bằng Picture-in-Picture chuẩn Android.
 - Khi người dùng bấm nút "Nghe dưới nền" (Background Play), video tắt khung hình, chuyển sang service giữ âm thanh và hiển thị notification điều khiển trên thanh thông báo.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/core/player/pip_and_notification_test.dart`:
 ```dart
@@ -212,26 +212,26 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 ```bash
 cd ktuber && flutter test test/core/player/pip_and_notification_test.dart
 ```
 
-- [ ] **Step 3: Configure AndroidManifest for PiP and MediaSession**
+- [x] **Step 3: Configure AndroidManifest for PiP and MediaSession**
 Cập nhật `ktuber/android/app/src/main/AndroidManifest.xml` bổ sung `android:supportsPictureInPicture="true"` và các cờ configChanges.
 
-- [ ] **Step 4: Implement Kotlin Platform Channel in MainActivity.kt**
+- [x] **Step 4: Implement Kotlin Platform Channel in MainActivity.kt**
 Hỗ trợ gọi `activity?.enterPictureInPictureMode(params)`.
 
-- [ ] **Step 5: Implement `PipController` and `MediaNotificationService` in Dart**
+- [x] **Step 5: Implement `PipController` and `MediaNotificationService` in Dart**
 Tích hợp cập nhật metadata bài hát và trạng thái Play/Pause.
 
-- [ ] **Step 6: Run tests and verify they pass**
+- [x] **Step 6: Run tests and verify they pass**
 ```bash
 cd ktuber && flutter test test/core/player/pip_and_notification_test.dart
 ```
 
-- [ ] **Step 7: Commit changes**
+- [x] **Step 7: Commit changes**
 ```bash
 git add ktuber/lib/core/player/pip_controller.dart ktuber/lib/core/player/media_notification_service.dart ktuber/android/ ktuber/lib/features/player/ ktuber/test/core/player/
 git commit -m "feat(system): integrate Android native PiP mode and background media notification"
@@ -256,7 +256,7 @@ git commit -m "feat(system): integrate Android native PiP mode and background me
 - `LiveChatOverlay`: Hiển thị khung chat bán trong suốt cuộn tự động ở cạnh dưới/phải video khi `video.isLive == true`.
 - `ShortsActionBar`: Nút Comment khi tap sẽ mở `CommentsBottomSheet` truyền `shorts.videoId` giúp xem và đọc bình luận của Shorts.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Create `ktuber/test/features/player/live_chat_overlay_test.dart`:
 ```dart
@@ -287,26 +287,26 @@ void main() {
 }
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 ```bash
 cd ktuber && flutter test test/features/player/live_chat_overlay_test.dart
 ```
 
-- [ ] **Step 3: Implement Live Chat Model and Endpoint**
+- [x] **Step 3: Implement Live Chat Model and Endpoint**
 Create `live_chat_item.dart` and `live_chat_endpoint.dart`.
 
-- [ ] **Step 4: Implement `LiveChatOverlay` Widget**
+- [x] **Step 4: Implement `LiveChatOverlay` Widget**
 Create `live_chat_overlay.dart` với list view đảo ngược cuộn mượt.
 
-- [ ] **Step 5: Connect Shorts Comment Trigger**
+- [x] **Step 5: Connect Shorts Comment Trigger**
 Cập nhật `shorts_action_bar.dart` để mở `CommentsBottomSheet`.
 
-- [ ] **Step 6: Run tests and verify they pass**
+- [x] **Step 6: Run tests and verify they pass**
 ```bash
 cd ktuber && flutter test test/features/player/live_chat_overlay_test.dart
 ```
 
-- [ ] **Step 7: Commit changes**
+- [x] **Step 7: Commit changes**
 ```bash
 git add ktuber/lib/core/innertube/models/live_chat_item.dart ktuber/lib/core/innertube/endpoints/live_chat_endpoint.dart ktuber/lib/features/player/presentation/widgets/live_chat_overlay.dart ktuber/lib/features/shorts/ ktuber/test/features/player/live_chat_overlay_test.dart
 git commit -m "feat(live-chat): implement livestream chat overlay and Shorts comments integration"
@@ -328,29 +328,29 @@ git commit -m "feat(live-chat): implement livestream chat overlay and Shorts com
 - Xuất ra file APK Release chính thức: `ktuber/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk` dung lượng siêu nhẹ (~18MB).
 - Cài đặt và kiểm thử chức năng phát video trực tiếp trên Emulator Android CLI (`Medium_Phone`).
 
-- [ ] **Step 1: Fix host unit test environment for QuickJS FFI**
+- [x] **Step 1: Fix host unit test environment for QuickJS FFI**
 Cập nhật `cipher_engine_test.dart` để mock hoặc graceful bypass việc load `.so` trên host Linux không hỗ trợ FFI runner, đưa tỉ lệ test pass về 100%.
 
-- [ ] **Step 2: Run full test suite to verify 100% green**
+- [x] **Step 2: Run full test suite to verify 100% green**
 ```bash
 cd ktuber && flutter test
 ```
 
-- [ ] **Step 3: Configure ProGuard Rules for Native Engines**
+- [x] **Step 3: Configure ProGuard Rules for Native Engines**
 Thêm ProGuard rules cho `media_kit`, `mpv`, `quickjs` vào `ktuber/android/app/proguard-rules.pro`.
 
-- [ ] **Step 4: Build Split-per-ABI Release APK**
+- [x] **Step 4: Build Split-per-ABI Release APK**
 ```bash
 cd ktuber && flutter build apk --release --split-per-abi
 ```
 
-- [ ] **Step 5: Verify APK installation on Android Emulator**
+- [x] **Step 5: Verify APK installation on Android Emulator**
 Khởi động emulator `Medium_Phone`, cài APK và chụp màn hình xác minh luồng phát video, tìm kiếm, và tải xuống.
 
-- [ ] **Step 6: Update Master Checklist and Documentation**
+- [x] **Step 6: Update Master Checklist and Documentation**
 Cập nhật `docs/puretuber_full_architecture_and_page_checklist.md` đánh dấu 100% hoàn thành.
 
-- [ ] **Step 7: Commit changes**
+- [x] **Step 7: Commit changes**
 ```bash
 git add ktuber/ android/ test/ docs/
 git commit -m "feat(release): harden test suite, optimize ProGuard R8, and build production release APK"

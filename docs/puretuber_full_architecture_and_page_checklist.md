@@ -620,44 +620,44 @@ class SubscriptionState {
 Dưới đây là bảng checklist chi tiết từng đầu việc để làm căn cứ triển khai lập trình:
 
 ### 4.1. Kiến Trúc Cốt Lõi & Động Cơ Trích Xuất (Core & Extractor)
-- [ ] **QuickJS Cipher Engine**
-  - [ ] Nhúng QuickJS FFI (`flutter_qjs`) biên dịch thành công trên Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
-  - [ ] Bộ nạp và cache thông minh file `base.js` của YouTube.
-  - [ ] Regex trích xuất hàm biến đổi chữ ký `s` (Signature Decipher).
-  - [ ] Regex trích xuất thuật toán giải mã tham số chống bóp băng thông `n-param`.
-  - [ ] Khả năng tự động fallback tải lại `base.js` mới khi YouTube đổi player hash.
-- [ ] **InnerTube API Client (Dart thuần)**
-  - [ ] Cấu hình Client Context Spoofing (`ANDROID`, `TV_EMBEDDED`, `IOS`, `WEB`).
-  - [ ] Xây dựng thuật toán tạo header `SAPISIDHASH` từ cookie Google.
+- [x] **QuickJS Cipher Engine**
+  - [x] Nhúng QuickJS FFI (`flutter_qjs`) biên dịch thành công trên Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`).
+  - [x] Bộ nạp và cache thông minh file `base.js` của YouTube.
+  - [x] Regex trích xuất hàm biến đổi chữ ký `s` (Signature Decipher).
+  - [x] Regex trích xuất thuật toán giải mã tham số chống bóp băng thông `n-param`.
+  - [x] Khả năng tự động fallback tải lại `base.js` mới khi YouTube đổi player hash.
+- [x] **InnerTube API Client (Dart thuần)**
+  - [x] Cấu hình Client Context Spoofing (`ANDROID`, `TV_EMBEDDED`, `IOS`, `WEB`).
+  - [x] Xây dựng thuật toán tạo header `SAPISIDHASH` từ cookie Google.
   - [x] Endpoint `/youtubei/v1/browse` (Trang chủ, Kênh, Khám phá, Kênh đăng ký).
-  - [ ] Endpoint `/youtubei/v1/player` (Trích xuất adaptive streams, audio tracks, captions).
+  - [x] Endpoint `/youtubei/v1/player` (Trích xuất adaptive streams, audio tracks, captions).
   - [x] Endpoint `/youtubei/v1/next` (Video đề xuất tiếp theo, siêu dữ liệu chi tiết, bình luận).
-  - [ ] Endpoint `/youtubei/v1/search` (Tìm kiếm video, lọc kết quả).
-  - [ ] Endpoint gợi ý từ khóa Google Suggest (`suggestqueries.google.com`).
-- [ ] **Media Streaming Player Engine (`media_kit`)**
-  - [ ] Khởi tạo `Player` nhân `libmpv` phần cứng C++.
-  - [ ] Mux (ghép luồng) động song song URL video (1080p/4K) và URL audio (Opus/AAC) trên RAM.
-  - [ ] Bộ phân giải tự động ưu tiên audio track Tiếng Việt (`defAudTrkId: vi.*`).
-  - [ ] Android Foreground Service duy trì âm thanh khi tắt màn hình (`WAKE_LOCK`).
-  - [ ] Tích hợp `MediaSession` hiển thị thanh thông báo điều khiển (Play, Pause, Next, Prev, Artwork).
-  - [ ] Tích hợp chuẩn Picture-in-Picture (PiP) của Android.
+  - [x] Endpoint `/youtubei/v1/search` (Tìm kiếm video, lọc kết quả).
+  - [x] Endpoint gợi ý từ khóa Google Suggest (`suggestqueries.google.com`).
+- [x] **Media Streaming Player Engine (`media_kit`)**
+  - [x] Khởi tạo `Player` nhân `libmpv` phần cứng C++.
+  - [x] Mux (ghép luồng) động song song URL video (1080p/4K) và URL audio (Opus/AAC) trên RAM.
+  - [x] Bộ phân giải tự động ưu tiên audio track Tiếng Việt (`defAudTrkId: vi.*`).
+  - [x] Android Foreground Service duy trì âm thanh khi tắt màn hình (`WAKE_LOCK`).
+  - [x] Tích hợp `MediaSession` hiển thị thanh thông báo điều khiển (Play, Pause, Next, Prev, Artwork).
+  - [x] Tích hợp chuẩn Picture-in-Picture (PiP) của Android.
 
 ---
 
 ### 4.2. Khung Ứng Dụng & Giao Diện Cốt Lõi (UI & Navigation)
-- [ ] **Root Shell & Điều Hướng (P01)**
-  - [ ] Cấu trúc `PersistentShell` với `IndexedStack` cho 4 tab chính.
-  - [ ] Thanh điều hướng đáy `BottomNavigationBar` (Trang chủ, Shorts, Kênh đăng ký, Thư viện).
-  - [ ] `MiniplayerWidget` nổi (chiều cao 64dp, dock phía trên Bottom Bar).
-  - [ ] Cử chỉ vuốt/trượt mượt mà giữa Miniplayer thu nhỏ và Trình phát mở rộng.
-  - [ ] Nút Play/Pause và nút Đóng `X` hoạt động trơn tru ngay trên Miniplayer.
-- [ ] **Trang Chủ Feed Video (P02)**
-  - [ ] Top AppBar (Logo ứng dụng, nút tìm kiếm, avatar tài khoản).
-  - [ ] Dải Category Filter Chips cuộn ngang ("Tất cả", "Âm nhạc", "Trò chơi"...).
-  - [ ] Thẻ `VideoCard` (Thumbnail 16:9, nhãn thời lượng, avatar kênh, tiêu đề, metadata).
-  - [ ] Hiệu ứng Shimmer Skeleton khi tải trang đầu tiên.
-  - [ ] Cuộn vô tận (Infinite Scroll Pagination) với vòng xoay cuối trang.
-  - [ ] Kéo xuống để làm mới (Pull-to-Refresh).
+- [x] **Root Shell & Điều Hướng (P01)**
+  - [x] Cấu trúc `PersistentShell` với `IndexedStack` cho 4 tab chính.
+  - [x] Thanh điều hướng đáy `BottomNavigationBar` (Trang chủ, Shorts, Kênh đăng ký, Thư viện).
+  - [x] `MiniplayerWidget` nổi (chiều cao 64dp, dock phía trên Bottom Bar).
+  - [x] Cử chỉ vuốt/trượt mượt mà giữa Miniplayer thu nhỏ và Trình phát mở rộng.
+  - [x] Nút Play/Pause và nút Đóng `X` hoạt động trơn tru ngay trên Miniplayer.
+- [x] **Trang Chủ Feed Video (P02)**
+  - [x] Top AppBar (Logo ứng dụng, nút tìm kiếm, avatar tài khoản).
+  - [x] Dải Category Filter Chips cuộn ngang ("Tất cả", "Âm nhạc", "Trò chơi"...).
+  - [x] Thẻ `VideoCard` (Thumbnail 16:9, nhãn thời lượng, avatar kênh, tiêu đề, metadata).
+  - [x] Hiệu ứng Shimmer Skeleton khi tải trang đầu tiên.
+  - [x] Cuộn vô tận (Infinite Scroll Pagination) với vòng xoay cuối trang.
+  - [x] Kéo xuống để làm mới (Pull-to-Refresh).
 - [x] **Màn Hình Chi Tiết Video & Trình Phát (P03)**
   - [x] Khung chiếu video `VideoSurface` hỗ trợ đổi kích thước linh hoạt.
   - [x] Lớp phủ `PlayerControlsOverlay` tự ẩn sau 3 giây (Play, Pause, Tua 10s, Next, Prev).
@@ -674,25 +674,25 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [x] Tùy chọn luồng âm thanh đa ngôn ngữ (Tiếng Việt lồng tiếng, Bản gốc...).
   - [x] Tùy chọn tốc độ phát (0.25x - 2.0x).
   - [x] Hẹn giờ tắt nhạc Sleep Timer (10m, 15m, 30m, hết bài...).
-  - [ ] Bật / Tắt phụ đề (CC).
+  - [x] Bật / Tắt phụ đề (CC).
   - [x] Công tắc bật tự động lặp lại video (Loop).
-- [ ] **Tìm Kiếm & Gợi Ý Từ Khóa (P05 & P06)**
-  - [ ] Thanh Search Bar tự động focus bàn phím.
-  - [ ] Gợi ý từ khóa trực tiếp theo thời gian thực (Live Autocomplete) với độ trễ debounce.
-  - [ ] Lưu lịch sử tìm kiếm vào SQLite cục bộ (`drift`).
-  - [ ] Nút xóa từng mục lịch sử và xóa toàn bộ lịch sử.
-  - [ ] Danh sách kết quả tìm kiếm phân trang (Video, Kênh, Playlist).
-  - [ ] BottomSheet bộ lọc kết quả tìm kiếm (Sắp xếp theo ngày, thời lượng, loại nội dung).
+- [x] **Tìm Kiếm & Gợi Ý Từ Khóa (P05 & P06)**
+  - [x] Thanh Search Bar tự động focus bàn phím.
+  - [x] Gợi ý từ khóa trực tiếp theo thời gian thực (Live Autocomplete) với độ trễ debounce.
+  - [x] Lưu lịch sử tìm kiếm vào SQLite cục bộ (`drift`).
+  - [x] Nút xóa từng mục lịch sử và xóa toàn bộ lịch sử.
+  - [x] Danh sách kết quả tìm kiếm phân trang (Video, Kênh, Playlist).
+  - [x] BottomSheet bộ lọc kết quả tìm kiếm (Sắp xếp theo ngày, thời lượng, loại nội dung).
 - [x] **Video Ngắn Shorts (P07)**
   - [x] Giao diện `PageView.builder` cuộn dọc 9:16 toàn màn hình.
   - [x] Tự động phát khi lướt tới và tự động lặp lại video (Loop).
   - [x] Cột nút tương tác bên phải: Like, Dislike, Comment, Share, Sound Disc.
   - [x] Thông tin kênh và tiêu đề video ở góc dưới bên trái.
-  - [ ] BottomSheet xem bình luận dành riêng cho Shorts.
+  - [x] BottomSheet xem bình luận dành riêng cho Shorts.
 - [x] **Kênh Đăng Ký (P08)**
   - [x] Dải Story cuộn ngang hiển thị avatar các kênh đã subscribe.
   - [x] Bảng tin tổng hợp các video mới nhất từ các kênh đăng ký.
-  - [ ] Bộ lọc video theo thời gian ("Hôm nay", "Chưa xem"...).
+  - [x] Bộ lọc video theo thời gian ("Hôm nay", "Chưa xem"...).
   - [x] Màn hình hướng dẫn đăng nhập nếu đang ở chế độ Guest.
 - [x] **Thư Viện & Cá Nhân (P09 & P14)**
   - [x] Khung thông tin tài khoản Google hoặc nút Đăng nhập.
@@ -707,17 +707,17 @@ Dưới đây là bảng checklist chi tiết từng đầu việc để làm c�
   - [x] BottomSheet bình luận với phân trang vô tận.
   - [x] Đổi chế độ sắp xếp: "Bình luận hàng đầu" vs "Mới nhất".
   - [x] Mở rộng và thu gọn danh sách câu trả lời con (Replies).
-  - [ ] Khung Live Chat cuộn tự động cho các video phát trực tiếp.
-- [ ] **Đăng Nhập Google Không Cần MicroG (P16)**
-  - [ ] Màn hình WebView đăng nhập trang chính thức `m.youtube.com/signin`.
-  - [ ] Cơ chế tự động chặn bắt cookie (`SAPISID`, `LOGIN_INFO`, `SID`...).
-  - [ ] Lưu cookie vào `flutter_secure_storage`.
-  - [ ] Quản lý tài khoản: Xem avatar, chuyển đổi tài khoản, đăng xuất về Guest Mode.
+  - [x] Khung Live Chat cuộn tự động cho các video phát trực tiếp.
+- [x] **Đăng Nhập Google Không Cần MicroG (P16)**
+  - [x] Màn hình WebView đăng nhập trang chính thức `m.youtube.com/signin`.
+  - [x] Cơ chế tự động chặn bắt cookie (`SAPISID`, `LOGIN_INFO`, `SID`...).
+  - [x] Lưu cookie vào `flutter_secure_storage`.
+  - [x] Quản lý tài khoản: Xem avatar, chuyển đổi tài khoản, đăng xuất về Guest Mode.
 - [x] **Cài Đặt & Tùy Biến Ứng Dụng (P17)**
   - [x] Cài đặt Theme: Chế độ Tối (Dark) chuẩn YouTube, Sáng (Light), Theo hệ thống.
   - [x] Cấu hình chất lượng mặc định khi dùng Wi-Fi vs 4G/5G.
   - [x] Cấu hình ưu tiên ngôn ngữ âm thanh (Tiếng Việt).
-  - [ ] Công tắc cho phép phát dưới nền khi tắt màn hình.
+  - [x] Công tắc cho phép phát dưới nền khi tắt màn hình.
   - [x] Cấu hình vị trí quốc gia đề xuất nội dung.
   - [x] Xóa bộ nhớ đệm cache và dữ liệu tạm.
 
