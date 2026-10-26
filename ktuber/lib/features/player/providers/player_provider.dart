@@ -83,7 +83,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       print('[KTUBER_PLAY] Fetched manifest! Video: ${manifest.videoStreams.length}, Audio: ${manifest.audioStreams.length}, Progressive: ${manifest.progressiveStreams.length}');
 
       await _playerService.playStream(video: video, manifest: manifest);
-      _ref.read(historyProvider.notifier).recordHistory(video);
+      if (_playerService.state.status != PlaybackStatus.error) {
+        _ref.read(historyProvider.notifier).recordHistory(video);
+      }
       state = _playerService.state.copyWith(watchNextData: watchNext);
     } catch (e, st) {
       print('[KTUBER_PLAY] playVideo error: $e\n$st');

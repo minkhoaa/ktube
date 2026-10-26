@@ -327,11 +327,15 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       likeCount: 25000,
                       onLike: () => setState(() => _isLiked = !_isLiked),
                       onDislike: () {},
-                      onShare: () {
-                        Clipboard.setData(ClipboardData(text: 'https://youtu.be/${video.id}'));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Đã sao chép liên kết video')),
-                        );
+                      onShare: () async {
+                        try {
+                          await Clipboard.setData(ClipboardData(text: 'https://youtu.be/${video.id}'));
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Đã sao chép liên kết video')),
+                            );
+                          }
+                        } catch (_) {}
                       },
                       onSavePlaylist: () {},
                       onSubscribe: () => setState(() => _isSubscribed = !_isSubscribed),
