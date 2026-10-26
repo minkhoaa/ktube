@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/shorts_provider.dart';
+import '../../comments/presentation/comments_bottom_sheet.dart';
+import '../../comments/providers/comments_provider.dart';
+import '../../player/providers/player_provider.dart';
 import 'widgets/shorts_video_card.dart';
 
 class ShortsScreen extends ConsumerStatefulWidget {
@@ -85,7 +88,37 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
             onLike: () {
               ref.read(shortsProvider.notifier).toggleLike(index);
             },
-            onComments: () {},
+            onComments: () async {
+              final client = ref.read(innertubeClientProvider);
+              try {
+                final watchNext = await client.fetchWatchNext(item.videoId);
+                if (context.mounted && watchNext.commentContinuationToken != null) {
+                  ref.read(commentsProvider.notifier).loadInitialComments(watchNext.commentContinuationToken!);
+                  showModalBottomSheet(
+                    context: context,
+                    isScrollControlled: true,
+                    backgroundColor: Colors.transparent,
+                    builder: (ctx) {
+                      return Consumer(
+                        builder: (context, ref, _) {
+                          final commentsState = ref.watch(commentsProvider);
+                          return CommentsBottomSheet(
+                            commentCountText: watchNext.commentCount != null ? '${watchNext.commentCount}' : '0',
+                            comments: commentsState.comments,
+                            isLoading: commentsState.isLoading,
+                            onSortChanged: (_) {},
+                            onLoadMore: () {
+                              ref.read(commentsProvider.notifier).loadMore();
+                            },
+                            onTimestampTap: (_) => Navigator.pop(ctx),
+                          );
+                        },
+                      );
+                    },
+                  );
+                }
+              } catch (_) {}
+            },
             onShare: () {},
           );
         },
