@@ -299,6 +299,12 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                         final channelId = watchNext?.channelId.isNotEmpty == true
                             ? watchNext!.channelId
                             : video.channelId;
+                        if (channelId == null || channelId.isEmpty) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Không tìm thấy thông tin kênh')),
+                          );
+                          return;
+                        }
                         Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (_) => ChannelScreen(channelId: channelId),

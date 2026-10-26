@@ -3,8 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/features/player/presentation/widgets/video_metadata_section.dart';
 
 void main() {
-  testWidgets('tapping the channel title invokes onChannelTap', (tester) async {
-    var channelTapped = false;
+  testWidgets('tapping the channel title and avatar invokes onChannelTap', (tester) async {
+    int tapCount = 0;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -23,13 +23,16 @@ void main() {
             onSubscribe: () {},
             onBackgroundPlay: () {},
             onPiP: () {},
-            onChannelTap: () => channelTapped = true,
+            onChannelTap: () => tapCount++,
           ),
         ),
       ),
     );
 
     await tester.tap(find.text('Channel name'));
-    expect(channelTapped, isTrue);
+    expect(tapCount, 1);
+
+    await tester.tap(find.byType(CircleAvatar));
+    expect(tapCount, 2);
   });
 }
