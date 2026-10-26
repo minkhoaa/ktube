@@ -12,11 +12,13 @@ final innertubeClientProvider = Provider<InnertubeClient>((ref) {
   return InnertubeClient();
 });
 
-final playerServiceProvider = Provider<KtuberPlayerService>((ref) {
+final ktuberPlayerServiceProvider = Provider<KtuberPlayerService>((ref) {
   final service = KtuberPlayerService();
   ref.onDispose(() => service.dispose());
   return service;
 });
+
+final playerServiceProvider = ktuberPlayerServiceProvider;
 
 class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   final KtuberPlayerService _playerService;

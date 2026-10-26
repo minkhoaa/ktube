@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../player/providers/player_provider.dart';
 
 class EqualizerState {
   final bool isEnabled;
@@ -33,7 +34,13 @@ class EqualizerState {
 }
 
 class EqualizerNotifier extends StateNotifier<EqualizerState> {
-  EqualizerNotifier() : super(const EqualizerState());
+  final Ref _ref;
+
+  EqualizerNotifier(this._ref) : super(const EqualizerState());
+
+  void _syncWithPlayer() {
+    _ref.read(ktuberPlayerServiceProvider).setEqualizer(state.bandGains, state.isEnabled);
+  }
 
   static const Map<String, List<double>> presets = {
     'Bình thường': [0.0, 0.0, 0.0, 0.0, 0.0],
@@ -48,6 +55,7 @@ class EqualizerNotifier extends StateNotifier<EqualizerState> {
     final list = [...state.bandGains];
     list[bandIndex] = gain;
     state = state.copyWith(bandGains: list, preset: 'Tùy chỉnh');
+    _syncWithPlayer();
   }
 
   void setPreset(String presetName) {
@@ -56,6 +64,7 @@ class EqualizerNotifier extends StateNotifier<EqualizerState> {
         preset: presetName,
         bandGains: presets[presetName]!,
       );
+      _syncWithPlayer();
     }
   }
 
@@ -69,9 +78,10 @@ class EqualizerNotifier extends StateNotifier<EqualizerState> {
 
   void toggleEnabled(bool enabled) {
     state = state.copyWith(isEnabled: enabled);
+    _syncWithPlayer();
   }
 }
 
 final equalizerProvider = StateNotifierProvider<EqualizerNotifier, EqualizerState>((ref) {
-  return EqualizerNotifier();
+  return EqualizerNotifier(ref);
 });

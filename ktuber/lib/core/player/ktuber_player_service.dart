@@ -227,6 +227,26 @@ class KtuberPlayerService {
     await _player?.seek(position);
   }
 
+  static String buildEqualizerFilter(List<double> gains) {
+    const frequencies = [60, 230, 910, 3600, 14000];
+    if (gains.length != frequencies.length) {
+      throw ArgumentError.value(gains.length, 'gains.length', 'Expected five equalizer gains');
+    }
+    final filters = List.generate(
+      frequencies.length,
+      (index) => 'equalizer=f=${frequencies[index]}:g=${gains[index]}:w=1:t=q',
+    );
+    return 'lavfi=[${filters.join(',')}]';
+  }
+
+  Future<void> setEqualizer(List<double> gains, bool isEnabled) async {
+    await (_player?.platform as dynamic)?.command([
+      'set_property',
+      'af',
+      isEnabled ? buildEqualizerFilter(gains) : '',
+    ]);
+  }
+
   Future<void> setRate(double rate) async {
     await _player?.setRate(rate);
     _updateState(_state.copyWith(playbackRate: rate));
