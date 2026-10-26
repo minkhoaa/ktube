@@ -11,6 +11,7 @@ import 'models/comment_thread.dart';
 import 'models/channel_detail.dart';
 import 'models/playlist_detail.dart';
 import 'models/shorts_item.dart';
+import 'models/search_filter.dart';
 import 'endpoints/next_endpoint.dart';
 import 'endpoints/channel_endpoint.dart';
 import 'endpoints/playlist_endpoint.dart';
@@ -155,9 +156,11 @@ class InnertubeClient {
 
   // Fetch Player Manifest 100% Client-Side via Dart Extractor
   Future<StreamManifest> getPlayerManifest(String videoId) async {
+    print('[KTUBER_PLAY] getPlayerManifest for $videoId');
     try {
       final yt = yt_exp.YoutubeExplode();
       final manifest = await yt.videos.streamsClient.getManifest(videoId);
+      print('[KTUBER_PLAY] YoutubeExplode manifest: videoOnly=${manifest.videoOnly.length}, audioOnly=${manifest.audioOnly.length}, muxed=${manifest.muxed.length}');
 
       final videoStreams = manifest.videoOnly.map((v) => StreamFormat(
         itag: v.tag,
@@ -198,7 +201,9 @@ class InnertubeClient {
           progressiveStreams: progressiveStreams,
         );
       }
-    } catch (_) {}
+    } catch (e) {
+      print('[KTUBER_PLAY] YoutubeExplode failed: $e');
+    }
 
     // Fallback: direct player endpoint
     final payload = InnertubeContext.buildAndroidPayload(additional: {
@@ -278,31 +283,35 @@ class InnertubeClient {
   }
 
   // Search videos 100% Client-Side
-  Future<List<VideoItem>> search(String query, {String? continuation}) async {
+  Future<List<VideoItem>> search(String query, {String? continuation, SearchFilter? filter}) async {
     if (query.trim().isEmpty) return [];
-    try {
-      final yt = yt_exp.YoutubeExplode();
-      final results = await yt.search.search(query);
-      yt.close();
-      return results.map((v) {
-        final dur = v.duration != null
-            ? '${v.duration!.inMinutes}:${(v.duration!.inSeconds % 60).toString().padLeft(2, '0')}'
-            : '';
-        return VideoItem(
-          id: v.id.value,
-          title: v.title,
-          author: v.author,
-          duration: dur,
-          thumbnailUrl: v.thumbnails.highResUrl,
-          channelId: v.channelId.value,
-          viewCount: '${v.engagement.viewCount} lượt xem',
-        );
-      }).toList();
-    } catch (_) {}
+    final paramStr = filter?.toParamString();
+    if (paramStr == null || paramStr.isEmpty) {
+      try {
+        final yt = yt_exp.YoutubeExplode();
+        final results = await yt.search.search(query);
+        yt.close();
+        return results.map((v) {
+          final dur = v.duration != null
+              ? '${v.duration!.inMinutes}:${(v.duration!.inSeconds % 60).toString().padLeft(2, '0')}'
+              : '';
+          return VideoItem(
+            id: v.id.value,
+            title: v.title,
+            author: v.author,
+            duration: dur,
+            thumbnailUrl: v.thumbnails.highResUrl,
+            channelId: v.channelId.value,
+            viewCount: '${v.engagement.viewCount} lượt xem',
+          );
+        }).toList();
+      } catch (_) {}
+    }
 
     // Fallback: Web search endpoint
     final payload = InnertubeContext.buildWebPayload(additional: {
       'query': query,
+      if (paramStr != null && paramStr.isNotEmpty) 'params': paramStr,
       if (continuation != null) 'continuation': continuation,
     });
 

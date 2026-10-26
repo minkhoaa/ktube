@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/search_provider.dart';
 import '../../player/providers/player_provider.dart';
 import '../../feed/presentation/widgets/video_card.dart';
+import 'widgets/search_filter_bottom_sheet.dart';
+import 'widgets/search_history_view.dart';
 
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
@@ -18,6 +20,23 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void dispose() {
     _controller.dispose();
     super.dispose();
+  }
+
+  void _openFilterSheet(BuildContext context) {
+    final searchNotifier = ref.read(searchProvider.notifier);
+    final currentFilter = ref.read(searchProvider).filter;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => SearchFilterBottomSheet(
+        currentFilter: currentFilter,
+        onFilterApplied: (newFilter) {
+          searchNotifier.applyFilter(newFilter);
+        },
+      ),
+    );
   }
 
   @override
@@ -53,6 +72,29 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ref.read(searchProvider.notifier).performSearch(query);
           },
         ),
+        actions: [
+          IconButton(
+            icon: Stack(
+              children: [
+                const Icon(Icons.tune, color: Colors.white),
+                if (searchState.filter.hasActiveFilters)
+                  Positioned(
+                    right: 0,
+                    top: 0,
+                    child: Container(
+                      width: 8,
+                      height: 8,
+                      decoration: const BoxDecoration(
+                        color: Colors.red,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            onPressed: () => _openFilterSheet(context),
+          ),
+        ],
       ),
       body: Builder(
         builder: (context) {
@@ -107,18 +149,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             );
           }
 
-          return const Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.search, color: Colors.white24, size: 64),
-                SizedBox(height: 12),
-                Text(
-                  'Nhập từ khóa để tìm kiếm video',
-                  style: TextStyle(color: Colors.white54),
-                ),
-              ],
-            ),
+          // Default: Show search history
+          return SearchHistoryView(
+            history: searchState.history,
+            onSelectQuery: (query) {
+              _controller.text = query;
+              ref.read(searchProvider.notifier).performSearch(query);
+            },
+            onDeleteQuery: (query) {
+              ref.read(searchProvider.notifier).removeHistoryItem(query);
+            },
+            onClearAll: () {
+              ref.read(searchProvider.notifier).clearHistory();
+            },
           );
         },
       ),
