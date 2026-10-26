@@ -81,7 +81,8 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
 
           return ShortsVideoCard(
             item: item,
-            isPlaying: isCurrent && shortsState.isPlaying,
+            isPlaying: shortsState.isPlaying,
+            isCurrent: isCurrent,
             onTogglePlay: () {
               ref.read(shortsProvider.notifier).togglePlay();
             },

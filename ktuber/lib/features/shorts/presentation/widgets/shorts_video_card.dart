@@ -1,11 +1,18 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/innertube/models/shorts_item.dart';
+import '../../../player/providers/player_provider.dart';
 import 'shorts_action_bar.dart';
 
-class ShortsVideoCard extends StatefulWidget {
+class ShortsVideoCard extends ConsumerStatefulWidget {
   final ShortsItem item;
   final bool isPlaying;
+  final bool isCurrent;
   final VoidCallback onTogglePlay;
   final VoidCallback onLike;
   final VoidCallback onComments;
@@ -15,6 +22,7 @@ class ShortsVideoCard extends StatefulWidget {
     super.key,
     required this.item,
     required this.isPlaying,
+    this.isCurrent = true,
     required this.onTogglePlay,
     required this.onLike,
     required this.onComments,
@@ -22,11 +30,74 @@ class ShortsVideoCard extends StatefulWidget {
   });
 
   @override
-  State<ShortsVideoCard> createState() => _ShortsVideoCardState();
+  ConsumerState<ShortsVideoCard> createState() => _ShortsVideoCardState();
 }
 
-class _ShortsVideoCardState extends State<ShortsVideoCard> {
+class _ShortsVideoCardState extends ConsumerState<ShortsVideoCard> {
+  Player? _player;
+  VideoController? _videoController;
   bool _showPlayFeedback = false;
+  String? _loadedVideoId;
+  int _playbackRequest = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    try {
+      _player = Player();
+      _videoController = VideoController(_player!);
+    } catch (_) {
+      // Keep the card usable when the native media backend is unavailable.
+    }
+    _syncPlayback();
+  }
+
+  @override
+  void didUpdateWidget(covariant ShortsVideoCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isPlaying != widget.isPlaying ||
+        oldWidget.isCurrent != widget.isCurrent ||
+        oldWidget.item.videoId != widget.item.videoId) {
+      _syncPlayback();
+    }
+  }
+
+  void _syncPlayback() {
+    final request = ++_playbackRequest;
+    if (!widget.isCurrent || !widget.isPlaying) {
+      _player?.pause();
+      return;
+    }
+    if (_loadedVideoId == widget.item.videoId) {
+      _player?.play();
+      return;
+    }
+    _startPlayback(request, widget.item.videoId);
+  }
+
+  Future<void> _startPlayback(int request, String videoId) async {
+    try {
+      final manifest = await ref.read(innertubeClientProvider).getPlayerManifest(videoId);
+      if (!mounted || request != _playbackRequest || !widget.isCurrent || !widget.isPlaying) return;
+      final streams = [...manifest.progressiveStreams, ...manifest.videoStreams];
+      if (streams.isEmpty || streams.first.url.isEmpty) return;
+      _loadedVideoId = videoId;
+      final player = _player;
+      if (player == null) return;
+      await player.setPlaylistMode(PlaylistMode.loop);
+      await player.open(Media(streams.first.url));
+    } catch (_) {
+      // A stream may be unavailable; keep the thumbnail visible.
+    }
+  }
+
+  @override
+  void dispose() {
+    _playbackRequest++;
+    final player = _player;
+    if (player != null) unawaited(player.dispose());
+    super.dispose();
+  }
 
   void _handleTap() {
     widget.onTogglePlay();
@@ -53,7 +124,9 @@ class _ShortsVideoCardState extends State<ShortsVideoCard> {
           behavior: HitTestBehavior.opaque,
           child: Container(
             color: Colors.black,
-            child: widget.item.thumbnailUrl != null
+            child: _loadedVideoId == widget.item.videoId
+                ? Video(controller: _videoController!, fit: BoxFit.cover)
+                : widget.item.thumbnailUrl != null
                 ? CachedNetworkImage(
                     imageUrl: widget.item.thumbnailUrl!,
                     fit: BoxFit.cover,
