@@ -7,6 +7,7 @@ import '../../../core/innertube/models/stream_manifest.dart';
 import '../../../core/innertube/models/watch_next_response.dart';
 import '../../../core/player/ktuber_player_service.dart';
 import '../../../core/player/player_state.dart';
+import '../../history/providers/history_provider.dart';
 
 final innertubeClientProvider = Provider<InnertubeClient>((ref) {
   return InnertubeClient();
@@ -23,13 +24,16 @@ final playerServiceProvider = ktuberPlayerServiceProvider;
 class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   final KtuberPlayerService _playerService;
   final InnertubeClient _innertubeClient;
+  final Ref _ref;
   Timer? _sleepTimer;
 
   PlayerNotifier({
     required KtuberPlayerService playerService,
     required InnertubeClient innertubeClient,
+    required Ref ref,
   })  : _playerService = playerService,
         _innertubeClient = innertubeClient,
+        _ref = ref,
         super(const KtuberPlayerState(status: PlaybackStatus.idle)) {
     _playerService.initialize();
     _playerService.onStateChanged = (serviceState) {
@@ -79,6 +83,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       print('[KTUBER_PLAY] Fetched manifest! Video: ${manifest.videoStreams.length}, Audio: ${manifest.audioStreams.length}, Progressive: ${manifest.progressiveStreams.length}');
 
       await _playerService.playStream(video: video, manifest: manifest);
+      _ref.read(historyProvider.notifier).recordHistory(video);
       state = _playerService.state.copyWith(watchNextData: watchNext);
     } catch (e, st) {
       print('[KTUBER_PLAY] playVideo error: $e\n$st');
@@ -159,6 +164,7 @@ final playerProvider = StateNotifierProvider<PlayerNotifier, KtuberPlayerState>(
   return PlayerNotifier(
     playerService: playerService,
     innertubeClient: innertubeClient,
+    ref: ref,
   );
 });
 

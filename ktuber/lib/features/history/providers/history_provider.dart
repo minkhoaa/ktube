@@ -35,7 +35,9 @@ class HistoryState {
 class HistoryNotifier extends StateNotifier<HistoryState> {
   HistoryNotifier() : super(const HistoryState());
 
-  void addVideo(VideoItem video) {
+  void addVideo(VideoItem video) => recordHistory(video);
+
+  void recordHistory(VideoItem video) {
     if (state.isPaused) return;
     final item = HistoryItem(video: video, watchedAt: DateTime.now());
     final list = [item, ...state.items.where((i) => i.video.id != video.id)];

@@ -1,0 +1,133 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:ktuber/core/innertube/innertube_client.dart';
+import 'package:ktuber/core/innertube/models/stream_manifest.dart';
+import 'package:ktuber/core/innertube/models/video_item.dart';
+import 'package:ktuber/core/innertube/models/watch_next_response.dart';
+import 'package:ktuber/core/player/ktuber_player_service.dart';
+import 'package:ktuber/core/player/player_state.dart';
+import 'package:ktuber/features/history/providers/history_provider.dart';
+import 'package:ktuber/features/player/presentation/video_player_view.dart';
+import 'package:ktuber/features/player/providers/player_provider.dart';
+
+void main() {
+  const video = VideoItem(
+    id: 'video123',
+    title: 'Test video',
+    author: 'Test channel',
+    duration: '1:00',
+    thumbnailUrl: '',
+  );
+
+  test(
+    'playVideo records the video in history after playback starts',
+    () async {
+      final container = ProviderContainer(
+        overrides: [
+          playerServiceProvider.overrideWithValue(_FakePlayerService()),
+          innertubeClientProvider.overrideWithValue(_FakeInnertubeClient()),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      await container.read(playerProvider.notifier).playVideo(video);
+
+      expect(container.read(historyProvider).items, hasLength(1));
+      expect(container.read(historyProvider).items.single.video.id, video.id);
+    },
+  );
+
+  testWidgets('Share copies the video URL and shows a confirmation', (
+    tester,
+  ) async {
+    String? copiedText;
+    const channel = SystemChannels.platform;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method == 'Clipboard.setData') {
+        copiedText = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          playerProvider.overrideWith((ref) => _MockPlayerNotifier(video)),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(body: VideoPlayerView(onCollapse: _noop)),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Chia sẻ'));
+    await tester.pump();
+
+    expect(copiedText, 'https://youtu.be/${video.id}');
+    expect(find.text('Đã sao chép liên kết video'), findsOneWidget);
+  });
+}
+
+void _noop() {}
+
+class _FakePlayerService extends KtuberPlayerService {
+  @override
+  void initialize() {}
+
+  @override
+  Future<void> playStream({
+    required VideoItem video,
+    required StreamManifest manifest,
+  }) async {
+    _state = const KtuberPlayerState(status: PlaybackStatus.playing);
+  }
+
+  KtuberPlayerState _state = const KtuberPlayerState(
+    status: PlaybackStatus.idle,
+  );
+
+  @override
+  KtuberPlayerState get state => _state;
+}
+
+class _FakeInnertubeClient extends InnertubeClient {
+  @override
+  Future<StreamManifest> getPlayerManifest(String videoId) async =>
+      const StreamManifest(
+        videoId: 'video123',
+        videoStreams: [],
+        audioStreams: [],
+        progressiveStreams: [],
+      );
+
+  @override
+  Future<WatchNextResponse> fetchWatchNext(String videoId) async =>
+      const WatchNextResponse(
+        videoId: 'video123',
+        title: 'Test video',
+        description: '',
+        channelId: 'channel',
+        channelTitle: 'Test channel',
+      );
+}
+
+class _MockPlayerNotifier extends StateNotifier<KtuberPlayerState>
+    implements PlayerNotifier {
+  _MockPlayerNotifier(VideoItem video)
+    : super(
+        KtuberPlayerState(status: PlaybackStatus.playing, currentVideo: video),
+      );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
