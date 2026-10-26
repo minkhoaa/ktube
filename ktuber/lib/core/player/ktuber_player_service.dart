@@ -16,6 +16,8 @@ class KtuberPlayerService {
 
   void Function(KtuberPlayerState)? onStateChanged;
   KtuberPlayerState _state = const KtuberPlayerState(status: PlaybackStatus.idle);
+  List<double>? _pendingGains;
+  bool _pendingEqEnabled = false;
 
   KtuberPlayerService({this.onStateChanged});
 
@@ -38,6 +40,10 @@ class KtuberPlayerService {
         _videoController = VideoController(_player!);
       } catch (e) {
         print('[KTUBER_ERR] VideoController creation error: $e');
+      }
+
+      if (_pendingGains != null) {
+        setEqualizer(_pendingGains!, _pendingEqEnabled);
       }
 
       _posSub = _player!.stream.position.listen((pos) {
@@ -240,6 +246,8 @@ class KtuberPlayerService {
   }
 
   Future<void> setEqualizer(List<double> gains, bool isEnabled) async {
+    _pendingGains = List.unmodifiable(gains);
+    _pendingEqEnabled = isEnabled;
     await (_player?.platform as dynamic)?.command([
       'set_property',
       'af',
