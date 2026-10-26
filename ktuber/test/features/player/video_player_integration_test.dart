@@ -7,6 +7,7 @@ import 'package:ktuber/features/player/presentation/video_player_view.dart';
 import 'package:ktuber/features/player/presentation/widgets/player_controls_overlay.dart';
 import 'package:ktuber/features/player/presentation/widgets/video_metadata_section.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
+import 'package:ktuber/features/subscriptions/providers/subscriptions_provider.dart';
 
 void main() {
   testWidgets('VideoPlayerView integrates surface, controls overlay, and metadata section', (tester) async {
@@ -30,6 +31,9 @@ void main() {
               duration: Duration(minutes: 4),
             ),
           )),
+          subscriptionsProvider.overrideWith((ref) => MockSubscriptionsNotifier(
+            const SubscriptionsState(channels: [], isAuthenticated: false),
+          )),
         ],
         child: MaterialApp(
           home: Scaffold(
@@ -51,6 +55,13 @@ void main() {
 
 class MockPlayerNotifier extends StateNotifier<KtuberPlayerState> implements PlayerNotifier {
   MockPlayerNotifier(super.state);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class MockSubscriptionsNotifier extends StateNotifier<SubscriptionsState> implements SubscriptionsNotifier {
+  MockSubscriptionsNotifier(super.state);
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

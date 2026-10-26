@@ -34,7 +34,6 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
   VideoController? _videoController;
   bool _isFullscreen = false;
   bool _isLiked = false;
-  bool _isSubscribed = false;
 
   @override
   void dispose() {
@@ -228,6 +227,12 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     final video = playerState.currentVideo;
     final watchNext = playerState.watchNextData;
     final videoController = playerService.videoController ?? _videoController;
+    final subscriptions = ref.watch(subscriptionsProvider);
+    final resolvedChannelId = watchNext?.channelId.isNotEmpty == true
+        ? watchNext!.channelId
+        : video?.channelId;
+    final isChannelSubscribed = resolvedChannelId != null &&
+        subscriptions.channels.any((c) => c.channelId == resolvedChannelId);
 
     if (playerService.player != null && _videoController == null && playerService.videoController == null) {
       try {
@@ -324,7 +329,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                           : video.author,
                       channelAvatarUrl: watchNext?.channelAvatarUrl,
                       subscriberCountText: watchNext?.subscriberCountText,
-                      isSubscribed: _isSubscribed,
+                      isSubscribed: isChannelSubscribed,
                       isLiked: _isLiked,
                       likeCount: 25000,
                       onLike: () => setState(() => _isLiked = !_isLiked),
@@ -341,17 +346,14 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       },
                       onSavePlaylist: () {},
                       onSubscribe: () {
-                        setState(() => _isSubscribed = !_isSubscribed);
-                        final channelId = watchNext?.channelId.isNotEmpty == true
-                            ? watchNext!.channelId
-                            : video.channelId;
-                        if (channelId == null || channelId.isEmpty) return;
+                        if (resolvedChannelId == null || resolvedChannelId.isEmpty) return;
+                        final channelTitle = watchNext?.channelTitle.isNotEmpty == true
+                            ? watchNext!.channelTitle
+                            : (video.author.isNotEmpty ? video.author : 'Kênh YouTube');
                         ref.read(subscriptionsProvider.notifier).toggleSubscribe(
                               SubscribedChannel(
-                                channelId: channelId,
-                                title: watchNext?.channelTitle.isNotEmpty == true
-                                    ? watchNext!.channelTitle
-                                    : video.author,
+                                channelId: resolvedChannelId,
+                                title: channelTitle,
                                 avatarUrl: watchNext?.channelAvatarUrl,
                               ),
                             );
