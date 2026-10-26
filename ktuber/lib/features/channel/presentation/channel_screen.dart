@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/innertube/models/channel_detail.dart';
 import '../../player/providers/player_provider.dart';
+import '../../subscriptions/providers/subscriptions_provider.dart';
+import '../../../../core/innertube/models/subscribed_channel.dart';
 import '../providers/channel_provider.dart';
 import 'tabs/channel_home_tab.dart';
 import 'tabs/channel_videos_tab.dart';
@@ -23,18 +25,12 @@ class ChannelScreen extends ConsumerStatefulWidget {
 }
 
 class _ChannelScreenState extends ConsumerState<ChannelScreen> {
-  bool _isSubscribed = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _isSubscribed = widget.initialChannel?.isSubscribed ?? false;
-  }
 
   @override
   Widget build(BuildContext context) {
     final effectiveChannel = widget.initialChannel ??
         (widget.channelId != null ? ref.watch(channelProvider(widget.channelId!)).channel : null);
+    final subscriptions = ref.watch(subscriptionsProvider);
 
     if (effectiveChannel == null) {
       return const Scaffold(
@@ -44,6 +40,9 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
         ),
       );
     }
+
+    final isSubscribed = subscriptions.channels.any((channel) => channel.channelId == effectiveChannel.channelId) ||
+        (subscriptions.channels.isEmpty && effectiveChannel.isSubscribed);
 
     return DefaultTabController(
       length: 3,
@@ -118,20 +117,24 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                         width: double.infinity,
                         child: ElevatedButton(
                           onPressed: () {
-                            setState(() {
-                              _isSubscribed = !_isSubscribed;
-                            });
+                            ref.read(subscriptionsProvider.notifier).toggleSubscribe(
+                                  SubscribedChannel(
+                                    channelId: effectiveChannel.channelId,
+                                    title: effectiveChannel.title,
+                                    avatarUrl: effectiveChannel.avatarUrl,
+                                  ),
+                                );
                           },
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: _isSubscribed ? Colors.white12 : Colors.white,
-                            foregroundColor: _isSubscribed ? Colors.white : Colors.black,
+                            backgroundColor: isSubscribed ? Colors.white12 : Colors.white,
+                            foregroundColor: isSubscribed ? Colors.white : Colors.black,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(20),
                             ),
                             elevation: 0,
                           ),
                           child: Text(
-                            _isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
+                            isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
                             style: const TextStyle(fontWeight: FontWeight.bold),
                           ),
                         ),

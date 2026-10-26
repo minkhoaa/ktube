@@ -4,6 +4,7 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt_exp;
 import '../cipher/cipher_engine.dart';
 import 'innertube_context.dart';
 import 'models/video_item.dart';
+import 'models/subscribed_channel.dart';
 import 'models/stream_manifest.dart';
 import 'models/audio_track.dart';
 import 'models/watch_next_response.dart';
@@ -33,6 +34,75 @@ class InnertubeClient {
   void setAuthCredentials({String? cookie, String? authorization}) {
     _sessionCookie = cookie;
     _authorizationHeader = authorization;
+  }
+
+  bool get isAuthenticated =>
+      (_sessionCookie?.isNotEmpty ?? false) || (_authorizationHeader?.isNotEmpty ?? false);
+
+  Future<bool> subscribeChannel(String channelId) =>
+      _setChannelSubscription('subscribe', channelId);
+
+  Future<bool> unsubscribeChannel(String channelId) =>
+      _setChannelSubscription('unsubscribe', channelId);
+
+  Future<List<SubscribedChannel>> fetchSubscribedChannels() async {
+    if (!isAuthenticated) return [];
+    final payload = InnertubeContext.buildAndroidPayload(
+      additional: {'browseId': 'FEsubscriptions'},
+    );
+    final response = await _httpClient.post(
+      Uri.parse('$baseUrl/browse'),
+      headers: _getHeaders(),
+      body: jsonEncode(payload),
+    );
+    if (response.statusCode != 200) {
+      throw Exception('Failed to load subscribed channels');
+    }
+    return _parseSubscribedChannels(jsonDecode(response.body) as Map<String, dynamic>);
+  }
+
+  List<SubscribedChannel> _parseSubscribedChannels(Map<String, dynamic> json) {
+    final channels = <String, SubscribedChannel>{};
+    void visit(dynamic value) {
+      if (value is List) {
+        for (final item in value) {
+          visit(item);
+        }
+      } else if (value is Map) {
+        final channelRenderer = value['channelRenderer'];
+        if (channelRenderer is Map) {
+          final channelId = channelRenderer['channelId'] as String?;
+          if (channelId != null && channelId.isNotEmpty) {
+            final titleData = channelRenderer['title'];
+            final title = titleData is Map
+                ? (titleData['simpleText'] as String? ?? '')
+                : '';
+            final thumbnails = channelRenderer['thumbnail']?['thumbnails'] as List?;
+            final avatarUrl = thumbnails != null && thumbnails.isNotEmpty
+                ? thumbnails.last['url'] as String?
+                : null;
+            channels[channelId] = SubscribedChannel(
+              channelId: channelId,
+              title: title,
+              avatarUrl: avatarUrl,
+            );
+          }
+        }
+        value.forEach((_, child) => visit(child));
+      }
+    }
+
+    visit(json);
+    return channels.values.toList();
+  }
+
+  Future<bool> _setChannelSubscription(String action, String channelId) async {
+    final response = await _httpClient.post(
+      Uri.parse('$baseUrl/subscription/$action'),
+      headers: _getHeaders(),
+      body: jsonEncode({'channelIds': [channelId]}),
+    );
+    return response.statusCode >= 200 && response.statusCode < 300;
   }
 
   Map<String, String> _getHeaders() {

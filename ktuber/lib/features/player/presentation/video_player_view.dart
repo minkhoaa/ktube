@@ -5,6 +5,8 @@ import 'package:media_kit_video/media_kit_video.dart';
 import '../../../../core/innertube/models/audio_track.dart';
 
 import '../../channel/presentation/channel_screen.dart';
+import '../../subscriptions/providers/subscriptions_provider.dart';
+import '../../../../core/innertube/models/subscribed_channel.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
 import '../../library/providers/downloads_provider.dart';
@@ -338,7 +340,22 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                         } catch (_) {}
                       },
                       onSavePlaylist: () {},
-                      onSubscribe: () => setState(() => _isSubscribed = !_isSubscribed),
+                      onSubscribe: () {
+                        setState(() => _isSubscribed = !_isSubscribed);
+                        final channelId = watchNext?.channelId.isNotEmpty == true
+                            ? watchNext!.channelId
+                            : video.channelId;
+                        if (channelId == null || channelId.isEmpty) return;
+                        ref.read(subscriptionsProvider.notifier).toggleSubscribe(
+                              SubscribedChannel(
+                                channelId: channelId,
+                                title: watchNext?.channelTitle.isNotEmpty == true
+                                    ? watchNext!.channelTitle
+                                    : video.author,
+                                avatarUrl: watchNext?.channelAvatarUrl,
+                              ),
+                            );
+                      },
                       onBackgroundPlay: () {
                         widget.onCollapse();
                         ScaffoldMessenger.of(context).showSnackBar(
