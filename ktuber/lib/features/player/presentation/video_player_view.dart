@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import '../../../../core/innertube/models/audio_track.dart';
 
+import '../../channel/presentation/channel_screen.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
 import '../../library/providers/downloads_provider.dart';
@@ -294,6 +295,16 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                   children: [
                     // Video Metadata & Action Buttons
                     VideoMetadataSection(
+                      onChannelTap: () {
+                        final channelId = watchNext?.channelId.isNotEmpty == true
+                            ? watchNext!.channelId
+                            : video.channelId;
+                        Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => ChannelScreen(channelId: channelId),
+                          ),
+                        );
+                      },
                       title: watchNext?.title.isNotEmpty == true ? watchNext!.title : video.title,
                       viewCountText: watchNext?.viewCount != null
                           ? '${watchNext!.viewCount} lượt xem'

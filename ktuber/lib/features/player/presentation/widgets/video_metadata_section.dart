@@ -21,6 +21,7 @@ class VideoMetadataSection extends StatefulWidget {
   final VoidCallback onBackgroundPlay;
   final VoidCallback onPiP;
   final VoidCallback? onDownload;
+  final VoidCallback? onChannelTap;
 
   const VideoMetadataSection({
     super.key,
@@ -42,6 +43,7 @@ class VideoMetadataSection extends StatefulWidget {
     required this.onBackgroundPlay,
     required this.onPiP,
     this.onDownload,
+    this.onChannelTap,
   });
 
   @override
@@ -100,15 +102,19 @@ class _VideoMetadataSectionState extends State<VideoMetadataSection> {
           child: Row(
             children: [
               // Channel Avatar
-              CircleAvatar(
-                radius: 18,
-                backgroundColor: Colors.white12,
-                backgroundImage: widget.channelAvatarUrl != null
-                    ? CachedNetworkImageProvider(widget.channelAvatarUrl!)
-                    : null,
-                child: widget.channelAvatarUrl == null
-                    ? const Icon(Icons.person, color: Colors.white70, size: 20)
-                    : null,
+              InkWell(
+                onTap: widget.onChannelTap,
+                customBorder: const CircleBorder(),
+                child: CircleAvatar(
+                  radius: 18,
+                  backgroundColor: Colors.white12,
+                  backgroundImage: widget.channelAvatarUrl != null
+                      ? CachedNetworkImageProvider(widget.channelAvatarUrl!)
+                      : null,
+                  child: widget.channelAvatarUrl == null
+                      ? const Icon(Icons.person, color: Colors.white70, size: 20)
+                      : null,
+                ),
               ),
               const SizedBox(width: 12),
               // Channel Names & Subs
@@ -116,14 +122,17 @@ class _VideoMetadataSectionState extends State<VideoMetadataSection> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      widget.channelTitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
+                    InkWell(
+                      onTap: widget.onChannelTap,
+                      child: Text(
+                        widget.channelTitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     if (widget.subscriberCountText != null)
