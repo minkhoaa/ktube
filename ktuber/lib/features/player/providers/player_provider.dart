@@ -30,9 +30,39 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
         _innertubeClient = innertubeClient,
         super(const KtuberPlayerState(status: PlaybackStatus.idle)) {
     _playerService.initialize();
+    _playerService.onStateChanged = (serviceState) {
+      state = state.copyWith(
+        status: serviceState.status,
+        position: serviceState.position,
+        duration: serviceState.duration,
+        bufferPosition: serviceState.bufferPosition,
+        selectedQuality: serviceState.selectedQuality ?? state.selectedQuality,
+        selectedAudioTrack: serviceState.selectedAudioTrack ?? state.selectedAudioTrack,
+        availableAudioTracks: serviceState.availableAudioTracks.isNotEmpty
+            ? serviceState.availableAudioTracks
+            : state.availableAudioTracks,
+      );
+
+      if (serviceState.status == PlaybackStatus.completed) {
+        handlePlaybackCompleted();
+      }
+    };
+  }
+
+  Future<void> playOfflineVideo({
+    required VideoItem video,
+    required String localPath,
+  }) async {
+    state = state.copyWith(
+      status: PlaybackStatus.loading,
+      currentVideo: video,
+    );
+    await _playerService.playOfflineFile(video: video, filePath: localPath);
+    state = _playerService.state;
   }
 
   Future<void> playVideo(VideoItem video) async {
+    print('[KTUBER_PLAY] playVideo called for ${video.id} (${video.title})');
     state = state.copyWith(
       status: PlaybackStatus.loading,
       currentVideo: video,
@@ -44,10 +74,12 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       final results = await Future.wait([manifestFuture, watchNextFuture]);
       final manifest = results[0] as StreamManifest;
       final watchNext = results[1] as WatchNextResponse;
+      print('[KTUBER_PLAY] Fetched manifest! Video: ${manifest.videoStreams.length}, Audio: ${manifest.audioStreams.length}, Progressive: ${manifest.progressiveStreams.length}');
 
       await _playerService.playStream(video: video, manifest: manifest);
       state = _playerService.state.copyWith(watchNextData: watchNext);
-    } catch (e) {
+    } catch (e, st) {
+      print('[KTUBER_PLAY] playVideo error: $e\n$st');
       state = state.copyWith(
         status: PlaybackStatus.error,
         errorMessage: e.toString(),

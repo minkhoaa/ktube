@@ -7,6 +7,7 @@ import '../../settings/presentation/settings_screen.dart';
 import '../../sound_effects/presentation/equalizer_screen.dart';
 import '../../subscriptions/presentation/subscriptions_screen.dart';
 import '../../trending/presentation/trending_screen.dart';
+import 'downloads_screen.dart';
 
 class LibraryScreen extends ConsumerWidget {
   const LibraryScreen({super.key});
@@ -107,6 +108,16 @@ class LibraryScreen extends ConsumerWidget {
           const Divider(color: Colors.white12),
 
           // Menu list
+          ListTile(
+            leading: const Icon(Icons.download_done_rounded, color: Colors.white),
+            title: const Text('Video đã tải xuống', style: TextStyle(color: Colors.white)),
+            trailing: const Icon(Icons.chevron_right, color: Colors.white38),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const DownloadsScreen()),
+              );
+            },
+          ),
           ListTile(
             leading: const Icon(Icons.history, color: Colors.white),
             title: const Text('Lịch sử xem', style: TextStyle(color: Colors.white)),

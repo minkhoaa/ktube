@@ -9,6 +9,7 @@ class ActionButtonsBar extends StatelessWidget {
   final VoidCallback onSavePlaylist;
   final VoidCallback onBackgroundPlay;
   final VoidCallback onPiP;
+  final VoidCallback? onDownload;
 
   const ActionButtonsBar({
     super.key,
@@ -20,6 +21,7 @@ class ActionButtonsBar extends StatelessWidget {
     required this.onSavePlaylist,
     required this.onBackgroundPlay,
     required this.onPiP,
+    this.onDownload,
   });
 
   String _formatCount(int count) {
@@ -133,6 +135,24 @@ class ActionButtonsBar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 8),
+
+          // Download button
+          if (onDownload != null) ...[
+            _buildPillButton(
+              onTap: onDownload!,
+              child: const Row(
+                children: [
+                  Icon(Icons.download_outlined, size: 18, color: Colors.white),
+                  SizedBox(width: 6),
+                  Text(
+                    'Tải xuống',
+                    style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+          ],
 
           // Background play button
           _buildPillButton(

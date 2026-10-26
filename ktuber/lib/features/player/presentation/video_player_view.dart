@@ -6,7 +6,9 @@ import '../../../../core/innertube/models/audio_track.dart';
 
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
+import '../../library/providers/downloads_provider.dart';
 import '../providers/player_provider.dart';
+import 'widgets/download_quality_dialog.dart';
 import 'widgets/player_controls_overlay.dart';
 import 'widgets/player_more_options_sheet.dart';
 import 'widgets/quality_selector_sheet.dart';
@@ -147,6 +149,42 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     );
   }
 
+  void _showDownloadDialog(BuildContext context, dynamic video) async {
+    final client = ref.read(innertubeClientProvider);
+    try {
+      final manifest = await client.getPlayerManifest(video.id);
+      if (!context.mounted) return;
+      showModalBottomSheet(
+        context: context,
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        builder: (_) => DownloadQualityDialog(
+          manifest: manifest,
+          videoTitle: video.title,
+          onSelectFormat: (format, isAudio) {
+            ref.read(downloadsProvider.notifier).startDownload(
+              video: video,
+              format: format,
+              isAudioOnly: isAudio,
+            );
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Bắt đầu tải ${video.title} (${format.qualityLabel ?? ""})'),
+                backgroundColor: const Color(0xFF212121),
+              ),
+            );
+          },
+        ),
+      );
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không thể lấy danh sách tải: $e')),
+        );
+      }
+    }
+  }
+
   void _showCommentsSheet(BuildContext context, String? commentToken, int? count) {
     if (commentToken != null) {
       ref.read(commentsProvider.notifier).loadInitialComments(commentToken);
@@ -185,8 +223,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     final playerState = ref.watch(playerProvider);
     final video = playerState.currentVideo;
     final watchNext = playerState.watchNextData;
+    final videoController = playerService.videoController ?? _videoController;
 
-    if (playerService.player != null && _videoController == null) {
+    if (playerService.player != null && _videoController == null && playerService.videoController == null) {
       try {
         _videoController = VideoController(playerService.player!);
       } catch (_) {}
@@ -197,8 +236,8 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (_videoController != null)
-            Video(controller: _videoController!)
+          if (videoController != null)
+            Video(controller: videoController)
           else
             Container(color: Colors.black),
           PlayerControlsOverlay(
@@ -275,6 +314,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       onSubscribe: () => setState(() => _isSubscribed = !_isSubscribed),
                       onBackgroundPlay: () {},
                       onPiP: () {},
+                      onDownload: () => _showDownloadDialog(context, video),
                     ),
 
                     // Comments Preview Card

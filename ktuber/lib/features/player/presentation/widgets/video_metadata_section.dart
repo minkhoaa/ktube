@@ -20,6 +20,7 @@ class VideoMetadataSection extends StatefulWidget {
   final VoidCallback onSubscribe;
   final VoidCallback onBackgroundPlay;
   final VoidCallback onPiP;
+  final VoidCallback? onDownload;
 
   const VideoMetadataSection({
     super.key,
@@ -40,6 +41,7 @@ class VideoMetadataSection extends StatefulWidget {
     required this.onSubscribe,
     required this.onBackgroundPlay,
     required this.onPiP,
+    this.onDownload,
   });
 
   @override
@@ -170,6 +172,7 @@ class _VideoMetadataSectionState extends State<VideoMetadataSection> {
           onSavePlaylist: widget.onSavePlaylist,
           onBackgroundPlay: widget.onBackgroundPlay,
           onPiP: widget.onPiP,
+          onDownload: widget.onDownload,
         ),
 
         // Collapsible Description Box
