@@ -7,6 +7,7 @@ import '../../../../core/innertube/models/audio_track.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
 import '../../library/providers/downloads_provider.dart';
+import '../../../../core/player/pip_controller.dart';
 import '../providers/player_provider.dart';
 import 'widgets/download_quality_dialog.dart';
 import 'widgets/player_controls_overlay.dart';
@@ -312,8 +313,24 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       onShare: () {},
                       onSavePlaylist: () {},
                       onSubscribe: () => setState(() => _isSubscribed = !_isSubscribed),
-                      onBackgroundPlay: () {},
-                      onPiP: () {},
+                      onBackgroundPlay: () {
+                        widget.onCollapse();
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Đang phát âm thanh dưới nền'),
+                            duration: Duration(seconds: 2),
+                          ),
+                        );
+                      },
+                      onPiP: () async {
+                        final pip = ref.read(pipControllerProvider);
+                        final entered = await pip.enterPipMode();
+                        if (!entered && context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(content: Text('Thiết bị không hỗ trợ PiP')),
+                          );
+                        }
+                      },
                       onDownload: () => _showDownloadDialog(context, video),
                     ),
 
