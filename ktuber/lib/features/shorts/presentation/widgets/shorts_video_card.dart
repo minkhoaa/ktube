@@ -81,11 +81,15 @@ class _ShortsVideoCardState extends ConsumerState<ShortsVideoCard> {
       if (!mounted || request != _playbackRequest || !widget.isCurrent || !widget.isPlaying) return;
       final streams = [...manifest.progressiveStreams, ...manifest.videoStreams];
       if (streams.isEmpty || streams.first.url.isEmpty) return;
-      _loadedVideoId = videoId;
       final player = _player;
-      if (player == null) return;
+      final controller = _videoController;
+      if (player == null || controller == null) return;
       await player.setPlaylistMode(PlaylistMode.loop);
       await player.open(Media(streams.first.url));
+      if (!mounted || request != _playbackRequest) return;
+      setState(() {
+        _loadedVideoId = videoId;
+      });
     } catch (_) {
       // A stream may be unavailable; keep the thumbnail visible.
     }
@@ -124,7 +128,7 @@ class _ShortsVideoCardState extends ConsumerState<ShortsVideoCard> {
           behavior: HitTestBehavior.opaque,
           child: Container(
             color: Colors.black,
-            child: _loadedVideoId == widget.item.videoId
+            child: (_loadedVideoId == widget.item.videoId && _videoController != null)
                 ? Video(controller: _videoController!, fit: BoxFit.cover)
                 : widget.item.thumbnailUrl != null
                 ? CachedNetworkImage(

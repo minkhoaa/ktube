@@ -491,6 +491,24 @@ class InnertubeClient {
 
       if (res.statusCode == 200) {
         final json = jsonDecode(res.body) as Map<String, dynamic>;
+        final items = ShortsEndpoint.parseShortsJson(json);
+        if (items.isNotEmpty) return items;
+      }
+    } catch (_) {}
+
+    // Fallback: search #shorts
+    try {
+      final searchPayload = InnertubeContext.buildWebPayload(additional: {
+        'query': '#shorts',
+        if (continuation != null) 'continuation': continuation,
+      });
+      final sRes = await _httpClient.post(
+        Uri.parse('$baseUrl/search'),
+        headers: _getHeaders(),
+        body: jsonEncode(searchPayload),
+      );
+      if (sRes.statusCode == 200) {
+        final json = jsonDecode(sRes.body) as Map<String, dynamic>;
         return ShortsEndpoint.parseShortsJson(json);
       }
     } catch (_) {}
