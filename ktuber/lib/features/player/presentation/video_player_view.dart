@@ -9,6 +9,8 @@ import '../../subscriptions/providers/subscriptions_provider.dart';
 import '../../../../core/innertube/models/subscribed_channel.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
+import '../../playlist/providers/user_playlists_provider.dart';
+import '../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 import '../../library/providers/downloads_provider.dart';
 import '../../../../core/player/pip_controller.dart';
 import '../providers/player_provider.dart';
@@ -165,14 +167,18 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
           manifest: manifest,
           videoTitle: video.title,
           onSelectFormat: (format, isAudio) {
-            ref.read(downloadsProvider.notifier).startDownload(
-              video: video,
-              format: format,
-              isAudioOnly: isAudio,
-            );
+            ref
+                .read(downloadsProvider.notifier)
+                .startDownload(
+                  video: video,
+                  format: format,
+                  isAudioOnly: isAudio,
+                );
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text('Bắt đầu tải ${video.title} (${format.qualityLabel ?? ""})'),
+                content: Text(
+                  'Bắt đầu tải ${video.title} (${format.qualityLabel ?? ""})',
+                ),
                 backgroundColor: const Color(0xFF212121),
               ),
             );
@@ -188,7 +194,11 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     }
   }
 
-  void _showCommentsSheet(BuildContext context, String? commentToken, int? count) {
+  void _showCommentsSheet(
+    BuildContext context,
+    String? commentToken,
+    int? count,
+  ) {
     if (commentToken != null) {
       ref.read(commentsProvider.notifier).loadInitialComments(commentToken);
     }
@@ -231,10 +241,13 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     final resolvedChannelId = watchNext?.channelId.isNotEmpty == true
         ? watchNext!.channelId
         : video?.channelId;
-    final isChannelSubscribed = resolvedChannelId != null &&
+    final isChannelSubscribed =
+        resolvedChannelId != null &&
         subscriptions.channels.any((c) => c.channelId == resolvedChannelId);
 
-    if (playerService.player != null && _videoController == null && playerService.videoController == null) {
+    if (playerService.player != null &&
+        _videoController == null &&
+        playerService.videoController == null) {
       try {
         _videoController = VideoController(playerService.player!);
       } catch (_) {}
@@ -271,7 +284,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
             onOptionsTap: () => _showMoreOptions(context),
             onNext: () {
               if (watchNext != null && watchNext.relatedVideos.isNotEmpty) {
-                ref.read(playerProvider.notifier).playVideo(watchNext.relatedVideos.first);
+                ref
+                    .read(playerProvider.notifier)
+                    .playVideo(watchNext.relatedVideos.first);
               }
             },
             onPrevious: () {
@@ -303,12 +318,15 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                     // Video Metadata & Action Buttons
                     VideoMetadataSection(
                       onChannelTap: () {
-                        final channelId = watchNext?.channelId.isNotEmpty == true
+                        final channelId =
+                            watchNext?.channelId.isNotEmpty == true
                             ? watchNext!.channelId
                             : video.channelId;
                         if (channelId == null || channelId.isEmpty) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Không tìm thấy thông tin kênh')),
+                            const SnackBar(
+                              content: Text('Không tìm thấy thông tin kênh'),
+                            ),
                           );
                           return;
                         }
@@ -318,7 +336,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                           ),
                         );
                       },
-                      title: watchNext?.title.isNotEmpty == true ? watchNext!.title : video.title,
+                      title: watchNext?.title.isNotEmpty == true
+                          ? watchNext!.title
+                          : video.title,
                       viewCountText: watchNext?.viewCount != null
                           ? '${watchNext!.viewCount} lượt xem'
                           : video.viewCount,
@@ -332,25 +352,49 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       isSubscribed: isChannelSubscribed,
                       isLiked: _isLiked,
                       likeCount: 25000,
-                      onLike: () => setState(() => _isLiked = !_isLiked),
+                      onLike: () {
+                        setState(() => _isLiked = !_isLiked);
+                        ref
+                            .read(userPlaylistsProvider.notifier)
+                            .toggleVideoInPlaylist('liked_videos', video.id);
+                      },
                       onDislike: () {},
                       onShare: () async {
                         try {
-                          await Clipboard.setData(ClipboardData(text: 'https://youtu.be/${video.id}'));
+                          await Clipboard.setData(
+                            ClipboardData(text: 'https://youtu.be/${video.id}'),
+                          );
                           if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Đã sao chép liên kết video')),
+                              const SnackBar(
+                                content: Text('Đã sao chép liên kết video'),
+                              ),
                             );
                           }
                         } catch (_) {}
                       },
-                      onSavePlaylist: () {},
+                      onSavePlaylist: () {
+                        showModalBottomSheet<void>(
+                          context: context,
+                          backgroundColor: Colors.transparent,
+                          isScrollControlled: true,
+                          builder: (_) =>
+                              SaveToPlaylistBottomSheet(videoId: video.id),
+                        );
+                      },
                       onSubscribe: () {
-                        if (resolvedChannelId == null || resolvedChannelId.isEmpty) return;
-                        final channelTitle = watchNext?.channelTitle.isNotEmpty == true
+                        if (resolvedChannelId == null ||
+                            resolvedChannelId.isEmpty)
+                          return;
+                        final channelTitle =
+                            watchNext?.channelTitle.isNotEmpty == true
                             ? watchNext!.channelTitle
-                            : (video.author.isNotEmpty ? video.author : 'Kênh YouTube');
-                        ref.read(subscriptionsProvider.notifier).toggleSubscribe(
+                            : (video.author.isNotEmpty
+                                  ? video.author
+                                  : 'Kênh YouTube');
+                        ref
+                            .read(subscriptionsProvider.notifier)
+                            .toggleSubscribe(
                               SubscribedChannel(
                                 channelId: resolvedChannelId,
                                 title: channelTitle,
@@ -372,7 +416,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                         final entered = await pip.enterPipMode();
                         if (!entered && context.mounted) {
                           ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('Thiết bị không hỗ trợ PiP')),
+                            const SnackBar(
+                              content: Text('Thiết bị không hỗ trợ PiP'),
+                            ),
                           );
                         }
                       },
@@ -381,7 +427,10 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
 
                     // Comments Preview Card
                     Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16.0,
+                        vertical: 8.0,
+                      ),
                       child: InkWell(
                         borderRadius: BorderRadius.circular(12),
                         onTap: () => _showCommentsSheet(
@@ -397,7 +446,11 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                           ),
                           child: Row(
                             children: [
-                              const Icon(Icons.comment_outlined, color: Colors.white70, size: 20),
+                              const Icon(
+                                Icons.comment_outlined,
+                                color: Colors.white70,
+                                size: 20,
+                              ),
                               const SizedBox(width: 8),
                               Text(
                                 watchNext?.commentCount != null
@@ -410,7 +463,11 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                                 ),
                               ),
                               const Spacer(),
-                              const Icon(Icons.chevron_right_rounded, color: Colors.white54, size: 20),
+                              const Icon(
+                                Icons.chevron_right_rounded,
+                                color: Colors.white54,
+                                size: 20,
+                              ),
                             ],
                           ),
                         ),
@@ -418,7 +475,8 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                     ),
 
                     // Related Videos
-                    if (watchNext != null && watchNext.relatedVideos.isNotEmpty) ...[
+                    if (watchNext != null &&
+                        watchNext.relatedVideos.isNotEmpty) ...[
                       const Padding(
                         padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
                         child: Text(

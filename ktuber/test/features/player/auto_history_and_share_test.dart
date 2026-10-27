@@ -11,6 +11,7 @@ import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/history/providers/history_provider.dart';
 import 'package:ktuber/features/player/presentation/video_player_view.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
+import 'package:ktuber/features/subscriptions/providers/subscriptions_provider.dart';
 
 void main() {
   const video = VideoItem(
@@ -63,6 +64,7 @@ void main() {
       ProviderScope(
         overrides: [
           playerProvider.overrideWith((ref) => _MockPlayerNotifier(video)),
+          subscriptionsProvider.overrideWith((ref) => _MockSubscriptionsNotifier()),
         ],
         child: const MaterialApp(
           home: Scaffold(body: VideoPlayerView(onCollapse: _noop)),
@@ -127,6 +129,15 @@ class _MockPlayerNotifier extends StateNotifier<KtuberPlayerState>
     : super(
         KtuberPlayerState(status: PlaybackStatus.playing, currentVideo: video),
       );
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _MockSubscriptionsNotifier extends StateNotifier<SubscriptionsState>
+    implements SubscriptionsNotifier {
+  _MockSubscriptionsNotifier()
+    : super(const SubscriptionsState(channels: [], isAuthenticated: false));
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
