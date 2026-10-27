@@ -35,6 +35,58 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
+  void _showThemeDialog(BuildContext context, WidgetRef ref) {
+    const choices = <(ThemeMode, String)>[
+      (ThemeMode.dark, 'Tối (Chuẩn YouTube)'),
+      (ThemeMode.light, 'Sáng'),
+      (ThemeMode.system, 'Theo hệ thống'),
+    ];
+    final current = ref.read(settingsProvider).themeMode;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1E1E),
+        title: const Text('Chế độ giao diện', style: TextStyle(color: Colors.white, fontSize: 16)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: choices.map((choice) => ListTile(
+            title: Text(choice.$2, style: TextStyle(color: choice.$1 == current ? Colors.redAccent : Colors.white)),
+            trailing: choice.$1 == current ? const Icon(Icons.check, color: Colors.redAccent) : null,
+            onTap: () {
+              ref.read(settingsProvider.notifier).setThemeMode(choice.$1);
+              Navigator.pop(ctx);
+            },
+          )).toList(),
+        ),
+      ),
+    );
+  }
+
+  void _showSeekDurationDialog(BuildContext context, WidgetRef ref) {
+    const choices = [5, 10, 15, 30];
+    final current = ref.read(settingsProvider).doubleTapSeekSeconds;
+
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1E1E1E),
+        title: const Text('Tua khi chạm đúp', style: TextStyle(color: Colors.white, fontSize: 16)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: choices.map((seconds) => ListTile(
+            title: Text('$seconds giây', style: TextStyle(color: seconds == current ? Colors.redAccent : Colors.white)),
+            trailing: seconds == current ? const Icon(Icons.check, color: Colors.redAccent) : null,
+            onTap: () {
+              ref.read(settingsProvider.notifier).setDoubleTapSeekSeconds(seconds);
+              Navigator.pop(ctx);
+            },
+          )).toList(),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
@@ -67,7 +119,7 @@ class SettingsScreen extends ConsumerWidget {
               style: const TextStyle(color: Colors.white60, fontSize: 13),
             ),
             trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white54),
-            onTap: () {},
+            onTap: () => _showThemeDialog(context, ref),
           ),
           ListTile(
             leading: const Icon(Icons.touch_app_outlined, color: Colors.white),
@@ -77,7 +129,7 @@ class SettingsScreen extends ConsumerWidget {
               style: const TextStyle(color: Colors.white60, fontSize: 13),
             ),
             trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white54),
-            onTap: () {},
+            onTap: () => _showSeekDurationDialog(context, ref),
           ),
           const Divider(color: Colors.white12),
 
