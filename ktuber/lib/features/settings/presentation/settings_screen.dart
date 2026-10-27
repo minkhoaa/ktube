@@ -115,7 +115,11 @@ class SettingsScreen extends ConsumerWidget {
             leading: const Icon(Icons.dark_mode_outlined, color: Colors.white),
             title: const Text('Chế độ giao diện', style: TextStyle(color: Colors.white)),
             subtitle: Text(
-              settings.themeMode == ThemeMode.dark ? 'Tối (Chuẩn YouTube)' : 'Sáng',
+              settings.themeMode == ThemeMode.dark
+                  ? 'Tối (Chuẩn YouTube)'
+                  : settings.themeMode == ThemeMode.light
+                      ? 'Sáng'
+                      : 'Theo hệ thống',
               style: const TextStyle(color: Colors.white60, fontSize: 13),
             ),
             trailing: const Icon(Icons.chevron_right_rounded, color: Colors.white54),
