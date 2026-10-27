@@ -20,6 +20,8 @@ import 'widgets/player_more_options_sheet.dart';
 import 'widgets/quality_selector_sheet.dart';
 import 'widgets/audio_track_selector_sheet.dart';
 import 'widgets/sleep_timer_sheet.dart';
+import 'widgets/caption_overlay.dart';
+import 'widgets/caption_selector_sheet.dart';
 import 'widgets/video_metadata_section.dart';
 import 'widgets/related_videos_list.dart';
 
@@ -80,6 +82,22 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
         onSelectAudioTrack: () {
           Navigator.pop(ctx);
           _showAudioTrackPicker(context);
+        },
+        captionLabel:
+            playerState.selectedCaptionTrack?.name ??
+            (playerState.captionTracks.isEmpty ? 'Không có' : 'Tắt'),
+        onSelectCaptions: () {
+          Navigator.pop(ctx);
+          showModalBottomSheet<void>(
+            context: context,
+            backgroundColor: Colors.transparent,
+            builder: (_) => CaptionSelectorSheet(
+              tracks: playerState.captionTracks,
+              selectedTrack: playerState.selectedCaptionTrack,
+              onSelected: (track) =>
+                  ref.read(playerProvider.notifier).selectCaptionTrack(track),
+            ),
+          );
         },
         onSelectSpeed: (speed) {
           ref.read(playerProvider.notifier).setSpeed(speed);
@@ -262,6 +280,10 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
             Video(controller: videoController)
           else
             Container(color: Colors.black),
+          CaptionOverlay(
+            position: playerState.position,
+            lines: playerState.captionLines,
+          ),
           PlayerControlsOverlay(
             isPlaying: playerState.isPlaying,
             isBuffering: playerState.isLoading,

@@ -6,6 +6,7 @@ import 'innertube_context.dart';
 import 'models/video_item.dart';
 import 'models/subscribed_channel.dart';
 import 'models/stream_manifest.dart';
+import 'models/caption_track.dart';
 import 'models/audio_track.dart';
 import 'models/watch_next_response.dart';
 import 'models/comment_thread.dart';
@@ -25,11 +26,9 @@ class InnertubeClient {
   String? _sessionCookie;
   String? _authorizationHeader;
 
-  InnertubeClient({
-    http.Client? httpClient,
-    CipherEngine? cipherEngine,
-  })  : _httpClient = httpClient ?? http.Client(),
-        _cipherEngine = cipherEngine;
+  InnertubeClient({http.Client? httpClient, CipherEngine? cipherEngine})
+    : _httpClient = httpClient ?? http.Client(),
+      _cipherEngine = cipherEngine;
 
   void setAuthCredentials({String? cookie, String? authorization}) {
     _sessionCookie = cookie;
@@ -37,7 +36,8 @@ class InnertubeClient {
   }
 
   bool get isAuthenticated =>
-      (_sessionCookie?.isNotEmpty ?? false) || (_authorizationHeader?.isNotEmpty ?? false);
+      (_sessionCookie?.isNotEmpty ?? false) ||
+      (_authorizationHeader?.isNotEmpty ?? false);
 
   Future<bool> subscribeChannel(String channelId) =>
       _setChannelSubscription('subscribe', channelId);
@@ -58,7 +58,9 @@ class InnertubeClient {
     if (response.statusCode != 200) {
       throw Exception('Failed to load subscribed channels');
     }
-    return _parseSubscribedChannels(jsonDecode(response.body) as Map<String, dynamic>);
+    return _parseSubscribedChannels(
+      jsonDecode(response.body) as Map<String, dynamic>,
+    );
   }
 
   List<SubscribedChannel> _parseSubscribedChannels(Map<String, dynamic> json) {
@@ -77,7 +79,8 @@ class InnertubeClient {
             final title = titleData is Map
                 ? (titleData['simpleText'] as String? ?? '')
                 : '';
-            final thumbnails = channelRenderer['thumbnail']?['thumbnails'] as List?;
+            final thumbnails =
+                channelRenderer['thumbnail']?['thumbnails'] as List?;
             final avatarUrl = thumbnails != null && thumbnails.isNotEmpty
                 ? thumbnails.last['url'] as String?
                 : null;
@@ -100,7 +103,9 @@ class InnertubeClient {
     final response = await _httpClient.post(
       Uri.parse('$baseUrl/subscription/$action'),
       headers: _getHeaders(),
-      body: jsonEncode({'channelIds': [channelId]}),
+      body: jsonEncode({
+        'channelIds': [channelId],
+      }),
     );
     return response.statusCode >= 200 && response.statusCode < 300;
   }
@@ -120,7 +125,8 @@ class InnertubeClient {
       if (contents == null) return items;
 
       if (contents.containsKey('twoColumnBrowseResultsRenderer')) {
-        final tabs = contents['twoColumnBrowseResultsRenderer']['tabs'] as List?;
+        final tabs =
+            contents['twoColumnBrowseResultsRenderer']['tabs'] as List?;
         if (tabs != null && tabs.isNotEmpty) {
           for (final tab in tabs) {
             final tabRenderer = tab['tabRenderer'];
@@ -132,7 +138,8 @@ class InnertubeClient {
       }
 
       if (contents.containsKey('singleColumnBrowseResultsRenderer')) {
-        final tabs = contents['singleColumnBrowseResultsRenderer']['tabs'] as List?;
+        final tabs =
+            contents['singleColumnBrowseResultsRenderer']['tabs'] as List?;
         if (tabs != null) {
           for (final tab in tabs) {
             final tabRenderer = tab['tabRenderer'];
@@ -146,7 +153,10 @@ class InnertubeClient {
     return items;
   }
 
-  void _extractFromContainer(Map<String, dynamic> container, List<VideoItem> items) {
+  void _extractFromContainer(
+    Map<String, dynamic> container,
+    List<VideoItem> items,
+  ) {
     if (container.containsKey('richGridRenderer')) {
       final contents = container['richGridRenderer']['contents'] as List?;
       if (contents != null) {
@@ -164,7 +174,8 @@ class InnertubeClient {
       if (contents != null) {
         for (final section in contents) {
           if (section is Map && section.containsKey('itemSectionRenderer')) {
-            final subContents = section['itemSectionRenderer']['contents'] as List?;
+            final subContents =
+                section['itemSectionRenderer']['contents'] as List?;
             if (subContents != null) {
               for (final subItem in subContents) {
                 if (subItem is Map && subItem.containsKey('videoRenderer')) {
@@ -179,7 +190,10 @@ class InnertubeClient {
   }
 
   // Parses player response JSON from /player endpoint
-  StreamManifest parsePlayerManifest(String videoId, Map<String, dynamic> json) {
+  StreamManifest parsePlayerManifest(
+    String videoId,
+    Map<String, dynamic> json,
+  ) {
     final List<StreamFormat> videoStreams = [];
     final List<StreamFormat> audioStreams = [];
     final List<StreamFormat> progressiveStreams = [];
@@ -211,11 +225,21 @@ class InnertubeClient {
       }
     }
 
+    final rawTracks =
+        (((json['captions'] as Map?)?['playerCaptionsTracklistRenderer']
+                as Map?)?['captionTracks']
+            as List?) ??
+        const [];
+    final captionTracks = rawTracks
+        .whereType<Map<String, dynamic>>()
+        .map(CaptionTrack.fromJson)
+        .toList();
     return StreamManifest(
       videoId: videoId,
       videoStreams: videoStreams,
       audioStreams: audioStreams,
       progressiveStreams: progressiveStreams,
+      captionTracks: captionTracks,
     );
   }
 
@@ -230,36 +254,51 @@ class InnertubeClient {
     try {
       final yt = yt_exp.YoutubeExplode();
       final manifest = await yt.videos.streamsClient.getManifest(videoId);
-      print('[KTUBER_PLAY] YoutubeExplode manifest: videoOnly=${manifest.videoOnly.length}, audioOnly=${manifest.audioOnly.length}, muxed=${manifest.muxed.length}');
+      print(
+        '[KTUBER_PLAY] YoutubeExplode manifest: videoOnly=${manifest.videoOnly.length}, audioOnly=${manifest.audioOnly.length}, muxed=${manifest.muxed.length}',
+      );
 
-      final videoStreams = manifest.videoOnly.map((v) => StreamFormat(
-        itag: v.tag,
-        url: v.url.toString(),
-        mimeType: 'video/${v.container.name}',
-        width: v.videoResolution.width,
-        height: v.videoResolution.height,
-        qualityLabel: v.qualityLabel,
-        bitrate: v.bitrate.bitsPerSecond,
-      )).toList();
+      final videoStreams = manifest.videoOnly
+          .map(
+            (v) => StreamFormat(
+              itag: v.tag,
+              url: v.url.toString(),
+              mimeType: 'video/${v.container.name}',
+              width: v.videoResolution.width,
+              height: v.videoResolution.height,
+              qualityLabel: v.qualityLabel,
+              bitrate: v.bitrate.bitsPerSecond,
+            ),
+          )
+          .toList();
 
-      final audioStreams = manifest.audioOnly.map((a) => StreamFormat(
-        itag: a.tag,
-        url: a.url.toString(),
-        mimeType: 'audio/${a.container.name}',
-        bitrate: a.bitrate.bitsPerSecond,
-        audioTrack: AudioTrack(
-          id: a.audioCodec,
-          displayName: '${a.audioCodec.toUpperCase()} (${(a.bitrate.kiloBitsPerSecond).toInt()} kbps)',
-        ),
-      )).toList();
+      final audioStreams = manifest.audioOnly
+          .map(
+            (a) => StreamFormat(
+              itag: a.tag,
+              url: a.url.toString(),
+              mimeType: 'audio/${a.container.name}',
+              bitrate: a.bitrate.bitsPerSecond,
+              audioTrack: AudioTrack(
+                id: a.audioCodec,
+                displayName:
+                    '${a.audioCodec.toUpperCase()} (${(a.bitrate.kiloBitsPerSecond).toInt()} kbps)',
+              ),
+            ),
+          )
+          .toList();
 
-      final progressiveStreams = manifest.muxed.map((m) => StreamFormat(
-        itag: m.tag,
-        url: m.url.toString(),
-        mimeType: 'video/${m.container.name}',
-        qualityLabel: m.qualityLabel,
-        bitrate: m.bitrate.bitsPerSecond,
-      )).toList();
+      final progressiveStreams = manifest.muxed
+          .map(
+            (m) => StreamFormat(
+              itag: m.tag,
+              url: m.url.toString(),
+              mimeType: 'video/${m.container.name}',
+              qualityLabel: m.qualityLabel,
+              bitrate: m.bitrate.bitsPerSecond,
+            ),
+          )
+          .toList();
 
       yt.close();
 
@@ -276,11 +315,13 @@ class InnertubeClient {
     }
 
     // Fallback: direct player endpoint
-    final payload = InnertubeContext.buildAndroidPayload(additional: {
-      'videoId': videoId,
-      'contentCheckOk': true,
-      'racyCheckOk': true,
-    });
+    final payload = InnertubeContext.buildAndroidPayload(
+      additional: {
+        'videoId': videoId,
+        'contentCheckOk': true,
+        'racyCheckOk': true,
+      },
+    );
 
     final res = await _httpClient.post(
       Uri.parse('$baseUrl/player'),
@@ -292,28 +333,32 @@ class InnertubeClient {
       final json = jsonDecode(res.body) as Map<String, dynamic>;
       final manifest = parsePlayerManifest(videoId, json);
       if (_cipherEngine != null && _cipherEngine.isReady) {
-        final resolvedVideo = await Future.wait(manifest.videoStreams.map((s) async {
-          final url = await _cipherEngine.resolveStreamUrl(s.url);
-          return StreamFormat(
-            itag: s.itag,
-            url: url,
-            mimeType: s.mimeType,
-            width: s.width,
-            height: s.height,
-            qualityLabel: s.qualityLabel,
-            bitrate: s.bitrate,
-          );
-        }));
-        final resolvedAudio = await Future.wait(manifest.audioStreams.map((s) async {
-          final url = await _cipherEngine.resolveStreamUrl(s.url);
-          return StreamFormat(
-            itag: s.itag,
-            url: url,
-            mimeType: s.mimeType,
-            bitrate: s.bitrate,
-            audioTrack: s.audioTrack,
-          );
-        }));
+        final resolvedVideo = await Future.wait(
+          manifest.videoStreams.map((s) async {
+            final url = await _cipherEngine.resolveStreamUrl(s.url);
+            return StreamFormat(
+              itag: s.itag,
+              url: url,
+              mimeType: s.mimeType,
+              width: s.width,
+              height: s.height,
+              qualityLabel: s.qualityLabel,
+              bitrate: s.bitrate,
+            );
+          }),
+        );
+        final resolvedAudio = await Future.wait(
+          manifest.audioStreams.map((s) async {
+            final url = await _cipherEngine.resolveStreamUrl(s.url);
+            return StreamFormat(
+              itag: s.itag,
+              url: url,
+              mimeType: s.mimeType,
+              bitrate: s.bitrate,
+              audioTrack: s.audioTrack,
+            );
+          }),
+        );
         return StreamManifest(
           videoId: videoId,
           videoStreams: resolvedVideo,
@@ -324,6 +369,17 @@ class InnertubeClient {
       return manifest;
     }
     throw Exception('Failed to load video player');
+  }
+
+  Future<List<CaptionLine>> fetchCaptionLines(String url) async {
+    final response = await _httpClient.get(
+      Uri.parse(url),
+      headers: _getHeaders(),
+    );
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw Exception('Failed to load captions');
+    }
+    return CaptionLine.parse(response.body);
   }
 
   // Get Related Videos 100% Client-Side
@@ -353,7 +409,11 @@ class InnertubeClient {
   }
 
   // Search videos 100% Client-Side
-  Future<List<VideoItem>> search(String query, {String? continuation, SearchFilter? filter}) async {
+  Future<List<VideoItem>> search(
+    String query, {
+    String? continuation,
+    SearchFilter? filter,
+  }) async {
     if (query.trim().isEmpty) return [];
     final paramStr = filter?.toParamString();
     if (paramStr == null || paramStr.isEmpty) {
@@ -379,11 +439,13 @@ class InnertubeClient {
     }
 
     // Fallback: Web search endpoint
-    final payload = InnertubeContext.buildWebPayload(additional: {
-      'query': query,
-      if (paramStr != null && paramStr.isNotEmpty) 'params': paramStr,
-      if (continuation != null) 'continuation': continuation,
-    });
+    final payload = InnertubeContext.buildWebPayload(
+      additional: {
+        'query': query,
+        if (paramStr != null && paramStr.isNotEmpty) 'params': paramStr,
+        if (continuation != null) 'continuation': continuation,
+      },
+    );
 
     final res = await _httpClient.post(
       Uri.parse('$baseUrl/search'),
@@ -399,15 +461,19 @@ class InnertubeClient {
         final rootContents = json['contents'];
         if (rootContents is Map) {
           if (rootContents.containsKey('twoColumnSearchResultsRenderer')) {
-            contents = rootContents['twoColumnSearchResultsRenderer']?['primaryContents']?['sectionListRenderer']?['contents'] as List?;
+            contents =
+                rootContents['twoColumnSearchResultsRenderer']?['primaryContents']?['sectionListRenderer']?['contents']
+                    as List?;
           } else if (rootContents.containsKey('sectionListRenderer')) {
-            contents = rootContents['sectionListRenderer']?['contents'] as List?;
+            contents =
+                rootContents['sectionListRenderer']?['contents'] as List?;
           }
         }
 
         if (contents != null) {
           for (final section in contents) {
-            final itemSection = section['itemSectionRenderer']?['contents'] as List?;
+            final itemSection =
+                section['itemSectionRenderer']?['contents'] as List?;
             if (itemSection != null) {
               for (final item in itemSection) {
                 if (item is Map && item.containsKey('videoRenderer')) {
@@ -428,7 +494,8 @@ class InnertubeClient {
     if (query.trim().isEmpty) return [];
     try {
       final url = Uri.parse(
-          'https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&hl=vi&gl=VN&q=${Uri.encodeComponent(query)}&ds=yt');
+        'https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&hl=vi&gl=VN&q=${Uri.encodeComponent(query)}&ds=yt',
+      );
       final res = await _httpClient.get(url);
       if (res.statusCode == 200) {
         final body = res.body;
@@ -450,9 +517,9 @@ class InnertubeClient {
 
   // Fetch Watch Next details (metadata, related videos, comment continuation)
   Future<WatchNextResponse> fetchWatchNext(String videoId) async {
-    final payload = InnertubeContext.buildAndroidPayload(additional: {
-      'videoId': videoId,
-    });
+    final payload = InnertubeContext.buildAndroidPayload(
+      additional: {'videoId': videoId},
+    );
 
     try {
       final res = await _httpClient.post(
@@ -478,9 +545,9 @@ class InnertubeClient {
 
   // Fetch Comments using continuation token
   Future<List<CommentThread>> fetchComments(String continuationToken) async {
-    final payload = InnertubeContext.buildAndroidPayload(additional: {
-      'continuation': continuationToken,
-    });
+    final payload = InnertubeContext.buildAndroidPayload(
+      additional: {'continuation': continuationToken},
+    );
 
     try {
       final res = await _httpClient.post(
@@ -500,9 +567,9 @@ class InnertubeClient {
 
   // Fetch Channel Details
   Future<ChannelDetail> fetchChannel(String channelId) async {
-    final payload = InnertubeContext.buildAndroidPayload(additional: {
-      'browseId': channelId,
-    });
+    final payload = InnertubeContext.buildAndroidPayload(
+      additional: {'browseId': channelId},
+    );
 
     try {
       final res = await _httpClient.post(
@@ -525,9 +592,9 @@ class InnertubeClient {
   // Fetch Playlist Details
   Future<PlaylistDetail> fetchPlaylist(String playlistId) async {
     final browseId = playlistId.startsWith('VL') ? playlistId : 'VL$playlistId';
-    final payload = InnertubeContext.buildAndroidPayload(additional: {
-      'browseId': browseId,
-    });
+    final payload = InnertubeContext.buildAndroidPayload(
+      additional: {'browseId': browseId},
+    );
 
     try {
       final res = await _httpClient.post(
@@ -547,10 +614,12 @@ class InnertubeClient {
 
   // Fetch Shorts Feed
   Future<List<ShortsItem>> fetchShortsFeed({String? continuation}) async {
-    final payload = InnertubeContext.buildAndroidPayload(additional: {
-      'browseId': 'FEshorts',
-      if (continuation != null) 'continuation': continuation,
-    });
+    final payload = InnertubeContext.buildAndroidPayload(
+      additional: {
+        'browseId': 'FEshorts',
+        if (continuation != null) 'continuation': continuation,
+      },
+    );
 
     try {
       final res = await _httpClient.post(
@@ -568,10 +637,12 @@ class InnertubeClient {
 
     // Fallback: search #shorts
     try {
-      final searchPayload = InnertubeContext.buildWebPayload(additional: {
-        'query': '#shorts',
-        if (continuation != null) 'continuation': continuation,
-      });
+      final searchPayload = InnertubeContext.buildWebPayload(
+        additional: {
+          'query': '#shorts',
+          if (continuation != null) 'continuation': continuation,
+        },
+      );
       final sRes = await _httpClient.post(
         Uri.parse('$baseUrl/search'),
         headers: _getHeaders(),

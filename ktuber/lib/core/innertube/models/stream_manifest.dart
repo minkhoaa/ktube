@@ -1,4 +1,5 @@
 import 'audio_track.dart';
+import 'caption_track.dart';
 
 class StreamFormat {
   final int itag;
@@ -26,7 +27,8 @@ class StreamFormat {
 
   factory StreamFormat.fromJson(Map<String, dynamic> json) {
     AudioTrack? track;
-    if (json.containsKey('audioTrack') && json['audioTrack'] is Map<String, dynamic>) {
+    if (json.containsKey('audioTrack') &&
+        json['audioTrack'] is Map<String, dynamic>) {
       track = AudioTrack.fromJson(json['audioTrack'] as Map<String, dynamic>);
     }
     return StreamFormat(
@@ -47,12 +49,14 @@ class StreamManifest {
   final List<StreamFormat> videoStreams;
   final List<StreamFormat> audioStreams;
   final List<StreamFormat> progressiveStreams;
+  final List<CaptionTrack> captionTracks;
 
   const StreamManifest({
     required this.videoId,
     required this.videoStreams,
     required this.audioStreams,
     required this.progressiveStreams,
+    this.captionTracks = const [],
   });
 
   AudioTrack? findVietnameseAudioTrack() {

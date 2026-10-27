@@ -1,15 +1,9 @@
 import '../innertube/models/video_item.dart';
 import '../innertube/models/audio_track.dart';
 import '../innertube/models/watch_next_response.dart';
+import '../innertube/models/caption_track.dart';
 
-enum PlaybackStatus {
-  idle,
-  loading,
-  playing,
-  paused,
-  completed,
-  error,
-}
+enum PlaybackStatus { idle, loading, playing, paused, completed, error }
 
 class KtuberPlayerState {
   final PlaybackStatus status;
@@ -24,6 +18,9 @@ class KtuberPlayerState {
   final AudioTrack? selectedAudioTrack;
   final List<AudioTrack> availableAudioTracks;
   final WatchNextResponse? watchNextData;
+  final List<CaptionTrack> captionTracks;
+  final CaptionTrack? selectedCaptionTrack;
+  final List<CaptionLine> captionLines;
 
   const KtuberPlayerState({
     required this.status,
@@ -38,6 +35,9 @@ class KtuberPlayerState {
     this.selectedAudioTrack,
     this.availableAudioTracks = const [],
     this.watchNextData,
+    this.captionTracks = const [],
+    this.selectedCaptionTrack,
+    this.captionLines = const [],
   });
 
   bool get isPlaying => status == PlaybackStatus.playing;
@@ -63,6 +63,9 @@ class KtuberPlayerState {
     AudioTrack? selectedAudioTrack,
     List<AudioTrack>? availableAudioTracks,
     WatchNextResponse? watchNextData,
+    List<CaptionTrack>? captionTracks,
+    CaptionTrack? selectedCaptionTrack,
+    List<CaptionLine>? captionLines,
   }) {
     return KtuberPlayerState(
       status: status ?? this.status,
@@ -77,6 +80,9 @@ class KtuberPlayerState {
       selectedAudioTrack: selectedAudioTrack ?? this.selectedAudioTrack,
       availableAudioTracks: availableAudioTracks ?? this.availableAudioTracks,
       watchNextData: watchNextData ?? this.watchNextData,
+      captionTracks: captionTracks ?? this.captionTracks,
+      selectedCaptionTrack: selectedCaptionTrack ?? this.selectedCaptionTrack,
+      captionLines: captionLines ?? this.captionLines,
     );
   }
 }
