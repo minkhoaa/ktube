@@ -65,6 +65,7 @@ class KtuberPlayerState {
     WatchNextResponse? watchNextData,
     List<CaptionTrack>? captionTracks,
     CaptionTrack? selectedCaptionTrack,
+    bool clearSelectedCaptionTrack = false,
     List<CaptionLine>? captionLines,
   }) {
     return KtuberPlayerState(
@@ -81,7 +82,9 @@ class KtuberPlayerState {
       availableAudioTracks: availableAudioTracks ?? this.availableAudioTracks,
       watchNextData: watchNextData ?? this.watchNextData,
       captionTracks: captionTracks ?? this.captionTracks,
-      selectedCaptionTrack: selectedCaptionTrack ?? this.selectedCaptionTrack,
+      selectedCaptionTrack: clearSelectedCaptionTrack
+          ? null
+          : (selectedCaptionTrack ?? this.selectedCaptionTrack),
       captionLines: captionLines ?? this.captionLines,
     );
   }

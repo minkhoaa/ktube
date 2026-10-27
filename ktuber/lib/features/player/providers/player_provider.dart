@@ -104,14 +104,20 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
   Future<void> selectCaptionTrack(CaptionTrack? track) async {
     if (track == null) {
-      state = state.copyWith(captionLines: const []);
+      state = state.copyWith(
+        clearSelectedCaptionTrack: true,
+        captionLines: const [],
+      );
       return;
     }
     try {
       final lines = await _innertubeClient.fetchCaptionLines(track.url);
       state = state.copyWith(selectedCaptionTrack: track, captionLines: lines);
     } catch (_) {
-      state = state.copyWith(captionLines: const []);
+      state = state.copyWith(
+        clearSelectedCaptionTrack: true,
+        captionLines: const [],
+      );
     }
   }
 

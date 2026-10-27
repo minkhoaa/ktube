@@ -300,6 +300,20 @@ class InnertubeClient {
           )
           .toList();
 
+      List<CaptionTrack> captionTracks = [];
+      try {
+        final ccManifest = await yt.videos.closedCaptions.getManifest(videoId);
+        captionTracks = ccManifest.tracks
+            .map(
+              (t) => CaptionTrack(
+                languageCode: t.language.code,
+                name: t.language.name,
+                url: t.url.toString(),
+              ),
+            )
+            .toList();
+      } catch (_) {}
+
       yt.close();
 
       if (progressiveStreams.isNotEmpty || videoStreams.isNotEmpty) {
@@ -308,6 +322,7 @@ class InnertubeClient {
           videoStreams: videoStreams,
           audioStreams: audioStreams,
           progressiveStreams: progressiveStreams,
+          captionTracks: captionTracks,
         );
       }
     } catch (e) {
