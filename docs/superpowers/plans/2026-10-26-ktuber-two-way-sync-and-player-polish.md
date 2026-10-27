@@ -1,6 +1,6 @@
 # KTuber 2-Way Sync & Player Polish Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Hoàn thiện các tính năng cốt lõi còn lại: (1) Tự động ghi nhận lịch sử xem & Sao chép liên kết chia sẻ, (2) Quản lý kênh đăng ký cục bộ & đồng bộ 2 chiều với Google, (3) Quản lý Playlist cá nhân & Hộp thoại "Lưu danh sách phát", (4) Trích xuất và hiển thị phụ đề thời gian thực (Captions / CC), (5) Hộp thoại tùy biến Theme và thời gian tua trong Cài đặt.
 
@@ -43,11 +43,11 @@
 - `PlayerNotifier.playVideo`: Khi bắt đầu phát video, gọi `_ref.read(historyProvider.notifier).recordHistory(video)`.
 - `VideoPlayerView`: Gắn `onShare: () { Clipboard.setData(ClipboardData(text: 'https://youtu.be/${video.id}')); ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã sao chép liên kết video'))); }`.
 
-- [ ] **Step 1: Write the failing test**
-- [ ] **Step 2: Run test to verify it fails**
-- [ ] **Step 3: Implement Auto-Record in PlayerNotifier and Share in VideoPlayerView**
-- [ ] **Step 4: Run tests and verify they pass**
-- [ ] **Step 5: Commit changes**
+- [x] **Step 1: Write the failing test**
+- [x] **Step 2: Run test to verify it fails**
+- [x] **Step 3: Implement Auto-Record in PlayerNotifier and Share in VideoPlayerView**
+- [x] **Step 4: Run tests and verify they pass**
+- [x] **Step 5: Commit changes**
 
 ---
 
@@ -67,12 +67,12 @@
 - `SubscriptionsNotifier.toggleSubscribe(SubscribedChannel channel)`: Cập nhật local store và gọi API nếu đăng nhập.
 - `VideoPlayerView` và `ChannelScreen`: Gọi `subscriptionsProvider.notifier.toggleSubscribe(...)` khi bấm nút Đăng ký.
 
-- [ ] **Step 1: Write the failing test**
-- [ ] **Step 2: Run test to verify it fails**
-- [ ] **Step 3: Implement LocalSubscriptionsStore and SubscriptionsNotifier.toggleSubscribe**
-- [ ] **Step 4: Connect Subscribe buttons in VideoPlayerView and ChannelScreen**
-- [ ] **Step 5: Run tests and verify they pass**
-- [ ] **Step 6: Commit changes**
+- [x] **Step 1: Write the failing test**
+- [x] **Step 2: Run test to verify it fails**
+- [x] **Step 3: Implement LocalSubscriptionsStore and SubscriptionsNotifier.toggleSubscribe**
+- [x] **Step 4: Connect Subscribe buttons in VideoPlayerView and ChannelScreen**
+- [x] **Step 5: Run tests and verify they pass**
+- [x] **Step 6: Commit changes**
 
 ---
 
@@ -92,12 +92,12 @@
 - `SaveToPlaylistBottomSheet`: Hiển thị danh sách checklist các playlist và input tạo playlist mới.
 - `VideoPlayerView`: Bấm nút "Lưu" mở `SaveToPlaylistBottomSheet`; bấm nút "Thích" tự động thêm/bớt khỏi playlist "Video đã thích".
 
-- [ ] **Step 1: Write the failing test**
-- [ ] **Step 2: Run test to verify it fails**
-- [ ] **Step 3: Implement UserPlaylist model and LocalPlaylistsStore**
-- [ ] **Step 4: Implement SaveToPlaylistBottomSheet and connect to VideoPlayerView**
-- [ ] **Step 5: Run tests and verify they pass**
-- [ ] **Step 6: Commit changes**
+- [x] **Step 1: Write the failing test**
+- [x] **Step 2: Run test to verify it fails**
+- [x] **Step 3: Implement UserPlaylist model and LocalPlaylistsStore**
+- [x] **Step 4: Implement SaveToPlaylistBottomSheet and connect to VideoPlayerView**
+- [x] **Step 5: Run tests and verify they pass**
+- [x] **Step 6: Commit changes**
 
 ---
 
@@ -119,12 +119,12 @@
 - `CaptionOverlay`: Hiển thị dòng phụ đề bán trong suốt ở cạnh dưới video player.
 - `PlayerMoreOptionsSheet`: Thêm mục "Phụ đề (CC)" mở `CaptionSelectorSheet`.
 
-- [ ] **Step 1: Write the failing test**
-- [ ] **Step 2: Run test to verify it fails**
-- [ ] **Step 3: Implement CaptionTrack model and parse in InnertubeClient**
-- [ ] **Step 4: Implement CaptionOverlay and CaptionSelectorSheet**
-- [ ] **Step 5: Run tests and verify they pass**
-- [ ] **Step 6: Commit changes**
+- [x] **Step 1: Write the failing test**
+- [x] **Step 2: Run test to verify it fails**
+- [x] **Step 3: Implement CaptionTrack model and parse in InnertubeClient**
+- [x] **Step 4: Implement CaptionOverlay and CaptionSelectorSheet**
+- [x] **Step 5: Run tests and verify they pass**
+- [x] **Step 6: Commit changes**
 
 ---
 
@@ -139,8 +139,8 @@
 - Hộp thoại chọn `doubleTapSeekSeconds`: 5 giây, 10 giây, 15 giây, 30 giây.
 - Gọi trực tiếp `settingsProvider.notifier.setThemeMode(...)` và `setDoubleTapSeekSeconds(...)`.
 
-- [ ] **Step 1: Write the failing test**
-- [ ] **Step 2: Run test to verify it fails**
-- [ ] **Step 3: Implement Theme and Seek dialogs in SettingsScreen**
-- [ ] **Step 4: Run tests and verify they pass**
-- [ ] **Step 5: Commit changes**
+- [x] **Step 1: Write the failing test**
+- [x] **Step 2: Run test to verify it fails**
+- [x] **Step 3: Implement Theme and Seek dialogs in SettingsScreen**
+- [x] **Step 4: Run tests and verify they pass**
+- [x] **Step 5: Commit changes**
