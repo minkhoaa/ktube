@@ -23,6 +23,8 @@ class InnertubeClient {
   static const String baseUrl = 'https://www.youtube.com/youtubei/v1';
   final http.Client _httpClient;
   final CipherEngine? _cipherEngine;
+  final yt_exp.YoutubeExplode _yt = yt_exp.YoutubeExplode();
+  final Map<String, StreamManifest> _manifestCache = {};
   String? _sessionCookie;
   String? _authorizationHeader;
 
@@ -245,18 +247,46 @@ class InnertubeClient {
 
   // Fetch Home Feed 100% Client-Side
   Future<List<VideoItem>> getHomeFeed({String? continuation}) async {
+    try {
+      final payload = InnertubeContext.buildWebPayload(additional: {
+        'browseId': 'FEwhat_to_watch',
+        if (continuation != null) 'continuation': continuation,
+      });
+      final res = await _httpClient.post(
+        Uri.parse('$baseUrl/browse'),
+        headers: _getHeaders(),
+        body: jsonEncode(payload),
+      );
+      if (res.statusCode == 200) {
+        final json = jsonDecode(res.body) as Map<String, dynamic>;
+        final items = parseBrowseFeed(json);
+        if (items.isNotEmpty) return items;
+      }
+    } catch (_) {}
     return search('thịnh hành việt nam', continuation: continuation);
   }
 
-  // Fetch Player Manifest 100% Client-Side via Dart Extractor
+  // Fetch Player Manifest 100% Client-Side via Fast Direct Extractor
   Future<StreamManifest> getPlayerManifest(String videoId) async {
-    print('[KTUBER_PLAY] getPlayerManifest for $videoId');
+    if (_manifestCache.containsKey(videoId)) {
+      print('[KTUBER_PLAY] Cache hit for $videoId (0ms)');
+      return _manifestCache[videoId]!;
+    }
+
+    print('[KTUBER_PLAY] getPlayerManifest for $videoId (Direct Android client)');
     try {
-      final yt = yt_exp.YoutubeExplode();
-      final manifest = await yt.videos.streamsClient.getManifest(videoId);
-      print(
-        '[KTUBER_PLAY] YoutubeExplode manifest: videoOnly=${manifest.videoOnly.length}, audioOnly=${manifest.audioOnly.length}, muxed=${manifest.muxed.length}',
+      final manifestFuture = _yt.videos.streamsClient.getManifest(
+        videoId,
+        ytClients: [yt_exp.YoutubeApiClient.android],
       );
+      final ccFuture = _yt.videos.closedCaptions
+          .getManifest(videoId)
+          .then((cc) => cc.tracks)
+          .catchError((_) => const <yt_exp.ClosedCaptionTrackInfo>[]);
+
+      final results = await Future.wait([manifestFuture, ccFuture]);
+      final manifest = results[0] as yt_exp.StreamManifest;
+      final ccTracks = results[1] as Iterable<yt_exp.ClosedCaptionTrackInfo>;
 
       final videoStreams = manifest.videoOnly
           .map(
@@ -300,33 +330,29 @@ class InnertubeClient {
           )
           .toList();
 
-      List<CaptionTrack> captionTracks = [];
-      try {
-        final ccManifest = await yt.videos.closedCaptions.getManifest(videoId);
-        captionTracks = ccManifest.tracks
-            .map(
-              (t) => CaptionTrack(
-                languageCode: t.language.code,
-                name: t.language.name,
-                url: t.url.toString(),
-              ),
-            )
-            .toList();
-      } catch (_) {}
-
-      yt.close();
+      final captionTracks = ccTracks
+          .map(
+            (t) => CaptionTrack(
+              languageCode: t.language.code,
+              name: t.language.name,
+              url: t.url.toString(),
+            ),
+          )
+          .toList();
 
       if (progressiveStreams.isNotEmpty || videoStreams.isNotEmpty) {
-        return StreamManifest(
+        final streamManifest = StreamManifest(
           videoId: videoId,
           videoStreams: videoStreams,
           audioStreams: audioStreams,
           progressiveStreams: progressiveStreams,
           captionTracks: captionTracks,
         );
+        _manifestCache[videoId] = streamManifest;
+        return streamManifest;
       }
     } catch (e) {
-      print('[KTUBER_PLAY] YoutubeExplode failed: $e');
+      print('[KTUBER_PLAY] Fast Android client failed: $e, falling back to /player');
     }
 
     // Fallback: direct player endpoint
