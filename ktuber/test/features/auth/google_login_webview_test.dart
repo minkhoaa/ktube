@@ -241,6 +241,9 @@ class _FakeNavigationDelegate extends PlatformNavigationDelegate {
   PageEventCallback? onPageStarted;
   PageEventCallback? onPageFinished;
 
+  @override
+  Future<void> setOnWebResourceError(WebResourceErrorCallback callback) async {}
+
   _FakeNavigationDelegate(super.params) : super.implementation();
 
   @override

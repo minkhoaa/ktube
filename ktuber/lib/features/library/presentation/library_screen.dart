@@ -111,10 +111,7 @@ class LibraryScreen extends ConsumerWidget {
           leading: Icon(icon),
           title: Text(
             label,
-            style: const TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w500,
-            ),
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
           ),
           trailing: count == null
               ? const Icon(Icons.chevron_right, color: libraryMuted)
@@ -126,10 +123,7 @@ class LibraryScreen extends ConsumerWidget {
       appBar: AppBar(
         title: const Text(
           'Bạn',
-          style: TextStyle(
-            fontSize: 21,
-            fontWeight: FontWeight.bold,
-          ),
+          style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
         ),
         actions: [
           IconButton(
@@ -263,7 +257,9 @@ class _Profile extends ConsumerWidget {
                 Text(
                   auth.isLoggedIn
                       ? auth.userName ?? 'Tài khoản Google'
-                      : 'Chưa đăng nhập',
+                      : auth.sessionExpired
+                      ? 'Phiên đã hết hạn. Vui lòng đăng nhập lại.'
+                      : auth.errorMessage ?? 'Chưa đăng nhập',
                   maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -286,9 +282,21 @@ class _Profile extends ConsumerWidget {
                       vertical: 6,
                     ),
                   ),
-                  onPressed: () {
+                  onPressed: () async {
                     if (auth.isLoggedIn) {
-                      ref.read(authProvider.notifier).logout();
+                      try {
+                        await ref.read(authProvider.notifier).logout();
+                      } catch (_) {
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Không thể xóa hết dữ liệu đăng nhập.',
+                              ),
+                            ),
+                          );
+                        }
+                      }
                     } else if (ModalRoute.of(context)?.isCurrent != false) {
                       Navigator.of(context, rootNavigator: true).push(
                         MaterialPageRoute<bool>(
@@ -359,7 +367,9 @@ class _Section extends StatelessWidget {
                           horizontal: 10,
                           vertical: 6,
                         ),
-                        foregroundColor: Theme.of(context).colorScheme.onSurface,
+                        foregroundColor: Theme.of(
+                          context,
+                        ).colorScheme.onSurface,
                       ),
                       onPressed: onAll,
                       child: Text(

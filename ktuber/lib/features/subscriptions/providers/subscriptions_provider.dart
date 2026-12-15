@@ -387,6 +387,7 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
 
 final subscriptionsProvider =
     StateNotifierProvider<SubscriptionsNotifier, SubscriptionsState>((ref) {
+      ref.watch(authProvider.select((auth) => auth.isLoggedIn));
       final notifier = SubscriptionsNotifier(
         client: ref.watch(innertubeClientProvider),
         store: ref.watch(localSubscriptionsStoreProvider),

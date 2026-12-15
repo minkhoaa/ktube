@@ -989,7 +989,7 @@ class KtuberMedia3Engine internal constructor(
             standbyHolder.lastEmittedStatus = STATUS_IDLE
             attachSurfaceIfNeededOnMain(standbyHolder, standbyPlayer)
             standbyPlayer.repeatMode = if (request.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            standbyPlayer.volume = 1f
+            standbyPlayer.volume = shortsVolume
             rebindEffects(standbyHolder, standbyPlayer.audioSessionId)
             standbyPlayer.play()
             startProgressTickerOnMain(standbyHolder)
@@ -1254,7 +1254,7 @@ class KtuberMedia3Engine internal constructor(
                     holder.appliedAudioOverrideKey = null
 
                     if (holder.mutedForStandby) {
-                        player.volume = 1f
+                        player.volume = if (holder.slot == SLOT_SHORTS) shortsVolume else 1f
                         holder.mutedForStandby = false
                     }
                     attachSurfaceIfNeededOnMain(holder, player)
@@ -1411,7 +1411,7 @@ class KtuberMedia3Engine internal constructor(
                 holder.appliedAudioOverrideKey = null
 
                 if (holder.mutedForStandby) {
-                    player.volume = 1f
+                    player.volume = if (holder.slot == SLOT_SHORTS) shortsVolume else 1f
                     holder.mutedForStandby = false
                 }
                 // Re-attach surface if it arrived before ExoPlayer was created.
@@ -1530,7 +1530,7 @@ class KtuberMedia3Engine internal constructor(
             }
             val player = holder.player ?: return@postOrRunOnMain
             if (holder.mutedForStandby && normalized != SLOT_SHORTS_NEXT) {
-                player.volume = 1f
+                player.volume = if (holder.slot == SLOT_SHORTS) shortsVolume else 1f
                 holder.mutedForStandby = false
             }
             if (player.playbackState == Player.STATE_ENDED) {
@@ -1624,11 +1624,15 @@ class KtuberMedia3Engine internal constructor(
         return true
     }
 
+    // Mute belongs to the Shorts rail, not the physical player swapped in from standby.
+    private var shortsVolume = 1f
+
     fun setVolume(slot: String, volume: Double): Boolean {
         val normalized = normalizeSlot(slot)
         val clamped = volume.toFloat().coerceIn(0.0f, 1.0f)
         postOrRunOnMain {
             val holder = slots[normalized] ?: return@postOrRunOnMain
+            if (normalized == SLOT_SHORTS) shortsVolume = clamped
             holder.mutedForStandby = false
             holder.player?.volume = clamped
         }

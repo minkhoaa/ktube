@@ -19,7 +19,8 @@ class ShortsVideoCard extends StatefulWidget {
   final VoidCallback onLike;
   final VoidCallback onComments;
   final VoidCallback onShare;
-  final VoidCallback? onOpenChannel;
+  final VoidCallback? onOpenChannel, onSubscribe, onDislike;
+  final bool isSubscribed, isDisliked;
 
   const ShortsVideoCard({
     super.key,
@@ -39,6 +40,10 @@ class ShortsVideoCard extends StatefulWidget {
     required this.onComments,
     required this.onShare,
     this.onOpenChannel,
+    this.onSubscribe,
+    this.onDislike,
+    this.isSubscribed = false,
+    this.isDisliked = false,
   });
 
   @override
@@ -262,7 +267,7 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
         else
           SafeArea(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 56, 4, 16),
+              padding: const EdgeInsets.fromLTRB(12, 56, 4, 40),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
@@ -285,15 +290,8 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                         commentCountText: widget.item.commentCountText,
                         thumbnailUrl: widget.item.thumbnailUrl,
                         onLike: widget.onLike,
-                        onDislike: () => ScaffoldMessenger.of(context)
-                          ..hideCurrentSnackBar()
-                          ..showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Chưa hỗ trợ Không thích trên Shorts.',
-                              ),
-                            ),
-                          ),
+                        isDisliked: widget.isDisliked,
+                        onDislike: widget.onDislike ?? () {},
                         onComments: widget.onComments,
                         onShare: widget.onShare,
                       ),
@@ -393,44 +391,67 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
         children: [
           Row(
             children: [
-              CircleAvatar(
-                radius: 17,
-                backgroundColor: Colors.white24,
-                child: avatar.isEmpty
-                    ? fallback
-                    : ClipOval(
-                        child: CachedNetworkImage(
-                          imageUrl: avatar,
-                          width: 34,
-                          height: 34,
-                          fit: BoxFit.cover,
-                          memCacheWidth: 102,
-                          errorWidget: (_, _, _) => fallback,
-                        ),
-                      ),
-              ),
-              const SizedBox(width: 6),
               Flexible(
-                child: Text(
-                  channel.isEmpty ? 'Kênh' : channel,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
+                child: Semantics(
+                  button: widget.onOpenChannel != null,
+                  label: channel.isEmpty ? 'Mở kênh' : 'Mở kênh $channel',
+                  excludeSemantics: true,
+                  onTap: widget.onOpenChannel,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onOpenChannel,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          CircleAvatar(
+                            radius: 17,
+                            backgroundColor: Colors.white24,
+                            child: avatar.isEmpty
+                                ? fallback
+                                : ClipOval(
+                                    child: CachedNetworkImage(
+                                      imageUrl: avatar,
+                                      width: 34,
+                                      height: 34,
+                                      fit: BoxFit.cover,
+                                      memCacheWidth: 102,
+                                      errorWidget: (_, _, _) => fallback,
+                                    ),
+                                  ),
+                          ),
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Text(
+                              channel.isEmpty ? 'Kênh' : channel,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 ),
               ),
-              if (widget.onOpenChannel != null) ...[
+              if (widget.onSubscribe != null ||
+                  widget.onOpenChannel != null) ...[
                 const SizedBox(width: 6),
                 Flexible(
                   flex: 2,
                   fit: FlexFit.loose,
                   child: Semantics(
                     button: true,
-                    label: 'Mở kênh để đăng ký',
+                    label: widget.isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
                     excludeSemantics: true,
-                    onTap: widget.onOpenChannel,
+                    onTap: widget.onSubscribe ?? widget.onOpenChannel,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: widget.onOpenChannel,
+                      onTap: widget.onSubscribe ?? widget.onOpenChannel,
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(
                           minHeight: 44,
@@ -449,13 +470,13 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                               color: const Color(0xfff1f1f1),
                               borderRadius: BorderRadius.circular(20),
                             ),
-                            child: const Center(
+                            child: Center(
                               widthFactor: 1,
                               heightFactor: 1,
                               child: Text(
-                                'Đăng ký',
+                                widget.isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
                                 textAlign: TextAlign.center,
-                                style: TextStyle(
+                                style: const TextStyle(
                                   color: Color(0xff0f0f0f),
                                   shadows: [],
                                   fontWeight: FontWeight.w600,

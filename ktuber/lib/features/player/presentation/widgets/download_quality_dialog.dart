@@ -4,6 +4,70 @@ import '../../../../core/innertube/models/stream_manifest.dart';
 
 import 'player_more_options_sheet.dart';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/innertube/models/video_item.dart';
+import '../../../library/providers/downloads_provider.dart';
+import '../../providers/player_provider.dart';
+
+Future<void> showDownloadDialog(
+  BuildContext context,
+  WidgetRef ref,
+  VideoItem video,
+) async {
+  final client = ref.read(innertubeClientProvider);
+  try {
+    final manifest = video.isShort
+        ? await client.getPlayerManifestWithOptions(video.id, isShort: true)
+        : await client.getPlayerManifest(video.id);
+    if (!context.mounted) return;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      builder: (_) => DownloadQualityDialog(
+        manifest: manifest,
+        videoTitle: video.title,
+        onSelectFormat: (format, isAudio) async {
+          if (!context.mounted) return;
+          try {
+            await ref
+                .read(downloadsProvider.notifier)
+                .startDownload(
+                  video: video,
+                  format: format,
+                  isAudioOnly: isAudio,
+                );
+          } catch (_) {
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text('Không thể bắt đầu tải xuống. Vui lòng thử lại.'),
+              ),
+            );
+            return;
+          }
+          if (!context.mounted) return;
+          final label =
+              format.qualityLabel ??
+              '.${KtuberDownloaderService.resolveFileExtension(format, isAudioOnly: isAudio)}';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Bắt đầu tải ${video.title} ($label)'),
+              backgroundColor: const Color(0xFF212121),
+            ),
+          );
+        },
+      ),
+    );
+  } catch (e) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Không thể lấy danh sách tải: $e')),
+      );
+    }
+  }
+}
+
 class DownloadQualityDialog extends StatelessWidget {
   final StreamManifest manifest;
   final String videoTitle;

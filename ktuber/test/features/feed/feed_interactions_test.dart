@@ -218,6 +218,8 @@ void main() {
         child: const KTuberApp(),
       ),
     );
+    // Auth restore completes before the first Home request is issued.
+    await t.pump();
     client.requests['Home']!.single.completeError(StateError('offline'));
     await t.pumpAndSettle();
     expect(find.text('Xem video đã tải xuống'), findsOneWidget);

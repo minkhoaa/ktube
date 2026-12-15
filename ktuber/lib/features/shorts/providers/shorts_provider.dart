@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/shorts_item.dart';
+import '../../../core/innertube/models/paged_result.dart';
 import '../../../core/player/ktuber_player_service.dart';
 import '../../../core/player/player_state.dart';
 import '../../../core/innertube/models/video_item.dart';
@@ -12,6 +13,8 @@ import '../../settings/providers/settings_provider.dart';
 class ShortsState {
   final List<ShortsItem> items;
   final int currentIndex;
+  final String? continuationToken;
+  final bool loadingMore, pageFailed, muted;
   final bool isLoading;
   final bool isPlaying;
   final bool isActive;
@@ -26,6 +29,10 @@ class ShortsState {
   const ShortsState({
     this.items = const [],
     this.currentIndex = 0,
+    this.continuationToken,
+    this.loadingMore = false,
+    this.pageFailed = false,
+    this.muted = false,
     this.isLoading = false,
     this.isPlaying = false,
     this.isActive = false,
@@ -43,6 +50,11 @@ class ShortsState {
   ShortsState copyWith({
     List<ShortsItem>? items,
     int? currentIndex,
+    String? continuationToken,
+    bool clearContinuation = false,
+    bool? loadingMore,
+    bool? pageFailed,
+    bool? muted,
     bool? isLoading,
     bool? isPlaying,
     bool? isActive,
@@ -59,6 +71,12 @@ class ShortsState {
     return ShortsState(
       items: items ?? this.items,
       currentIndex: currentIndex ?? this.currentIndex,
+      continuationToken: clearContinuation
+          ? null
+          : continuationToken ?? this.continuationToken,
+      loadingMore: loadingMore ?? this.loadingMore,
+      pageFailed: pageFailed ?? this.pageFailed,
+      muted: muted ?? this.muted,
       isLoading: isLoading ?? this.isLoading,
       isPlaying: isPlaying ?? this.isPlaying,
       isActive: isActive ?? this.isActive,
@@ -108,7 +126,8 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   bool get _isActivatingShort =>
       _activatingGeneration != null && _activatingGeneration == _playGeneration;
 
-  static int? _validTextureId(int? raw) => (raw != null && raw >= 0) ? raw : null;
+  static int? _validTextureId(int? raw) =>
+      (raw != null && raw >= 0) ? raw : null;
 
   void _clearPreparedTracking({bool clearService = true}) {
     _preparedForCurrentIndex = null;
@@ -239,12 +258,13 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
 
     final matchesCurrent =
         currentItem != null && incomingId == currentItem.videoId;
-    if (matchesCurrent && state.isActive && !_userPaused && serviceState.isPlaying &&
+    if (matchesCurrent &&
+        state.isActive &&
+        !_userPaused &&
+        serviceState.isPlaying &&
         _recordedGeneration != _playGeneration) {
       _recordedGeneration = _playGeneration;
-      onWatched?.call(VideoItem(id: currentItem.videoId, title: currentItem.title,
-        author: currentItem.channelTitle ?? '', duration: '',
-        thumbnailUrl: currentItem.thumbnailUrl ?? ''));
+      onWatched?.call(currentItem.toVideoItem());
     }
     final isCurrentError =
         matchesCurrent && serviceState.status == PlaybackStatus.error;
@@ -268,10 +288,9 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     final String? nextErrorMessage;
     if (isCurrentError) {
       final rawMsg = serviceState.errorMessage?.trim();
-      nextErrorMessage =
-          (rawMsg != null && rawMsg.isNotEmpty)
-              ? rawMsg
-              : 'Không thể phát video Shorts';
+      nextErrorMessage = (rawMsg != null && rawMsg.isNotEmpty)
+          ? rawMsg
+          : 'Không thể phát video Shorts';
     } else if (matchesCurrent &&
         (serviceState.status == PlaybackStatus.loading ||
             serviceState.status == PlaybackStatus.playing)) {
@@ -280,16 +299,14 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
       nextErrorMessage = state.errorMessage;
     }
 
-    final nextActiveVideoId =
-        isCurrentError
-            ? null
-            : (matchesCurrent ? incomingId : state.activeVideoId);
-    final nextFirstFrame =
-        isCurrentError
-            ? false
-            : (matchesCurrent
-                ? serviceState.isFirstFrameRendered
-                : state.isFirstFrameRendered);
+    final nextActiveVideoId = isCurrentError
+        ? null
+        : (matchesCurrent ? incomingId : state.activeVideoId);
+    final nextFirstFrame = isCurrentError
+        ? false
+        : (matchesCurrent
+              ? serviceState.isFirstFrameRendered
+              : state.isFirstFrameRendered);
     final nextVideoWidth = serviceState.videoWidth > 0
         ? serviceState.videoWidth
         : state.videoWidth;
@@ -305,10 +322,9 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         _pendingStandbyTextureId != null &&
         resolvedTextureId == _pendingStandbyTextureId;
 
-    final nextPreDecodedHit =
-        isCurrentError
-            ? false
-            : (state.isPreDecodedHit || isStandbySwapFirstFrame);
+    final nextPreDecodedHit = isCurrentError
+        ? false
+        : (state.isPreDecodedHit || isStandbySwapFirstFrame);
 
     // Avoid emitting duplicate states on high-frequency 250ms progress ticks
     // (ShortsState does not track playback position; prevents rebuild storm).
@@ -364,7 +380,10 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     _yieldPendingFeedToWatch = false;
     final items = [...state.items];
     if (items.isEmpty || items[state.currentIndex].videoId != id) {
-      items.insert(state.currentIndex, ShortsItem(videoId: id, title: 'Shorts'));
+      items.insert(
+        state.currentIndex,
+        ShortsItem(videoId: id, title: 'Shorts'),
+      );
     }
     state = state.copyWith(
       items: items,
@@ -374,17 +393,98 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     setIndex(state.currentIndex);
   }
 
+  int _feedGeneration = 0;
+  final _enriched = <String>{};
+
+  Future<void> _enrich(ShortsItem item) async {
+    if (!_enriched.add(item.videoId)) return;
+    if ([
+      item.channelId,
+      item.channelAvatarUrl,
+      item.channelTitle,
+      item.likeCountText,
+      item.commentCountText,
+      item.soundTitle,
+    ].every((s) => s?.isNotEmpty == true)) {
+      return;
+    }
+    final generation = _feedGeneration;
+    try {
+      final enriched = await _client.enrichShort(item);
+      if (!mounted || generation != _feedGeneration) return;
+      final index = state.items.indexWhere((i) => i.videoId == item.videoId);
+      if (index >= 0) {
+        state = state.copyWith(items: [...state.items]..[index] = enriched);
+      }
+    } catch (_) {
+      // Metadata is optional; retry on the next visit without blocking playback.
+      _enriched.remove(item.videoId);
+    }
+  }
+
+  Future<void> loadMore() async {
+    final token = state.continuationToken;
+    if (token == null || state.loadingMore || state.isLoading) return;
+    final generation = _feedGeneration;
+    state = state.copyWith(loadingMore: true, pageFailed: false);
+    try {
+      final page = await _client.fetchShortsFeed(continuation: token);
+      if (!mounted || generation != _feedGeneration) return;
+      final merged = PagedResult(
+        items: state.items,
+        continuationToken: token,
+      ).append(page, (i) => i.videoId);
+      state = state.copyWith(
+        items: merged.items,
+        loadingMore: false,
+        continuationToken: merged.continuationToken,
+        clearContinuation: merged.continuationToken == null,
+      );
+      if (state.isActive && state.isFirstFrameRendered) {
+        _maybePrepareAndPreloadUpcoming();
+      }
+    } catch (_) {
+      if (mounted && generation == _feedGeneration) {
+        state = state.copyWith(loadingMore: false, pageFailed: true);
+      }
+    }
+  }
+
+  Future<void> toggleMute() async {
+    final muted = !state.muted;
+    await _playerService.muteShorts(muted);
+    if (mounted) state = state.copyWith(muted: muted);
+  }
+
+  Future<void> seek(String videoId, Duration time) async {
+    if (state.isActive &&
+        state.activeVideoId == videoId &&
+        state.items[state.currentIndex].videoId == videoId) {
+      await _playerService.seekShort(videoId, time);
+    }
+  }
+
   Future<void> loadFeed() async {
     if (state.isLoading) return;
     _yieldPendingFeedToWatch = false;
-    state = state.copyWith(isLoading: true, clearErrorMessage: true);
+    ++_feedGeneration;
+    _enriched.clear();
+    state = state.copyWith(
+      isLoading: true,
+      loadingMore: false,
+      pageFailed: false,
+      clearErrorMessage: true,
+    );
     try {
       // The feed request does not require a native surface. Start both now,
       // but join before publishing a playable card or activating the pool.
-      final existing = _validTextureId(state.shortsTextureId) ??
+      final existing =
+          _validTextureId(state.shortsTextureId) ??
           _validTextureId(_playerService.shortsTextureId);
       final pendingTexture = existing == null ? _initializeTexture() : null;
-      final shorts = await _client.fetchShortsFeed();
+      final page = await _client.fetchShortsFeed();
+      final ids = <String>{};
+      final shorts = page.items.where((item) => ids.add(item.videoId)).toList();
       final texId = existing ?? await pendingTexture;
       // A shared Short can supersede an outstanding feed request.
       if (!mounted || !state.isLoading) return;
@@ -396,6 +496,8 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
       _clearPreparedTracking();
       state = state.copyWith(
         items: shorts,
+        continuationToken: page.continuationToken,
+        clearContinuation: page.continuationToken == null,
         currentIndex: 0,
         isLoading: false,
         shortsTextureId: texId ?? state.shortsTextureId,
@@ -405,6 +507,8 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         videoHeight: 0,
         clearActiveVideoId: true,
       );
+
+      if (shorts.length <= 3 && shorts.isNotEmpty) unawaited(loadMore());
 
       // A passive return from Watch may happen while either startup task
       // is pending. Respect that audio hand-off just like setActive does.
@@ -506,6 +610,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   void setIndex(int index) {
     if (index < 0 || index >= state.items.length) return;
     final targetItem = state.items[index];
+    if (state.items.length - index <= 3) unawaited(loadMore());
     if (index == state.currentIndex &&
         _loadedVideoId == targetItem.videoId &&
         state.isPlaying) {
@@ -514,19 +619,20 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     _userPaused = false;
     final matchesStandby =
         _playerService.preparedShortVideoId == targetItem.videoId;
-    final validStandbyTexId =
-        matchesStandby
-            ? _validTextureId(_playerService.preparedShortTextureId)
-            : null;
+    final validStandbyTexId = matchesStandby
+        ? _validTextureId(_playerService.preparedShortTextureId)
+        : null;
     final optimisticPreDecodedHit =
         state.isActive &&
         matchesStandby &&
         _playerService.isPreparedShortReady &&
         validStandbyTexId != null;
-    final optimisticWidth =
-        optimisticPreDecodedHit ? _playerService.preparedShortWidth : 0;
-    final optimisticHeight =
-        optimisticPreDecodedHit ? _playerService.preparedShortHeight : 0;
+    final optimisticWidth = optimisticPreDecodedHit
+        ? _playerService.preparedShortWidth
+        : 0;
+    final optimisticHeight = optimisticPreDecodedHit
+        ? _playerService.preparedShortHeight
+        : 0;
 
     _clearPreparedTracking(clearService: !state.isActive);
     if (state.isActive && matchesStandby) {
@@ -537,8 +643,9 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     state = state.copyWith(
       currentIndex: index,
       isPlaying: state.isActive,
-      shortsTextureId:
-          optimisticPreDecodedHit ? validStandbyTexId : state.shortsTextureId,
+      shortsTextureId: optimisticPreDecodedHit
+          ? validStandbyTexId
+          : state.shortsTextureId,
       activeVideoId: optimisticPreDecodedHit ? targetItem.videoId : null,
       clearActiveVideoId: !optimisticPreDecodedHit,
       isFirstFrameRendered: optimisticPreDecodedHit,
@@ -580,6 +687,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     _pauseWatchIfActive();
 
     final item = state.items[state.currentIndex];
+    unawaited(_enrich(item));
     _loadedVideoId = item.videoId;
     _activatingGeneration = generation;
     state = state.copyWith(
@@ -647,8 +755,9 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         final frameReady = _playerService.shortsState.isFirstFrameRendered;
         if (frameReady) {
           final nextWidth = result.width > 0 ? result.width : state.videoWidth;
-          final nextHeight =
-              result.height > 0 ? result.height : state.videoHeight;
+          final nextHeight = result.height > 0
+              ? result.height
+              : state.videoHeight;
           if (state.shortsTextureId != swappedTextureId ||
               state.activeVideoId != item.videoId ||
               !state.isFirstFrameRendered ||
@@ -756,7 +865,9 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   }
 
   void _maybePrepareAndPreloadUpcoming() {
-    if (!mounted || !state.isActive || _userPaused || _isActivatingShort) return;
+    if (!mounted || !state.isActive || _userPaused || _isActivatingShort) {
+      return;
+    }
     if (!state.isFirstFrameRendered) return;
     final idx = state.currentIndex;
     if (idx < 0 || idx >= state.items.length) return;
@@ -805,7 +916,14 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
       }
     }
     if (upcomingIds.isNotEmpty) {
-      unawaited(_playerService.preloadShorts(upcomingIds, preferVietnameseAudio: preferVietnamese?.call() ?? true).catchError((_) {}));
+      unawaited(
+        _playerService
+            .preloadShorts(
+              upcomingIds,
+              preferVietnameseAudio: preferVietnamese?.call() ?? true,
+            )
+            .catchError((_) {}),
+      );
     }
   }
 
@@ -839,16 +957,6 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     }
   }
 
-  void toggleLike(int index) {
-    if (index >= 0 && index < state.items.length) {
-      final current = state.items[index];
-      final updated = current.copyWith(isLiked: !current.isLiked);
-      final list = [...state.items];
-      list[index] = updated;
-      state = state.copyWith(items: list);
-    }
-  }
-
   @override
   void dispose() {
     _playGeneration++;
@@ -869,8 +977,12 @@ final shortsProvider = StateNotifierProvider<ShortsNotifier, ShortsState>((
 ) {
   final client = ref.watch(innertubeClientProvider);
   final playerService = ref.watch(playerServiceProvider);
-  return ShortsNotifier(client: client, playerService: playerService,
+  return ShortsNotifier(
+    client: client,
+    playerService: playerService,
     settingsReady: ref.read(settingsProvider.notifier).ready,
     preferVietnamese: () => ref.read(settingsProvider).prioritizeVietnameseDub,
-    onWatched: (video) => ref.read(historyProvider.notifier).recordHistory(video));
+    onWatched: (video) =>
+        ref.read(historyProvider.notifier).recordHistory(video),
+  );
 });

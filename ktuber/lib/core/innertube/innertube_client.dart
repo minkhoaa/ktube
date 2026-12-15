@@ -17,7 +17,9 @@ import 'models/stream_manifest.dart';
 import 'models/caption_track.dart';
 import 'models/live_chat_item.dart';
 import 'models/watch_next_response.dart';
-import 'models/comment_thread.dart';
+import '../storage/sapisid_hasher.dart';
+import 'endpoints/account_endpoint.dart';
+import 'endpoints/comments_endpoint.dart';
 import 'models/channel_detail.dart';
 import 'models/playlist_detail.dart';
 import 'models/shorts_item.dart';
@@ -50,6 +52,8 @@ Map<String, dynamic> _decodeJsonMapSync(Uint8List bytes) {
   return const <String, dynamic>{};
 }
 
+enum VideoRating { like, dislike, removelike }
+
 class InnertubeClient {
   static const String baseUrl = InnertubeContext.baseUrl;
   static const int maxManifestCacheSize = 50;
@@ -70,7 +74,7 @@ class InnertubeClient {
   int _cacheEpoch = 0;
 
   String? _sessionCookie;
-  String? _authorizationHeader;
+  String? _sapisid;
   String? _visitorData;
 
   InnertubeClient({
@@ -103,10 +107,33 @@ class InnertubeClient {
     return _decodeJsonMapSync(bodyBytes);
   }
 
-  void setAuthCredentials({String? cookie, String? authorization}) {
+  void setAuthCredentials({String? cookie, String? sapisid}) {
     _sessionCookie = cookie;
-    _authorizationHeader = authorization;
+    _sapisid = sapisid;
+    _visitorData = null;
+    clearCache();
   }
+
+  String? _authorization(String? key) => key == null || key.isEmpty
+      ? null
+      : SapisidHasher.generateHeader(
+          sapisid: key,
+          timestampSeconds: _clock().millisecondsSinceEpoch ~/ 1000,
+        );
+
+  Future<AccountProfile> fetchAccountMenu({
+    required String cookie,
+    required String sapisid,
+  }) async => AccountEndpoint.parse(
+    await _web(
+      'account/account_menu',
+      {},
+      headers: InnertubeContext.buildWebHeaders(
+        cookie: cookie,
+        authorization: _authorization(sapisid),
+      ),
+    ),
+  );
 
   void setVisitorData(String? visitorData) {
     _visitorData = visitorData;
@@ -114,9 +141,7 @@ class InnertubeClient {
 
   String? get visitorData => _visitorData;
 
-  bool get isAuthenticated =>
-      (_sessionCookie?.isNotEmpty ?? false) ||
-      (_authorizationHeader?.isNotEmpty ?? false);
+  bool get isAuthenticated => _sessionCookie?.isNotEmpty == true;
 
   int get manifestCacheLength => _manifestCache.length;
 
@@ -141,7 +166,7 @@ class InnertubeClient {
     return InnertubeContext.buildHeadersFor(
       clientType,
       cookie: _sessionCookie,
-      authorization: _authorizationHeader,
+      authorization: _authorization(_sapisid),
       visitorData: _visitorData,
     );
   }
@@ -166,11 +191,12 @@ class InnertubeClient {
     Json data, {
     String gl = 'VN',
     String hl = 'vi',
+    Map<String, String>? headers,
   }) async {
     final response = await _httpClient
         .post(
           InnertubeContext.endpointUri(path),
-          headers: _getHeaders(InnertubeClientType.web),
+          headers: headers ?? _getHeaders(InnertubeClientType.web),
           body: jsonEncode(
             InnertubeContext.buildWebPayload(
               additional: data,
@@ -181,10 +207,21 @@ class InnertubeClient {
           ),
         )
         .timeout(_timeout);
+    final authenticated = headers != null || isAuthenticated;
+    if (authenticated &&
+        (response.statusCode == 401 || response.statusCode == 403)) {
+      throw const SessionExpired();
+    }
     if (response.statusCode != 200) {
       throw HttpException('InnerTube /$path HTTP ${response.statusCode}');
     }
     final json = await _decodeResponseJson(response.bodyBytes);
+    if (authenticated && json['error']?['status'] == 'UNAUTHENTICATED' ||
+        (headers != null &&
+            json['responseContext']?['mainAppWebResponseContext']?['loggedOut'] ==
+                true)) {
+      throw const SessionExpired();
+    }
     if (json['alerts'] case List alerts) {
       for (final alert in alerts.whereType<Map>()) {
         final renderer =
@@ -201,7 +238,7 @@ class InnertubeClient {
         'InnerTube /$path: ${json['error']?['message'] ?? 'invalid response'}',
       );
     }
-    _captureVisitorData(json);
+    if (headers == null) _captureVisitorData(json);
     return json;
   }
 
@@ -808,30 +845,55 @@ class InnertubeClient {
     ).videoPage();
   }
 
-  // Fetch Comments using WEB continuation token
-  Future<List<CommentThread>> fetchComments(String continuationToken) async {
-    final payload = InnertubeContext.buildWebPayload(
-      additional: {'continuation': continuationToken},
-      visitorData: _visitorData,
+  Future<CommentsPageResult> fetchComments(String token) async =>
+      CommentsEndpoint.parse(await _web('next', {'continuation': token}));
+
+  Future<Json> _mutate(String path, Json body) async {
+    if (!isAuthenticated) throw const SessionExpired();
+    final json = await _web(path, body);
+    if (json['responseContext']?['mainAppWebResponseContext']?['loggedOut'] ==
+            true ||
+        json['success'] == false ||
+        json['status'] == 'ERROR' ||
+        (json['actionResults'] as List? ?? []).any(
+          (r) => r['status'] != 'STATUS_SUCCEEDED',
+        )) {
+      throw StateError('YouTube từ chối yêu cầu.');
+    }
+    return json;
+  }
+
+  Future<CommentsPageResult> createComment(
+    String text,
+    String params, {
+    bool reply = false,
+  }) async {
+    if (text.trim().isEmpty || params.isEmpty) {
+      throw ArgumentError('Missing comment or parameters');
+    }
+    return CommentsEndpoint.parse(
+      await _mutate(
+        reply ? 'comment/create_comment_reply' : 'comment/create_comment',
+        {
+          'commentText': text.trim(),
+          if (reply)
+            'createReplyParams': params
+          else
+            'createCommentParams': params,
+        },
+      ),
     );
+  }
 
-    try {
-      final res = await _httpClient
-          .post(
-            InnertubeContext.endpointUri('next'),
-            headers: _getHeaders(InnertubeClientType.web),
-            body: jsonEncode(payload),
-          )
-          .timeout(_timeout);
+  Future<void> performCommentAction(List<String> actions) async {
+    if (actions.isEmpty) throw ArgumentError('Missing comment action');
+    await _mutate('comment/perform_comment_action', {'actions': actions});
+  }
 
-      if (res.statusCode == 200) {
-        final json = await _decodeResponseJson(res.bodyBytes);
-        _captureVisitorData(json);
-        return NextEndpoint.parseCommentsJson(json);
-      }
-    } catch (_) {}
-
-    return [];
+  Future<void> rateVideo(String videoId, VideoRating rating) async {
+    await _mutate('like/${rating.name}', {
+      'target': {'videoId': videoId},
+    });
   }
 
   Future<String> _resolveHandle(String handle) async {
@@ -914,30 +976,24 @@ class InnertubeClient {
 
   // Fetch Shorts Feed directly via WEB /search #shorts (avoids guaranteed HTTP 400
   // on deprecated browseId=FEshorts and uses zero YoutubeExplode instances).
-  Future<List<ShortsItem>> fetchShortsFeed({String? continuation}) async {
-    try {
-      final hasContinuation = continuation != null && continuation.isNotEmpty;
-      final searchPayload = InnertubeContext.buildWebPayload(
-        additional: hasContinuation
-            ? {'continuation': continuation}
-            : {'query': '#shorts'},
-        visitorData: _visitorData,
-      );
-      final sRes = await _httpClient
-          .post(
-            InnertubeContext.endpointUri('search'),
-            headers: _getHeaders(InnertubeClientType.web),
-            body: jsonEncode(searchPayload),
-          )
-          .timeout(_timeout);
-      if (sRes.statusCode == 200) {
-        final json = await _decodeResponseJson(sRes.bodyBytes);
-        _captureVisitorData(json);
-        return ShortsEndpoint.parseShortsJson(json);
-      }
-    } catch (_) {}
+  Future<PagedResult<ShortsItem>> fetchShortsFeed({
+    String? continuation,
+  }) async => ShortsEndpoint.parsePage(
+    await _web(
+      'search',
+      continuation == null
+          ? {'query': '#shorts'}
+          : {'continuation': continuation},
+    ),
+  );
 
-    return [];
+  Future<ShortsItem> enrichShort(ShortsItem item) async {
+    final json = await _web('next', {'videoId': item.videoId});
+    return ShortsEndpoint.enrich(
+      item,
+      json,
+      NextEndpoint.parseWatchNextJson(json, item.videoId),
+    );
   }
 
   // Fetch Live Chat messages via WEB /live_chat/get_live_chat

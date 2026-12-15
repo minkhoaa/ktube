@@ -1284,9 +1284,9 @@ class _ShellFakeInnertubeClient extends InnertubeClient {
   }
 
   @override
-  Future<List<ShortsItem>> fetchShortsFeed({String? continuation}) async {
+  Future<PagedResult<ShortsItem>> fetchShortsFeed({String? continuation}) async {
     fetchShortsCalls++;
-    return shorts;
+    return PagedResult(items: shorts);
   }
 
   @override

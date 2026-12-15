@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/caption_track.dart';
 import 'package:ktuber/core/innertube/models/comment_thread.dart';
+import 'package:ktuber/core/innertube/endpoints/comments_endpoint.dart';
 import 'package:ktuber/core/innertube/models/live_chat_item.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/watch_next_response.dart';
@@ -53,9 +54,9 @@ class _Comments implements InnertubeClient {
   final pages = <String, Completer<List<CommentThread>>>{};
 
   @override
-  Future<List<CommentThread>> fetchComments(String token) {
+  Future<CommentsPageResult> fetchComments(String token) {
     requests.add(token);
-    return (pages[token] = Completer<List<CommentThread>>()).future;
+    return (pages[token] = Completer<List<CommentThread>>()).future.then((rows) => CommentsPageResult(threads: rows));
   }
 
   void finish(String token) => pages[token]!.complete([

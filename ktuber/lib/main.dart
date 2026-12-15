@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/theme/yt_theme.dart';
+import 'features/auth/providers/auth_provider.dart';
 import 'features/settings/providers/settings_provider.dart';
 import 'features/sound_effects/providers/equalizer_provider.dart';
 import 'features/player/presentation/persistent_shell.dart';
@@ -33,14 +34,16 @@ class KTuberApp extends ConsumerWidget {
         value: Theme.of(context).appBarTheme.systemOverlayStyle!,
         child: child!,
       ),
-      home: const PersistentShell(
-        tabs: [
-          FeedScreen(),
-          ShortsScreen(),
-          SubscriptionsScreen(),
-          LibraryScreen(),
-        ],
-      ),
+      home: ref.watch(authProvider.select((a) => a.isRestoring))
+          ? const Scaffold(body: Center(child: CircularProgressIndicator()))
+          : const PersistentShell(
+              tabs: [
+                FeedScreen(),
+                ShortsScreen(),
+                SubscriptionsScreen(),
+                LibraryScreen(),
+              ],
+            ),
     );
   }
 }

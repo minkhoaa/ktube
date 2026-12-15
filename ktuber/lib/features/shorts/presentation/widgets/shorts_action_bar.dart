@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 
 class ShortsActionBar extends StatelessWidget {
   final String? thumbnailUrl;
-  final bool isLiked;
+  final bool isLiked, isDisliked;
   final String? likeCountText;
   final String? commentCountText;
   final VoidCallback onLike;
@@ -15,6 +15,7 @@ class ShortsActionBar extends StatelessWidget {
     super.key,
     this.thumbnailUrl,
     required this.isLiked,
+    this.isDisliked = false,
     this.likeCountText,
     this.commentCountText,
     required this.onLike,
@@ -103,7 +104,14 @@ class ShortsActionBar extends StatelessWidget {
             selected: isLiked,
           ),
           const SizedBox(height: 8),
-          _action(Icons.thumb_down_alt_outlined, 'Không thích', onDislike),
+          _action(
+            isDisliked
+                ? Icons.thumb_down_rounded
+                : Icons.thumb_down_alt_outlined,
+            'Không thích',
+            onDislike,
+            selected: isDisliked,
+          ),
           const SizedBox(height: 8),
           _action(
             Icons.comment_rounded,

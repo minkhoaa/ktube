@@ -667,7 +667,7 @@ void main() {
     expect(searchRes, hasLength(1));
     expect(searchRes.first.id, equals('search_1'));
 
-    final shorts = await client.fetchShortsFeed();
+    final shorts = (await client.fetchShortsFeed()).items;
     expect(shorts, hasLength(1));
     expect(shorts.first.videoId, equals('sh_99'));
     expect(

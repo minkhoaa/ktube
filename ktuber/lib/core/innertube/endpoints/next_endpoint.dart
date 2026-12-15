@@ -1,4 +1,5 @@
 import 'discovery_endpoint.dart';
+import 'comments_endpoint.dart';
 import '../models/watch_next_response.dart';
 import '../models/comment_thread.dart';
 
@@ -292,156 +293,8 @@ class NextEndpoint {
     return chapters.length >= 2 ? chapters : const [];
   }
 
-  static List<CommentThread> parseCommentsJson(Map<String, dynamic> json) {
-    final List<CommentThread> comments = [];
-    try {
-      // Index entity payloads for YouTube 2025/2026 commentViewModel format
-      final entityByKey = <String, Map<String, dynamic>>{};
-      final mutations =
-          json['frameworkUpdates']?['entityBatchUpdate']?['mutations'] as List?;
-      if (mutations != null) {
-        for (final m in mutations) {
-          if (m is! Map) continue;
-          final entityKey = m['entityKey'] as String?;
-          final payload = m['payload']?['commentEntityPayload'];
-          if (entityKey != null && payload is Map) {
-            entityByKey[entityKey] = Map<String, dynamic>.from(payload);
-          }
-        }
-      }
-
-      List? items;
-      final endpoints = json['onResponseReceivedEndpoints'] as List?;
-      if (endpoints != null && endpoints.isNotEmpty) {
-        for (final ep in endpoints) {
-          if (ep is Map) {
-            final reloadCmd =
-                ep['reloadContinuationItemsCommand'] ??
-                ep['appendContinuationItemsAction'];
-            if (reloadCmd is Map && reloadCmd['continuationItems'] is List) {
-              items = reloadCmd['continuationItems'] as List;
-              if (items.any(
-                (i) => i is Map && i.containsKey('commentThreadRenderer'),
-              )) {
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      if (items == null && json.containsKey('continuationContents')) {
-        items =
-            json['continuationContents']?['itemSectionContinuation']?['contents']
-                as List?;
-      }
-
-      if (items != null) {
-        for (final item in items) {
-          if (item is! Map) continue;
-          if (!item.containsKey('commentThreadRenderer')) continue;
-          final thread = Map<String, dynamic>.from(
-            item['commentThreadRenderer'] as Map,
-          );
-
-          // Reply continuation token
-          String? replyToken;
-          final replies =
-              thread['replies']?['commentRepliesRenderer']?['contents']
-                  as List?;
-          if (replies != null && replies.isNotEmpty) {
-            for (final r in replies) {
-              if (r is Map && r.containsKey('continuationItemRenderer')) {
-                replyToken =
-                    r['continuationItemRenderer']?['continuationEndpoint']?['continuationCommand']?['token']
-                        as String?;
-              }
-            }
-          }
-
-          // Legacy commentRenderer
-          final commentRenderer = thread['comment']?['commentRenderer'] as Map?;
-          if (commentRenderer != null) {
-            final commentId = commentRenderer['commentId'] as String? ?? '';
-            final authorName =
-                _extractText(commentRenderer['authorText']) ?? 'User';
-            String? authorAvatarUrl;
-            final thumbs =
-                commentRenderer['authorThumbnail']?['thumbnails'] as List?;
-            if (thumbs != null && thumbs.isNotEmpty && thumbs.last is Map) {
-              authorAvatarUrl = (thumbs.last as Map)['url'] as String?;
-            }
-            final text = _extractText(commentRenderer['contentText']) ?? '';
-            final publishedTime =
-                _extractText(commentRenderer['publishedTimeText']) ?? '';
-            final voteCountStr = _extractText(commentRenderer['voteCount']);
-            final likeCount = _parseShortCount(voteCountStr);
-            final replyCount = commentRenderer['replyCount'] as int? ?? 0;
-            final isOwner =
-                commentRenderer['authorIsChannelOwner'] as bool? ?? false;
-
-            comments.add(
-              CommentThread(
-                commentId: commentId,
-                authorName: authorName,
-                authorAvatarUrl: authorAvatarUrl,
-                text: text,
-                publishedTimeText: publishedTime,
-                likeCount: likeCount,
-                replyCount: replyCount,
-                isChannelOwner: isOwner,
-                replyContinuationToken: replyToken,
-              ),
-            );
-            continue;
-          }
-
-          // New WEB commentViewModel + entityBatchUpdate
-          final commentVm =
-              thread['commentViewModel']?['commentViewModel'] as Map?;
-          final commentKey = commentVm?['commentKey'] as String?;
-          if (commentKey != null && entityByKey.containsKey(commentKey)) {
-            final entity = entityByKey[commentKey]!;
-            final props = entity['properties'] as Map? ?? const {};
-            final author = entity['author'] as Map? ?? const {};
-            final toolbar = entity['toolbar'] as Map? ?? const {};
-            final commentId =
-                props['commentId'] as String? ??
-                commentVm?['commentId'] as String? ??
-                '';
-            final authorName = author['displayName'] as String? ?? 'User';
-            final authorAvatarUrl = author['avatarThumbnailUrl'] as String?;
-            final text = _extractText(props['content']) ?? '';
-            final publishedTime = props['publishedTime'] as String? ?? '';
-            final likeCount = _parseShortCount(
-              toolbar['likeCountNotliked'] as String? ??
-                  toolbar['likeCountA11y'] as String?,
-            );
-            final replyCount = _parseShortCount(
-              toolbar['replyCount'] as String?,
-            );
-            final isOwner = author['isCreator'] as bool? ?? false;
-
-            comments.add(
-              CommentThread(
-                commentId: commentId,
-                authorName: authorName,
-                authorAvatarUrl: authorAvatarUrl,
-                text: text,
-                publishedTimeText: publishedTime,
-                likeCount: likeCount,
-                replyCount: replyCount,
-                isChannelOwner: isOwner,
-                replyContinuationToken: replyToken,
-              ),
-            );
-          }
-        }
-      }
-    } catch (_) {}
-
-    return comments;
-  }
+  static List<CommentThread> parseCommentsJson(Json json) =>
+      CommentsEndpoint.parse(json).threads;
 
   static String? _extractText(dynamic obj) {
     if (obj == null) return null;
@@ -470,7 +323,8 @@ class NextEndpoint {
     r'([0-9]+(?:[.,][0-9]+)?)\s*(TRIỆU|TRIEU|NGHÌN|NGHIN|TỶ|TY|TR|K|M|B|N|T)(?:$|\s)',
   );
 
-  static int _parseShortCount(String? text) {
+  static int _parseShortCount(String? text) => parseShortCount(text);
+  static int parseShortCount(String? text) {
     if (text == null || text.trim().isEmpty) return 0;
     final clean = text
         .replaceAll('\u00A0', ' ')

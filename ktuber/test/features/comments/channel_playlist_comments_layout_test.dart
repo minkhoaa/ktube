@@ -167,10 +167,13 @@ void main() {
         t.getSemantics(toggle),
         isSemantics(isExpanded: false, hasTapAction: true),
       );
-      for (var i = 0; i < 2; i++) {
+      // Vote and reply actions precede the toggle in traversal order.
+      for (var i = 0; i < 8; i++) {
+        if (Focus.of(t.element(toggle)).hasPrimaryFocus) break;
         await t.sendKeyEvent(LogicalKeyboardKey.tab);
         await t.pumpAndSettle();
       }
+      expect(Focus.of(t.element(toggle)).hasPrimaryFocus, isTrue);
       for (final opened in [true, false, true]) {
         await t.sendKeyEvent(LogicalKeyboardKey.enter);
         await t.pumpAndSettle();

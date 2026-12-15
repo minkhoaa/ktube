@@ -1,70 +1,103 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+import '../../../core/innertube/endpoints/account_endpoint.dart';
 import '../../../core/storage/secure_auth_store.dart';
 import '../../player/providers/player_provider.dart';
 
 class AuthState {
-  final bool isLoggedIn;
-  final String? userName;
-  final String? userAvatar;
-  final String? cookieString;
-  final String? sapisid;
+  final bool isLoggedIn, isRestoring, sessionExpired;
+  final String? userName, userAvatar, errorMessage;
 
   const AuthState({
     this.isLoggedIn = false,
+    this.isRestoring = false,
+    this.sessionExpired = false,
     this.userName,
     this.userAvatar,
-    this.cookieString,
-    this.sapisid,
+    this.errorMessage,
   });
-
-  AuthState copyWith({
-    bool? isLoggedIn,
-    String? userName,
-    String? userAvatar,
-    String? cookieString,
-    String? sapisid,
-  }) {
-    return AuthState(
-      isLoggedIn: isLoggedIn ?? this.isLoggedIn,
-      userName: userName ?? this.userName,
-      userAvatar: userAvatar ?? this.userAvatar,
-      cookieString: cookieString ?? this.cookieString,
-      sapisid: sapisid ?? this.sapisid,
-    );
-  }
 }
+
+final clearLoginCookiesProvider = Provider<Future<void> Function()>(
+  (_) => () async {
+    await WebViewCookieManager().clearCookies();
+  },
+);
 
 class AuthNotifier extends StateNotifier<AuthState> {
   final SecureAuthStore _store;
   final Ref _ref;
+  int _generation = 0;
 
-  AuthNotifier(this._store, this._ref) : super(const AuthState()) {
+  AuthNotifier(this._store, this._ref)
+    : super(const AuthState(isRestoring: true)) {
     checkLoginStatus();
   }
 
+  // Feed and subscriptions watch `isLoggedIn`, so login/logout refreshes them.
+  void _publish(AuthState next) => state = next;
+
   Future<void> checkLoginStatus() async {
-    final loggedIn = await _store.isLoggedIn();
-    if (loggedIn) {
-      final sapisid = await _store.getSapisid();
+    final generation = ++_generation;
+    try {
+      final key = await _store.getSapisid();
       final cookie = await _store.getCookieString();
-      final name = await _store.getUserName();
-      final avatar = await _store.getUserAvatar();
-      final authHeader = await _store.getAuthorizationHeader();
+      if (!mounted || generation != _generation) return;
+      if (key == null || key.isEmpty || cookie == null || cookie.isEmpty) {
+        _publish(const AuthState());
+        return;
+      }
+      await _validate(key, cookie, generation, save: false);
+    } catch (_) {
+      if (mounted && generation == _generation && !state.sessionExpired) {
+        _publish(
+          const AuthState(
+            errorMessage: 'Không thể xác minh tài khoản. Vui lòng thử lại.',
+          ),
+        );
+      }
+    }
+  }
 
-      _ref.read(innertubeClientProvider).setAuthCredentials(
-            cookie: cookie,
-            authorization: authHeader,
-          );
-
-      state = AuthState(
-        isLoggedIn: true,
-        sapisid: sapisid,
-        cookieString: cookie,
-        userName: name ?? 'Người dùng Google',
-        userAvatar: avatar,
+  Future<void> _validate(
+    String key,
+    String cookie,
+    int generation, {
+    required bool save,
+  }) async {
+    final client = _ref.read(innertubeClientProvider);
+    try {
+      final profile = await client.fetchAccountMenu(
+        cookie: cookie,
+        sapisid: key,
       );
-    } else {
-      state = const AuthState(isLoggedIn: false);
+      if (!mounted || generation != _generation) return;
+      if (save) {
+        await _store.saveAuthSession(
+          sapisid: key,
+          cookieString: cookie,
+          userName: profile.userName,
+          userAvatar: profile.userAvatar,
+        );
+        if (!mounted || generation != _generation) return;
+      }
+      client.setAuthCredentials(cookie: cookie, sapisid: key);
+      _publish(
+        AuthState(
+          isLoggedIn: true,
+          userName: profile.userName,
+          userAvatar: profile.userAvatar,
+        ),
+      );
+    } on SessionExpired {
+      if (!mounted || generation != _generation) return;
+      client.setAuthCredentials();
+      _publish(const AuthState(sessionExpired: true));
+      await Future.wait([
+        _store.clear(),
+        _ref.read(clearLoginCookiesProvider)(),
+      ]);
+      rethrow;
     }
   }
 
@@ -73,31 +106,26 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String cookieString,
     String? userName,
     String? userAvatar,
-  }) async {
-    await _store.saveAuthSession(
-      sapisid: sapisid,
-      cookieString: cookieString,
-      userName: userName,
-      userAvatar: userAvatar,
-    );
-    await checkLoginStatus();
-  }
+  }) => _validate(sapisid, cookieString, ++_generation, save: true);
 
   Future<void> logout() async {
-    await _store.clear();
-    _ref.read(innertubeClientProvider).setAuthCredentials(
-          cookie: null,
-          authorization: null,
-        );
-    state = const AuthState(isLoggedIn: false);
+    ++_generation;
+    _ref.read(innertubeClientProvider).setAuthCredentials();
+    try {
+      await Future.wait([
+        _store.clear(),
+        _ref.read(clearLoginCookiesProvider)(),
+      ]);
+    } finally {
+      if (mounted) _publish(const AuthState());
+    }
   }
 }
 
-final secureAuthStoreProvider = Provider<SecureAuthStore>((ref) {
-  return SecureAuthStore();
-});
+final secureAuthStoreProvider = Provider<SecureAuthStore>(
+  (ref) => SecureAuthStore(),
+);
 
 final authProvider = StateNotifierProvider<AuthNotifier, AuthState>((ref) {
-  final store = ref.watch(secureAuthStoreProvider);
-  return AuthNotifier(store, ref);
+  return AuthNotifier(ref.watch(secureAuthStoreProvider), ref);
 });

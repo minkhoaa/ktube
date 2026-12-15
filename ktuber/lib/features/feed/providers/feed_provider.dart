@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/models/paged_result.dart';
 import '../../../core/innertube/models/video_item.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../../player/providers/player_provider.dart';
 
 class FeedState extends HomePage {
@@ -135,6 +136,8 @@ class FeedNotifier extends StateNotifier<FeedState> {
   }
 }
 
-final feedProvider = StateNotifierProvider<FeedNotifier, FeedState>(
-  (ref) => FeedNotifier(ref.watch(innertubeClientProvider).getHomeFeedPage),
-);
+final feedProvider = StateNotifierProvider<FeedNotifier, FeedState>((ref) {
+  // Home is personalised: sign-in and sign-out must refetch it.
+  ref.watch(authProvider.select((auth) => auth.isLoggedIn));
+  return FeedNotifier(ref.watch(innertubeClientProvider).getHomeFeedPage);
+});

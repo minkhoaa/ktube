@@ -6,7 +6,10 @@ class RepliesThreadView extends StatelessWidget {
   final List<CommentThread> replies;
   final bool isLoading;
   final ValueChanged<Duration> onTimestampTap;
-  final VoidCallback? onRetry;
+  final VoidCallback? onRetry, onMore;
+  final Widget? composer;
+  final ValueChanged<CommentThread>? onReply;
+  final void Function(CommentThread, bool)? onVote;
 
   const RepliesThreadView({
     super.key,
@@ -14,6 +17,10 @@ class RepliesThreadView extends StatelessWidget {
     required this.isLoading,
     required this.onTimestampTap,
     this.onRetry,
+    this.onMore,
+    this.composer,
+    this.onReply,
+    this.onVote,
   });
 
   @override
@@ -27,8 +34,15 @@ class RepliesThreadView extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          ?composer,
           for (final reply in replies)
-            CommentTile(comment: reply, onTimestampTap: onTimestampTap),
+            CommentTile(
+              key: ValueKey(reply.commentId),
+              comment: reply,
+              onTimestampTap: onTimestampTap,
+              onReply: () => onReply?.call(reply),
+              onVote: (down) => onVote?.call(reply, down),
+            ),
           if (isLoading)
             const Padding(
               padding: EdgeInsets.all(16),
@@ -40,7 +54,12 @@ class RepliesThreadView extends StatelessWidget {
                 ),
               ),
             )
-          else if (replies.isEmpty)
+          else if (onMore != null)
+            TextButton(
+              onPressed: onMore,
+              child: const Text('Xem thêm phản hồi'),
+            )
+          else if (onRetry != null || replies.isEmpty && composer == null)
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               child: Column(

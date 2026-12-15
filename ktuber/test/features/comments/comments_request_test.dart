@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/comment_thread.dart';
+import 'package:ktuber/core/innertube/endpoints/comments_endpoint.dart';
 import 'package:ktuber/features/comments/providers/comments_provider.dart';
 
 CommentThread _comment(String id) => CommentThread(
@@ -16,11 +17,11 @@ class _Client extends Fake implements InnertubeClient {
   final requests = <String>[];
   final replies = <Completer<List<CommentThread>>>[];
   @override
-  Future<List<CommentThread>> fetchComments(String token) {
+  Future<CommentsPageResult> fetchComments(String token) {
     requests.add(token);
     final reply = Completer<List<CommentThread>>();
     replies.add(reply);
-    return reply.future;
+    return reply.future.then((rows) => CommentsPageResult(threads: rows));
   }
 }
 

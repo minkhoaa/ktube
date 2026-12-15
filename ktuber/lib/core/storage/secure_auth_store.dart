@@ -10,7 +10,7 @@ class SecureAuthStore {
   static const String _keyUserAvatar = 'auth_user_avatar';
 
   SecureAuthStore({FlutterSecureStorage? storage})
-      : _storage = storage ?? const FlutterSecureStorage();
+    : _storage = storage ?? const FlutterSecureStorage();
 
   Future<void> saveAuthSession({
     required String sapisid,
@@ -20,12 +20,8 @@ class SecureAuthStore {
   }) async {
     await _storage.write(key: _keySapisid, value: sapisid);
     await _storage.write(key: _keyCookieString, value: cookieString);
-    if (userName != null) {
-      await _storage.write(key: _keyUserName, value: userName);
-    }
-    if (userAvatar != null) {
-      await _storage.write(key: _keyUserAvatar, value: userAvatar);
-    }
+    await _storage.write(key: _keyUserName, value: userName);
+    await _storage.write(key: _keyUserAvatar, value: userAvatar);
   }
 
   Future<String?> getSapisid() => _storage.read(key: _keySapisid);
@@ -45,9 +41,14 @@ class SecureAuthStore {
   }
 
   Future<void> clear() async {
-    await _storage.delete(key: _keySapisid);
-    await _storage.delete(key: _keyCookieString);
-    await _storage.delete(key: _keyUserName);
-    await _storage.delete(key: _keyUserAvatar);
+    await Future.wait([
+      for (final key in [
+        _keySapisid,
+        _keyCookieString,
+        _keyUserName,
+        _keyUserAvatar,
+      ])
+        _storage.delete(key: key),
+    ]);
   }
 }

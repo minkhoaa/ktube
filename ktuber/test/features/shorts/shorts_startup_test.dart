@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/shorts_item.dart';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/core/player/ktuber_player_backend.dart';
@@ -36,9 +37,9 @@ class _Feed extends Fake implements InnertubeClient {
   int calls = 0;
 
   @override
-  Future<List<ShortsItem>> fetchShortsFeed({String? continuation}) {
+  Future<PagedResult<ShortsItem>> fetchShortsFeed({String? continuation}) {
     calls++;
-    return pending.future;
+    return pending.future.then((items) => PagedResult(items: items));
   }
 }
 

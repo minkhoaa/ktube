@@ -3,7 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../../core/download/ktuber_downloader_service.dart';
+import '../providers/video_rating_provider.dart';
 import '../../../../core/innertube/models/subscribed_channel.dart';
 import '../../../../core/innertube/models/video_item.dart';
 import '../../feed/presentation/widgets/pagination.dart';
@@ -19,7 +19,6 @@ import '../../channel/presentation/channel_screen.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
 import '../../history/providers/history_provider.dart';
-import '../../library/providers/downloads_provider.dart';
 import '../../playlist/presentation/playlist_screen.dart';
 import '../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 import '../../playlist/providers/user_playlists_provider.dart';
@@ -91,38 +90,14 @@ class VideoPlayerView extends ConsumerStatefulWidget {
 class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
   final GlobalKey _viewportKey = GlobalKey();
   final ScrollController _scrollController = ScrollController();
-  final _pendingRatings = <String>{};
-  final _disliked = <String>{};
-
   Future<void> _rate(VideoItem video, {required bool dislike}) async {
-    if (!_pendingRatings.add(video.id)) return;
-    try {
-      final playlists = ref.read(userPlaylistsProvider.notifier);
-      if (dislike) {
-        await playlists.removeVideoFromPlaylist('liked_videos', video.id);
-      } else {
-        await playlists.toggleVideoInPlaylist(
-          'liked_videos',
-          video.id,
-          video: video,
-        );
-      }
-      if (!mounted) return;
-      setState(() {
-        if (dislike && !_disliked.contains(video.id)) {
-          _disliked.add(video.id);
-        } else {
-          _disliked.remove(video.id);
-        }
-      });
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Không thể lưu đánh giá.')),
-        );
-      }
-    } finally {
-      _pendingRatings.remove(video.id);
+    final message = await ref
+        .read(videoRatingProvider.notifier)
+        .rate(video, dislike: dislike);
+    if (mounted && message != null) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(message)));
     }
   }
 
@@ -237,7 +212,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
       notice = 'Không thể sao chép liên kết.';
     }
     if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(notice)));
     }
   }
 
@@ -580,119 +557,6 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     );
   }
 
-  void _showDownloadDialog(BuildContext context, VideoItem video) async {
-    final client = ref.read(innertubeClientProvider);
-    try {
-      final manifest = await client.getPlayerManifest(video.id);
-      if (!context.mounted) return;
-      showModalBottomSheet(
-        context: context,
-        backgroundColor: Colors.transparent,
-        isScrollControlled: true,
-        builder: (_) => DownloadQualityDialog(
-          manifest: manifest,
-          videoTitle: video.title,
-          onSelectFormat: (format, isAudio) async {
-            if (!context.mounted) return;
-            try {
-              await ref
-                  .read(downloadsProvider.notifier)
-                  .startDownload(
-                    video: video,
-                    format: format,
-                    isAudioOnly: isAudio,
-                  );
-            } catch (_) {
-              if (!context.mounted) return;
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Không thể bắt đầu tải xuống. Vui lòng thử lại.',
-                  ),
-                ),
-              );
-              return;
-            }
-            if (!context.mounted) return;
-            final label =
-                format.qualityLabel ??
-                '.${KtuberDownloaderService.resolveFileExtension(format, isAudioOnly: isAudio)}';
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(
-                content: Text('Bắt đầu tải ${video.title} ($label)'),
-                backgroundColor: const Color(0xFF212121),
-              ),
-            );
-          },
-        ),
-      );
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Không thể lấy danh sách tải: $e')),
-        );
-      }
-    }
-  }
-
-  void _showCommentsSheet(
-    BuildContext context,
-    String? commentToken,
-    int? count,
-    bool disabled,
-  ) {
-    if (!disabled && commentToken != null && commentToken.isNotEmpty) {
-      // Join a pending page for this video only. CommentsNotifier resets
-      // rows on a new token and drops late results from older generations.
-      final pending = ref.read(commentsProvider);
-      if (!pending.isLoading || pending.continuationToken != commentToken) {
-        final notifier = ref.read(commentsProvider.notifier);
-        if (pending.errorMessage != null &&
-            pending.continuationToken == commentToken) {
-          notifier.loadInitialComments(null);
-        }
-        notifier.loadInitialComments(commentToken);
-      }
-    }
-
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: Colors.transparent,
-      isScrollControlled: true,
-      builder: (ctx) {
-        return Consumer(
-          builder: (context, ref, _) {
-            final loaded = ref.watch(commentsProvider);
-            final commentsState =
-                !disabled &&
-                    commentToken?.isNotEmpty == true &&
-                    loaded.continuationToken == commentToken
-                ? loaded
-                : const CommentsState();
-            return CommentsBottomSheet(
-              commentCountText: count != null ? '$count' : '',
-              commentsDisabled: disabled,
-              comments: commentsState.comments,
-              isLoading: commentsState.isLoading,
-              onSortChanged: null,
-              onLoadReplies: (token) =>
-                  ref.read(innertubeClientProvider).fetchComments(token),
-              onLoadMore: () {
-                if (commentsState.continuationToken != null) {
-                  ref.read(commentsProvider.notifier).loadMore();
-                }
-              },
-              onTimestampTap: (d) {
-                ref.read(playerProvider.notifier).seek(d);
-                Navigator.pop(ctx);
-              },
-            );
-          },
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     // Watch ONLY low-frequency structural fields here. High-frequency position /
@@ -790,256 +654,312 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
           children: [
             if (video != null)
               Expanded(
-                child: PageScroll(onMore: watchNext?.relatedContinuationToken != null && watchNext?.relatedError == null
-                    ? () => ref.read(playerProvider.notifier).loadMoreRelated() : null,
+                child: PageScroll(
+                  onMore:
+                      watchNext?.relatedContinuationToken != null &&
+                          watchNext?.relatedError == null
+                      ? () =>
+                            ref.read(playerProvider.notifier).loadMoreRelated()
+                      : null,
                   child: CustomScrollView(
-                  key: PageStorageKey('watch-${video.id}'),
-                  controller: _scrollController,
-                  slivers: [
-                    // Video Metadata & Action Buttons
-                    SliverToBoxAdapter(
-                      child: VideoMetadataSection(
-                        onSearch: () => _browse(SearchScreen.session()),
-                        onHashtagTap: (query) {
-                          if (mounted) {
-                            _browse(SearchScreen.session(initialQuery: query));
-                          }
-                        },
-                        onTimestampTap: (time) {
-                          if (mounted &&
-                              ref.read(playerProvider).currentVideo?.id ==
-                                  video.id) {
-                            ref.read(playerProvider.notifier).seek(time);
-                          }
-                        },
-                        onChannelTap: () {
-                          final channelId = resolvedChannelId;
-                          if (channelId == null || channelId.isEmpty) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text('Không tìm thấy thông tin kênh'),
-                              ),
-                            );
-                            return;
-                          }
-                          _browse(ChannelScreen(channelId: channelId));
-                        },
-                        title: watchNext?.title.isNotEmpty == true
-                            ? watchNext!.title
-                            : video.title,
-                        viewCountText: watchNext?.viewCount != null
-                            ? '${watchNext!.viewCount} lượt xem'
-                            : video.viewCount,
-                        publishDateText: watchNext?.publishDateText,
-                        description: watchNext?.description ?? '',
-                        channelTitle: watchNext?.channelTitle.isNotEmpty == true
-                            ? watchNext!.channelTitle
-                            : video.author,
-                        channelAvatarUrl: watchNext?.channelAvatarUrl,
-                        subscriberCountText: watchNext?.subscriberCountText,
-                        isSubscribed: isChannelSubscribed,
-                        isLiked: isLiked,
-                        isDisliked: !isLiked && _disliked.contains(video.id),
-                        onLike: () => _rate(video, dislike: false),
-                        onDislike: () => _rate(video, dislike: true),
-                        onShare: () => _share(video),
-                        onSavePlaylist: () {
-                          showModalBottomSheet<void>(
-                            context: context,
-                            backgroundColor: Colors.transparent,
-                            isScrollControlled: true,
-                            builder: (_) => SaveToPlaylistBottomSheet(
-                              videoId: video.id,
-                              video: video,
-                              onOpenPlaylist: (list) {
-                                if (!mounted) return;
-                                final history = ref.read(historyProvider).items;
-                                _browse(
-                                  PlaylistScreen.local(list, {
-                                    for (final item in history)
-                                      item.video.id: item.video,
-                                  }),
-                                );
-                              },
-                            ),
-                          );
-                        },
-                        onSubscribe: () async {
-                          if (resolvedChannelId == null ||
-                              resolvedChannelId.isEmpty) {
-                            return;
-                          }
-                          final channelTitle =
-                              watchNext?.channelTitle.isNotEmpty == true
-                              ? watchNext!.channelTitle
-                              : (video.author.isNotEmpty
-                                    ? video.author
-                                    : 'Kênh YouTube');
-                          try {
-                            await ref.read(localSubscribedIdsProvider.notifier).toggleSubscribe(
-                                SubscribedChannel(
-                                  channelId: resolvedChannelId,
-                                  title: channelTitle,
-                                  avatarUrl: watchNext?.channelAvatarUrl,
+                    key: PageStorageKey('watch-${video.id}'),
+                    controller: _scrollController,
+                    slivers: [
+                      // Video Metadata & Action Buttons
+                      SliverToBoxAdapter(
+                        child: VideoMetadataSection(
+                          onSearch: () => _browse(SearchScreen.session()),
+                          onHashtagTap: (query) {
+                            if (mounted) {
+                              _browse(
+                                SearchScreen.session(initialQuery: query),
+                              );
+                            }
+                          },
+                          onTimestampTap: (time) {
+                            if (mounted &&
+                                ref.read(playerProvider).currentVideo?.id ==
+                                    video.id) {
+                              ref.read(playerProvider.notifier).seek(time);
+                            }
+                          },
+                          onChannelTap: () {
+                            final channelId = resolvedChannelId;
+                            if (channelId == null || channelId.isEmpty) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Không tìm thấy thông tin kênh',
+                                  ),
                                 ),
                               );
-                          } catch (e) {
-                            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e is SubscriptionSyncException ? e.toString() : 'Không thể cập nhật đăng ký.')));
-                          }
-                        },
-                        onBackgroundPlay: () async {
-                          final player = ref.read(playerProvider.notifier);
-                          final enabled = await player.setAudioOnlyMode(true);
-                          if (!context.mounted) return;
-                          if (!enabled) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(content: Text('Không thể bật chế độ chỉ âm thanh')),
-                            );
-                            return;
-                          }
-                          if (!ref.read(playerProvider).isPlaying) await player.resume();
-                          if (mounted) _handleCollapse();
-                        },
-                        onPiP: () => _enterPip(context, ref),
-                        onSetSleepTimer: () => _showSleepTimerPicker(context),
-                        onDownload: () => _showDownloadDialog(context, video),
-                      ),
-                    ),
-
-                    if (video.isLive || watchNext?.liveChatContinuation != null)
-                      SliverToBoxAdapter(
-                        child: _chatOpen && widget.isVisible
-                            ? LiveChatOverlay(
-                                key: ValueKey((
-                                  video.id,
-                                  watchNext?.liveChatContinuation,
-                                )),
-                                continuation: watchNext?.liveChatContinuation,
-                                fetch: ref
-                                    .read(innertubeClientProvider)
-                                    .fetchLiveChat,
-                                onClose: () =>
-                                    setState(() => _chatOpen = false),
-                              )
-                            : TextButton.icon(
-                                icon: const Icon(Icons.chat_bubble_outline),
-                                label: const Text('Trò chuyện trực tiếp'),
-                                onPressed: () =>
-                                    setState(() => _chatOpen = true),
-                              ),
-                      ),
-                    // Comments Preview Card
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16.0,
-                          vertical: 8.0,
-                        ),
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(12),
-                          onTap: () => _showCommentsSheet(
-                            context,
-                            watchNext?.commentContinuationToken,
-                            watchNext?.commentCount,
-                            watchNext?.commentsDisabled == true,
-                          ),
-                          child: Container(
-                            padding: const EdgeInsets.all(12),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF212121),
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: Column(
-                              children: [
-                                Row(
-                                  children: [
-                                    const Flexible(
-                                      flex: 2,
-                                      child: Text(
-                                        'Bình luận',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
-                                          color: Color(0xFFF1F1F1),
-                                          fontSize: 14,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Expanded(
-                                      child: Text(
-                                        watchNext?.commentCount?.toString() ??
-                                            '',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: Color(0xFFAAAAAA),
-                                          fontSize: 13,
-                                          fontFeatures: [
-                                            FontFeature.tabularFigures(),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                    const Icon(
-                                      Icons.keyboard_arrow_down_rounded,
-                                      color: Color(0xFFAAAAAA),
-                                      size: 22,
-                                    ),
-                                  ],
+                              return;
+                            }
+                            _browse(ChannelScreen(channelId: channelId));
+                          },
+                          title: watchNext?.title.isNotEmpty == true
+                              ? watchNext!.title
+                              : video.title,
+                          viewCountText: watchNext?.viewCount != null
+                              ? '${watchNext!.viewCount} lượt xem'
+                              : video.viewCount,
+                          publishDateText: watchNext?.publishDateText,
+                          description: watchNext?.description ?? '',
+                          channelTitle:
+                              watchNext?.channelTitle.isNotEmpty == true
+                              ? watchNext!.channelTitle
+                              : video.author,
+                          channelAvatarUrl: watchNext?.channelAvatarUrl,
+                          subscriberCountText: watchNext?.subscriberCountText,
+                          isSubscribed: isChannelSubscribed,
+                          isLiked: isLiked,
+                          isDisliked:
+                              !isLiked &&
+                              ref.watch(
+                                videoRatingProvider.select(
+                                  (ids) => ids.contains(video.id),
                                 ),
-                                if (watchNext != null &&
-                                    watchNext.videoId == video.id &&
-                                    !watchNext.commentsDisabled &&
-                                    watchNext
-                                            .commentContinuationToken
-                                            ?.isNotEmpty ==
-                                        true)
-                                  _CommentPreview(
-                                    token: watchNext.commentContinuationToken!,
+                              ),
+                          onLike: () => _rate(video, dislike: false),
+                          onDislike: () => _rate(video, dislike: true),
+                          onShare: () => _share(video),
+                          onSavePlaylist: () {
+                            showModalBottomSheet<void>(
+                              context: context,
+                              backgroundColor: Colors.transparent,
+                              isScrollControlled: true,
+                              builder: (_) => SaveToPlaylistBottomSheet(
+                                videoId: video.id,
+                                video: video,
+                                onOpenPlaylist: (list) {
+                                  if (!mounted) return;
+                                  final history = ref
+                                      .read(historyProvider)
+                                      .items;
+                                  _browse(
+                                    PlaylistScreen.local(list, {
+                                      for (final item in history)
+                                        item.video.id: item.video,
+                                    }),
+                                  );
+                                },
+                              ),
+                            );
+                          },
+                          onSubscribe: () async {
+                            if (resolvedChannelId == null ||
+                                resolvedChannelId.isEmpty) {
+                              return;
+                            }
+                            final channelTitle =
+                                watchNext?.channelTitle.isNotEmpty == true
+                                ? watchNext!.channelTitle
+                                : (video.author.isNotEmpty
+                                      ? video.author
+                                      : 'Kênh YouTube');
+                            try {
+                              await ref
+                                  .read(localSubscribedIdsProvider.notifier)
+                                  .toggleSubscribe(
+                                    SubscribedChannel(
+                                      channelId: resolvedChannelId,
+                                      title: channelTitle,
+                                      avatarUrl: watchNext?.channelAvatarUrl,
+                                    ),
+                                  );
+                            } catch (e) {
+                              if (context.mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      e is SubscriptionSyncException
+                                          ? e.toString()
+                                          : 'Không thể cập nhật đăng ký.',
+                                    ),
                                   ),
-                              ],
-                            ),
-                          ),
+                                );
+                              }
+                            }
+                          },
+                          onBackgroundPlay: () async {
+                            final player = ref.read(playerProvider.notifier);
+                            final enabled = await player.setAudioOnlyMode(true);
+                            if (!context.mounted) return;
+                            if (!enabled) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Không thể bật chế độ chỉ âm thanh',
+                                  ),
+                                ),
+                              );
+                              return;
+                            }
+                            if (!ref.read(playerProvider).isPlaying) {
+                              await player.resume();
+                            }
+                            if (mounted) _handleCollapse();
+                          },
+                          onPiP: () => _enterPip(context, ref),
+                          onSetSleepTimer: () => _showSleepTimerPicker(context),
+                          onDownload: () =>
+                              showDownloadDialog(context, ref, video),
                         ),
                       ),
-                    ),
 
-                    const SliverToBoxAdapter(child: QueueBar()),
-                    // Related Videos (virtualized SliverList, zero shrinkWrap!)
-                    if (watchNext != null &&
-                        watchNext.relatedVideos.isNotEmpty) ...[
-                      const SliverToBoxAdapter(
+                      if (video.isLive ||
+                          watchNext?.liveChatContinuation != null)
+                        SliverToBoxAdapter(
+                          child: _chatOpen && widget.isVisible
+                              ? LiveChatOverlay(
+                                  key: ValueKey((
+                                    video.id,
+                                    watchNext?.liveChatContinuation,
+                                  )),
+                                  continuation: watchNext?.liveChatContinuation,
+                                  fetch: ref
+                                      .read(innertubeClientProvider)
+                                      .fetchLiveChat,
+                                  onClose: () =>
+                                      setState(() => _chatOpen = false),
+                                )
+                              : TextButton.icon(
+                                  icon: const Icon(Icons.chat_bubble_outline),
+                                  label: const Text('Trò chuyện trực tiếp'),
+                                  onPressed: () =>
+                                      setState(() => _chatOpen = true),
+                                ),
+                        ),
+                      // Comments Preview Card
+                      SliverToBoxAdapter(
                         child: Padding(
-                          padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
-                          child: Text(
-                            'Video đề xuất tiếp theo',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 15,
-                              fontWeight: FontWeight.bold,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16.0,
+                            vertical: 8.0,
+                          ),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(12),
+                            onTap: () => showVideoComments(
+                              context,
+                              ref,
+                              videoId: video.id,
+                              token: watchNext?.commentContinuationToken,
+                              count: watchNext?.commentCount,
+                              disabled: watchNext?.commentsDisabled == true,
+                              activeVideoId: () => mounted
+                                  ? ref.read(playerProvider).currentVideo?.id
+                                  : null,
+                              seek: ref.read(playerProvider.notifier).seek,
+                            ),
+                            child: Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF212121),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Column(
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Flexible(
+                                        flex: 2,
+                                        child: Text(
+                                          'Bình luận',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: Color(0xFFF1F1F1),
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          watchNext?.commentCount?.toString() ??
+                                              '',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xFFAAAAAA),
+                                            fontSize: 13,
+                                            fontFeatures: [
+                                              FontFeature.tabularFigures(),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                      const Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        color: Color(0xFFAAAAAA),
+                                        size: 22,
+                                      ),
+                                    ],
+                                  ),
+                                  if (watchNext != null &&
+                                      watchNext.videoId == video.id &&
+                                      !watchNext.commentsDisabled &&
+                                      watchNext
+                                              .commentContinuationToken
+                                              ?.isNotEmpty ==
+                                          true)
+                                    _CommentPreview(
+                                      token:
+                                          watchNext.commentContinuationToken!,
+                                    ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
                       ),
-                      RelatedVideosSliverList(
-                        videos: watchNext.relatedVideos,
-                        onVideoPointerDown: (rel) {
-                          ref
-                              .read(playerProvider.notifier)
-                              .prefetchPointerDown(rel.id);
-                        },
-                        onVideoTap: (rel) {
-                          ref.read(playerProvider.notifier).playVideo(rel);
-                        },
-                      ),
+
+                      const SliverToBoxAdapter(child: QueueBar()),
+                      // Related Videos (virtualized SliverList, zero shrinkWrap!)
+                      if (watchNext != null &&
+                          watchNext.relatedVideos.isNotEmpty) ...[
+                        const SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                            child: Text(
+                              'Video đề xuất tiếp theo',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ),
+                        RelatedVideosSliverList(
+                          videos: watchNext.relatedVideos,
+                          onVideoPointerDown: (rel) {
+                            ref
+                                .read(playerProvider.notifier)
+                                .prefetchPointerDown(rel.id);
+                          },
+                          onVideoTap: (rel) {
+                            ref.read(playerProvider.notifier).playVideo(rel);
+                          },
+                        ),
+                      ],
+                      if (watchNext != null &&
+                          (watchNext.relatedContinuationToken != null ||
+                              watchNext.loadingRelated ||
+                              watchNext.relatedError != null))
+                        SliverToBoxAdapter(
+                          child: PageFooter(
+                            loading: watchNext.loadingRelated,
+                            error: watchNext.relatedError,
+                            onMore: () => ref
+                                .read(playerProvider.notifier)
+                                .loadMoreRelated(),
+                          ),
+                        ),
                     ],
-                    if (watchNext != null && (watchNext.relatedContinuationToken != null || watchNext.loadingRelated || watchNext.relatedError != null))
-                      SliverToBoxAdapter(child: PageFooter(loading: watchNext.loadingRelated,
-                        error: watchNext.relatedError, onMore: () => ref.read(playerProvider.notifier).loadMoreRelated())),
-                  ],
-                )),
+                  ),
+                ),
               ),
           ],
         ),

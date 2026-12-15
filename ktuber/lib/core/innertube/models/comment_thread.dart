@@ -8,6 +8,29 @@ class CommentThread {
   final int replyCount;
   final bool isChannelOwner;
   final String? replyContinuationToken;
+  String? get nextRepliesContinuationToken => replyContinuationToken;
+  final String? createReplyParams;
+  final Map<String, List<String>> actions;
+  final String? rating;
+
+  CommentThread updated({String? vote, int? replies}) {
+    final next = vote == 'remove' ? null : vote ?? rating;
+    final delta = (next == 'like' ? 1 : 0) - (rating == 'like' ? 1 : 0);
+    return CommentThread(
+      commentId: commentId,
+      authorName: authorName,
+      authorAvatarUrl: authorAvatarUrl,
+      text: text,
+      publishedTimeText: publishedTimeText,
+      likeCount: (likeCount + delta).clamp(0, 1 << 53),
+      replyCount: replies ?? replyCount,
+      isChannelOwner: isChannelOwner,
+      replyContinuationToken: replyContinuationToken,
+      createReplyParams: createReplyParams,
+      actions: actions,
+      rating: next,
+    );
+  }
 
   const CommentThread({
     required this.commentId,
@@ -19,5 +42,8 @@ class CommentThread {
     this.replyCount = 0,
     this.isChannelOwner = false,
     this.replyContinuationToken,
+    this.createReplyParams,
+    this.actions = const {},
+    this.rating,
   });
 }

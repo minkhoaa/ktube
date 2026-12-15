@@ -14,6 +14,27 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
   late final WebViewController _controller;
   bool _isLoading = true;
   bool _loginHandled = false;
+  String? _error;
+
+  void _failed(String message) {
+    if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      _error = message;
+    });
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _error = null;
+      _isLoading = true;
+    });
+    try {
+      await _controller.loadRequest(Uri.parse('https://m.youtube.com/signin'));
+    } catch (_) {
+      _failed('Không tải được trang đăng nhập.');
+    }
+  }
 
   @override
   void initState() {
@@ -25,6 +46,9 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
       )
       ..setNavigationDelegate(
         NavigationDelegate(
+          onWebResourceError: (error) {
+            if (error.isForMainFrame != false) _failed(error.description);
+          },
           onPageStarted: (url) {
             if (!mounted) return;
             setState(() => _isLoading = true);
@@ -36,17 +60,22 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
             _checkCookies(url);
           },
         ),
-      )
-      ..loadRequest(Uri.parse('https://m.youtube.com/signin'));
+      );
+    _load();
   }
 
   Future<void> _checkCookies(String url) async {
-    if (_loginHandled || !mounted) return;
+    if (_loginHandled || !mounted || _error != null && _isLoading) return;
+    final uri = Uri.tryParse(url);
+    if (uri == null ||
+        uri.scheme != 'https' ||
+        !(uri.host == 'youtube.com' || uri.host.endsWith('.youtube.com'))) {
+      return;
+    }
     try {
       final cookieManager = WebViewCookieManager();
-      // On m.youtube.com domains
       final cookies = await cookieManager.getCookies(
-        domain: Uri.parse('https://m.youtube.com'),
+        domain: Uri.parse('https://www.youtube.com'),
       );
       if (_loginHandled || !mounted) return;
 
@@ -55,7 +84,8 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
 
       for (final c in cookies) {
         cookieBuffer.write('${c.name}=${c.value}; ');
-        if (c.name == 'SAPISID' || c.name == '__Secure-3PAPISID') {
+        if (c.name == 'SAPISID' ||
+            (sapisid.isEmpty && c.name == '__Secure-3PAPISID')) {
           sapisid = c.value;
         }
       }
@@ -69,7 +99,6 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
               .saveLoginSession(
                 sapisid: sapisid,
                 cookieString: cookieBuffer.toString(),
-                userName: 'Google User',
               );
           if (mounted) {
             final navigator = Navigator.of(context);
@@ -79,46 +108,85 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
           }
         } catch (_) {
           _loginHandled = false;
+          _failed('Không thể xác minh hoặc lưu phiên đăng nhập.');
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      if (!_loginHandled) _failed('Không đọc được cookie đăng nhập.');
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: const Color(0xFF0F0F0F),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0F0F0F),
-        title: const Text(
-          'Đăng nhập tài khoản Google',
-          style: TextStyle(fontSize: 16),
-        ),
-        leading: IconButton(
-          tooltip: 'Đóng',
-          icon: const Icon(Icons.close),
-          onPressed: () {
-            if (_loginHandled) return;
+    return PopScope<bool>(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) async {
+        if (popped || _loginHandled) return;
+        try {
+          final back = await _controller.canGoBack();
+          if (!context.mounted || _loginHandled) return;
+          if (back) {
+            await _controller.goBack();
+          } else {
             _loginHandled = true;
-            final navigator = Navigator.of(context);
-            if (navigator.canPop()) {
-              navigator.pop(false);
-            }
-          },
+            Navigator.pop(context, false);
+          }
+        } catch (_) {
+          _failed('Không thể quay lại trang trước.');
+        }
+      },
+      child: Scaffold(
+        backgroundColor: const Color(0xFF0F0F0F),
+        appBar: AppBar(
+          backgroundColor: const Color(0xFF0F0F0F),
+          title: const Text(
+            'Đăng nhập tài khoản Google',
+            style: TextStyle(fontSize: 16),
+          ),
+          leading: IconButton(
+            tooltip: 'Đóng',
+            icon: const Icon(Icons.close),
+            onPressed: () {
+              if (_loginHandled) return;
+              _loginHandled = true;
+              final navigator = Navigator.of(context);
+              if (navigator.canPop()) {
+                navigator.pop(false);
+              }
+            },
+          ),
         ),
-      ),
-      body: Stack(
-        children: [
-          WebViewWidget(controller: _controller),
-          if (_isLoading)
-            const Align(
-              alignment: Alignment.topCenter,
-              child: LinearProgressIndicator(
-                minHeight: 2,
-                color: Color(0xffff0033),
+        body: Stack(
+          children: [
+            WebViewWidget(controller: _controller),
+            if (_error != null)
+              Center(
+                child: Material(
+                  child: Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_error!),
+                        FilledButton(
+                          onPressed: _load,
+                          child: const Text('Thử lại'),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
-            ),
-        ],
+            if (_isLoading)
+              const Align(
+                alignment: Alignment.topCenter,
+                child: LinearProgressIndicator(
+                  minHeight: 2,
+                  color: Color(0xffff0033),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

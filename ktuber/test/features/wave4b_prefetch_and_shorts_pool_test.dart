@@ -1754,8 +1754,8 @@ class _Wave4BFakeClient extends InnertubeClient {
   });
 
   @override
-  Future<List<ShortsItem>> fetchShortsFeed({String? continuation}) async =>
-      shorts;
+  Future<PagedResult<ShortsItem>> fetchShortsFeed({String? continuation}) async =>
+      PagedResult(items: shorts);
 
   @override
   Future<WatchNextResponse> fetchWatchNext(String videoId) async {

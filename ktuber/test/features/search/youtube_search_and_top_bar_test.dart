@@ -104,9 +104,8 @@ class _FakeSearchInnertubeClient extends InnertubeClient {
       HomePage(items: onGetHomeFeed != null ? await onGetHomeFeed!() : homeVideos, shortsShelf: shelf);
 
   @override
-  Future<List<ShortsItem>> fetchShortsFeed({String? continuation}) async {
-    if (onFetchShortsFeed != null) return onFetchShortsFeed!();
-    return shorts;
+  Future<PagedResult<ShortsItem>> fetchShortsFeed({String? continuation}) async {
+    return PagedResult(items: await onFetchShortsFeed?.call() ?? shorts);
   }
 
   @override

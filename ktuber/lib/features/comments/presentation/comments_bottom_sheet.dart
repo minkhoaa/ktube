@@ -1,11 +1,78 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/comment_thread.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../providers/comments_provider.dart';
+import 'widgets/comment_composer.dart';
 import 'widgets/comment_tile.dart';
 import 'widgets/replies_thread_view.dart';
 
+void showVideoComments(
+  BuildContext context,
+  WidgetRef ref, {
+  required String videoId,
+  required String? token,
+  required int? count,
+  required bool disabled,
+  required String? Function() activeVideoId,
+  required ValueChanged<Duration> seek,
+}) {
+  final pending = ref.read(commentsProvider);
+  if (!pending.isLoading ||
+      pending.videoId != videoId ||
+      pending.continuationToken != token) {
+    ref
+        .read(commentsProvider.notifier)
+        .loadInitialComments(
+          token,
+          videoId: videoId,
+          commentsDisabled: disabled,
+        );
+  }
+  showModalBottomSheet<void>(
+    context: context,
+    useRootNavigator: true,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    builder: (ctx) => Consumer(
+      builder: (context, sheetRef, _) {
+        final state = sheetRef.watch(commentsProvider);
+        final actions = sheetRef.read(commentsProvider.notifier);
+        if (state.videoId != videoId) return const SizedBox.shrink();
+        return Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
+          child: CommentsBottomSheet(
+            commentCountText: count == null ? '' : '$count',
+            comments: state.comments,
+            isLoading: state.isLoading,
+            commentsDisabled: state.commentsDisabled,
+            errorMessage: state.errorMessage,
+            actions: actions,
+            replies: state.replies,
+            hasMore: state.nextContinuationToken != null,
+            onSortChanged: state.newestSortToken == null
+                ? null
+                : (id) => actions.setSort(CommentSort.values.byName(id)),
+            onLoadMore: actions.loadMore,
+            onTimestampTap: (time) {
+              if (state.canSeek(activeVideoId())) seek(time);
+              Navigator.pop(ctx);
+            },
+          ),
+        );
+      },
+    ),
+  );
+}
+
 class CommentsBottomSheet extends StatefulWidget {
   final String commentCountText;
+  final String? errorMessage;
+  final bool hasMore;
+  final CommentsNotifier? actions;
+  final Map<String, ReplyPage> replies;
   final List<CommentThread> comments;
   final bool isLoading;
   final bool commentsDisabled;
@@ -20,6 +87,10 @@ class CommentsBottomSheet extends StatefulWidget {
     required this.comments,
     this.isLoading = false,
     this.commentsDisabled = false,
+    this.hasMore = false,
+    this.errorMessage,
+    this.actions,
+    this.replies = const {},
     this.onSortChanged,
     required this.onLoadMore,
     required this.onTimestampTap,
@@ -167,6 +238,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                       n.metrics.axis == Axis.vertical &&
                       !widget.isLoading &&
                       !widget.commentsDisabled &&
+                      widget.errorMessage == null &&
                       widget.comments.isNotEmpty &&
                       (n.scrollDelta ?? 0) > 0 &&
                       n.metrics.pixels >= n.metrics.maxScrollExtent * .85) {
@@ -194,7 +266,10 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                         ),
                       ),
                     if (widget.commentsDisabled ||
-                        widget.comments.isEmpty && !widget.isLoading)
+                        widget.comments.isEmpty &&
+                            !widget.isLoading &&
+                            widget.errorMessage == null &&
+                            !widget.hasMore)
                       SliverFillRemaining(
                         hasScrollBody: false,
                         child: Center(
@@ -203,7 +278,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                             child: Text(
                               widget.commentsDisabled
                                   ? 'Tính năng bình luận đã bị tắt cho video này.'
-                                  : 'Chưa có bình luận nào.',
+                                  : '0 bình luận',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Color(0xffaaaaaa),
@@ -225,11 +300,34 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                               c.replyContinuationToken,
                             )),
                             comment: c,
+                            actions: widget.actions,
+                            page: widget.replies[c.commentId],
                             onTimestampTap: widget.onTimestampTap,
                             load: widget.onLoadReplies,
                           );
                         },
                       ),
+                      if (!widget.isLoading &&
+                          (widget.errorMessage != null || widget.hasMore))
+                        SliverToBoxAdapter(
+                          child: Column(
+                            children: [
+                              if (widget.errorMessage != null)
+                                Text(
+                                  widget.errorMessage!,
+                                  style: const TextStyle(color: Colors.white70),
+                                ),
+                              TextButton(
+                                onPressed: widget.onLoadMore,
+                                child: Text(
+                                  widget.errorMessage == null
+                                      ? 'Xem thêm bình luận'
+                                      : 'Thử lại',
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                       if (widget.isLoading)
                         const SliverToBoxAdapter(
                           child: Center(
@@ -247,6 +345,11 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                 ),
               ),
             ),
+            if (!widget.commentsDisabled && widget.actions != null)
+              CommentComposer(
+                loggedIn: widget.actions!.loggedIn,
+                submit: widget.actions!.post,
+              ),
           ],
         ),
       ),
@@ -260,8 +363,12 @@ class _Thread extends StatefulWidget {
     required this.comment,
     required this.onTimestampTap,
     required this.load,
+    this.actions,
+    this.page,
   });
   final CommentThread comment;
+  final CommentsNotifier? actions;
+  final ReplyPage? page;
   final ValueChanged<Duration> onTimestampTap;
   final Future<List<CommentThread>> Function(String)? load;
   @override
@@ -270,6 +377,39 @@ class _Thread extends StatefulWidget {
 
 class _ThreadState extends State<_Thread> {
   bool _expanded = false;
+  CommentThread? _target;
+  String? _error;
+
+  void _expand() {
+    _expanded = true;
+    if (widget.actions != null) {
+      widget.actions!.loadReplies(widget.comment.commentId);
+    } else {
+      _pending ??= _request();
+    }
+  }
+
+  void _reply(CommentThread target) {
+    setState(() {
+      if (widget.actions?.loggedIn != true) {
+        _error = CommentsNotifier.signIn;
+      } else {
+        _error = null;
+        _target = target;
+        _expand();
+      }
+    });
+  }
+
+  Future<void> _vote(CommentThread target, bool down) async {
+    final result = await widget.actions?.vote(
+      target,
+      dislike: down,
+      threadId: target == widget.comment ? null : widget.comment.commentId,
+    );
+    if (mounted) setState(() => _error = result);
+  }
+
   Future<List<CommentThread>>? _pending;
 
   Future<List<CommentThread>>? _request() {
@@ -291,14 +431,50 @@ class _ThreadState extends State<_Thread> {
           comment: widget.comment,
           onTimestampTap: widget.onTimestampTap,
           isRepliesExpanded: _expanded,
+          onVote: (down) => _vote(widget.comment, down),
+          onReply: () => _reply(widget.comment),
           onToggleReplies: () {
             setState(() {
-              _expanded = !_expanded;
-              if (_expanded) _pending ??= _request();
+              if (_expanded) {
+                _expanded = false;
+              } else {
+                _expand();
+              }
             });
           },
         ),
-        if (_expanded)
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Text(_error!, style: const TextStyle(color: Colors.white70)),
+          ),
+        if (_expanded && widget.actions != null)
+          RepliesThreadView(
+            isLoading: widget.page?.loading == true,
+            replies: widget.page?.items ?? const [],
+            onTimestampTap: widget.onTimestampTap,
+            onVote: _vote,
+            onReply: _reply,
+            onMore:
+                widget.page?.continuationToken == null || widget.page!.failed
+                ? null
+                : () =>
+                      widget.actions!.loadMoreReplies(widget.comment.commentId),
+            onRetry: widget.page?.failed != true
+                ? null
+                : () =>
+                      widget.actions!.loadMoreReplies(widget.comment.commentId),
+            composer: CommentComposer(
+              loggedIn: widget.actions!.loggedIn,
+              replyTo: (_target ?? widget.comment).authorName,
+              submit: (text) => widget.actions!.post(
+                text,
+                threadId: widget.comment.commentId,
+                target: _target,
+              ),
+            ),
+          )
+        else if (_expanded)
           FutureBuilder<List<CommentThread>>(
             future: _pending,
             builder: (context, snapshot) => RepliesThreadView(

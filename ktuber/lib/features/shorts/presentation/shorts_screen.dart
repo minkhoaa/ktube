@@ -7,7 +7,13 @@ import '../../../core/player/pip_controller.dart';
 import '../../../core/player/player_state.dart';
 import '../../channel/presentation/channel_screen.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
-import '../../comments/providers/comments_provider.dart';
+import 'package:flutter/services.dart';
+import '../../../core/innertube/models/subscribed_channel.dart';
+import '../../player/providers/video_rating_provider.dart';
+import '../../player/presentation/widgets/download_quality_dialog.dart';
+import '../../playlist/providers/user_playlists_provider.dart';
+import '../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
+import '../../subscriptions/providers/subscriptions_provider.dart';
 import '../../player/providers/player_provider.dart';
 import '../../search/presentation/search_screen.dart';
 import '../providers/shorts_provider.dart';
@@ -95,25 +101,58 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
     }
   }
 
-  Future<void> _openChannel(ShortsItem item) async {
+  Future<void> _rate(ShortsItem item, bool dislike) async {
+    if (!_isOnCard(item)) return;
+    final error = await ref
+        .read(videoRatingProvider.notifier)
+        .rate(item.toVideoItem(), dislike: dislike);
+    if (error != null && _isOnCard(item)) _notice(error);
+  }
+
+  Future<void> _openChannel(ShortsItem item, {bool subscribe = false}) async {
     final intent = _intent;
     if (_openingChannel == intent || !_isOnCard(item)) return;
     _openingChannel = intent;
     try {
-      // A Short contains no reliable channel ID. Resolve only on explicit tap
-      // and hand off the actual subscription to the channel's own controls.
-      final current = await ref
-          .read(innertubeClientProvider)
-          .fetchWatchNext(item.videoId);
-      if (intent != _intent || !_isOnCard(item)) return;
-      if (current.channelId.trim().isEmpty || current.videoId != item.videoId) {
-        _notice('Không tìm thấy kênh của video này.');
-        return;
+      var id = item.channelId;
+      var title = item.channelTitle;
+      var avatar = item.channelAvatarUrl;
+      if (id == null || id.trim().isEmpty) {
+        final current = await ref
+            .read(innertubeClientProvider)
+            .fetchWatchNext(item.videoId);
+        if (intent != _intent || !_isOnCard(item)) return;
+        if (current.channelId.trim().isEmpty ||
+            current.videoId != item.videoId) {
+          _notice('Không tìm thấy kênh của video này.');
+          return;
+        }
+        id = current.channelId;
+        title = current.channelTitle;
+        avatar = current.channelAvatarUrl;
       }
-      await _openPage(ChannelScreen(channelId: current.channelId));
+      if (subscribe) {
+        await ref
+            .read(localSubscribedIdsProvider.notifier)
+            .toggleSubscribe(
+              SubscribedChannel(
+                channelId: id,
+                title: title ?? id,
+                avatarUrl: avatar,
+              ),
+            );
+      } else {
+        await _openPage(ChannelScreen(channelId: id));
+      }
+    } on SubscriptionSyncException catch (e) {
+      if (_isOnCard(item)) _notice(e.toString());
     } catch (_) {
       if (intent == _intent && _isOnCard(item)) {
-        _notice('Không thể mở kênh. Hãy thử lại.');
+        _notice(
+          subscribe
+              ? 'Không thể cập nhật đăng ký.'
+              : 'Không thể mở kênh. Hãy thử lại.',
+        );
       }
     } finally {
       if (_openingChannel == intent) _openingChannel = null;
@@ -186,9 +225,11 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
                     size: 48,
                   ),
                   const SizedBox(height: 12),
-                  const Text(
-                    'Không tìm thấy video Shorts nào',
-                    style: TextStyle(color: Colors.white70),
+                  Text(
+                    shortsState.errorMessage == null
+                        ? 'Không tìm thấy video Shorts nào'
+                        : 'Không thể tải Shorts. Kiểm tra kết nối mạng.',
+                    style: const TextStyle(color: Colors.white70),
                   ),
                   const SizedBox(height: 12),
                   ElevatedButton(
@@ -213,6 +254,24 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
       );
     }
 
+    final current = shortsState.items[shortsState.currentIndex];
+    final liked = ref.watch(
+      userPlaylistsProvider.select(
+        (lists) => lists.any(
+          (p) => p.id == 'liked_videos' && p.videoIds.contains(current.videoId),
+        ),
+      ),
+    );
+    final disliked = ref.watch(
+      videoRatingProvider.select((ids) => ids.contains(current.videoId)),
+    );
+    final subscribed =
+        current.channelId != null &&
+        ref.watch(
+          localSubscribedIdsProvider.select(
+            (ids) => ids.contains(current.channelId),
+          ),
+        );
     return PageView.builder(
       controller: _pageController,
       scrollDirection: Axis.vertical,
@@ -226,7 +285,10 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
         final isCurrent = index == shortsState.currentIndex;
 
         return ShortsVideoCard(
-          item: item,
+          item: isCurrent ? item.copyWith(isLiked: liked) : item,
+          isSubscribed: isCurrent && subscribed,
+          isDisliked: isCurrent && !liked && disliked,
+          onSubscribe: () => _openChannel(item, subscribe: true),
           isPlaying: shortsState.isPlaying,
           isCurrent: isCurrent,
           textureId: shortsState.shortsTextureId,
@@ -244,11 +306,8 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
               ref.read(shortsProvider.notifier).togglePlay();
             }
           },
-          onLike: () {
-            if (_isOnCard(item)) {
-              ref.read(shortsProvider.notifier).toggleLike(index);
-            }
-          },
+          onLike: () => _rate(item, false),
+          onDislike: () => _rate(item, true),
           onShare: () => _share(item),
           onOpenChannel: () => _openChannel(item),
           onComments: () async {
@@ -261,45 +320,22 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
               if (!context.mounted || intent != _intent || !_isOnCard(item)) {
                 return;
               }
-              if (watchNext.commentsDisabled ||
-                  watchNext.commentContinuationToken?.isNotEmpty != true) {
-                _notice(
-                  watchNext.commentsDisabled
-                      ? 'Video này đã tắt bình luận.'
-                      : 'Không có bình luận để hiển thị.',
-                );
+              if (watchNext.commentsDisabled) {
+                _notice('Video này đã tắt bình luận.');
                 return;
               }
-              ref
-                  .read(commentsProvider.notifier)
-                  .loadInitialComments(watchNext.commentContinuationToken!);
-              showModalBottomSheet(
-                context: context,
-                useRootNavigator: true,
-                isScrollControlled: true,
-                backgroundColor: Colors.transparent,
-                builder: (ctx) {
-                  return Consumer(
-                    builder: (context, ref, _) {
-                      final commentsState = ref.watch(commentsProvider);
-                      return CommentsBottomSheet(
-                        commentCountText: watchNext.commentCount != null
-                            ? '${watchNext.commentCount}'
-                            : '',
-                        comments: commentsState.comments,
-                        isLoading: commentsState.isLoading,
-                        onSortChanged: null,
-                        onLoadReplies: (token) => ref
-                            .read(innertubeClientProvider)
-                            .fetchComments(token),
-                        onLoadMore: () {
-                          ref.read(commentsProvider.notifier).loadMore();
-                        },
-                        onTimestampTap: (_) => Navigator.pop(ctx),
-                      );
-                    },
-                  );
-                },
+              showVideoComments(
+                context,
+                ref,
+                videoId: item.videoId,
+                token: watchNext.commentContinuationToken,
+                count: watchNext.commentCount,
+                disabled: false,
+                activeVideoId: () => mounted && _intent == intent
+                    ? ref.read(shortsProvider).activeVideoId
+                    : null,
+                seek: (time) =>
+                    ref.read(shortsProvider.notifier).seek(item.videoId, time),
               );
             } catch (_) {
               if (intent == _intent && _isOnCard(item)) {
@@ -317,7 +353,8 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
   @override
   Widget build(BuildContext context) {
     ref.listen(tabReselectCounterProvider(1), (_, _) {
-      if (_pageController.hasClients && ref.read(shortsProvider).items.length > 1) {
+      if (_pageController.hasClients &&
+          ref.read(shortsProvider).items.length > 1) {
         _pageController.jumpToPage(0);
       } else {
         ref.read(shortsProvider.notifier).loadFeed();
@@ -371,6 +408,22 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
         children: [
           _buildContent(context, shortsState),
           if (item != null &&
+              index == shortsState.items.length - 1 &&
+              (shortsState.pageFailed || shortsState.continuationToken != null))
+            Positioned(
+              bottom: 50,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: FilledButton(
+                  onPressed: shortsState.loadingMore
+                      ? null
+                      : ref.read(shortsProvider.notifier).loadMore,
+                  child: Text(shortsState.pageFailed ? 'Thử lại' : 'Tải thêm'),
+                ),
+              ),
+            ),
+          if (item != null &&
               shortsState.isFirstFrameRendered &&
               shortsState.activeVideoId == item.videoId)
             Positioned(
@@ -402,6 +455,26 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
                         ),
                       ),
                     ),
+                    if (item != null)
+                      IconButton(
+                        tooltip: shortsState.muted ? 'Bật tiếng' : 'Tắt tiếng',
+                        icon: Icon(
+                          shortsState.muted
+                              ? Icons.volume_off
+                              : Icons.volume_up,
+                          color: Colors.white,
+                          shadows: shadow,
+                        ),
+                        onPressed: () async {
+                          try {
+                            await ref
+                                .read(shortsProvider.notifier)
+                                .toggleMute();
+                          } catch (_) {
+                            _notice('Không thể thay đổi âm lượng.');
+                          }
+                        },
+                      ),
                     SizedBox.square(
                       dimension: 44,
                       child: IconButton(
@@ -426,29 +499,74 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
                             color: Colors.white,
                             shadows: shadow,
                           ),
-                          onSelected: (action) {
+                          onSelected: (action) async {
                             if (!_isOnCard(item)) return;
-                            if (action == 'copy') {
-                              _share(item);
-                            } else {
-                              _openChannel(item);
+                            final video = item.toVideoItem();
+                            switch (action) {
+                              case 'copy':
+                                try {
+                                  await Clipboard.setData(
+                                    ClipboardData(
+                                      text:
+                                          'https://www.youtube.com/shorts/${item.videoId}',
+                                    ),
+                                  );
+                                  _notice('Đã sao chép liên kết Shorts.');
+                                } catch (_) {
+                                  _notice('Không thể sao chép liên kết.');
+                                }
+                              case 'share':
+                                await _share(item);
+                              case 'channel':
+                                await _openChannel(item);
+                              case 'save':
+                                showModalBottomSheet<void>(
+                                  context: context,
+                                  isScrollControlled: true,
+                                  builder: (_) => SaveToPlaylistBottomSheet(
+                                    videoId: video.id,
+                                    video: video,
+                                  ),
+                                );
+                              case 'download':
+                                await showDownloadDialog(context, ref, video);
+                              case 'skip':
+                                if (index == shortsState.items.length - 1) {
+                                  await ref
+                                      .read(shortsProvider.notifier)
+                                      .loadMore();
+                                }
+                                if (!_isOnCard(item) ||
+                                    !_pageController.hasClients) {
+                                  return;
+                                }
+                                if (index + 1 <
+                                    ref.read(shortsProvider).items.length) {
+                                  await _pageController.nextPage(
+                                    duration: const Duration(milliseconds: 260),
+                                    curve: Curves.easeOut,
+                                  );
+                                } else {
+                                  _notice('Không còn video Shorts.');
+                                }
                             }
                           },
-                          itemBuilder: (_) => const [
-                            PopupMenuItem(
-                              value: 'copy',
-                              child: Text(
-                                'Sao chép liên kết',
-                                style: TextStyle(color: Colors.white),
+                          itemBuilder: (_) => [
+                            for (final entry in const {
+                              'copy': 'Sao chép liên kết',
+                              'save': 'Lưu vào danh sách phát',
+                              'download': 'Tải xuống',
+                              'share': 'Chia sẻ',
+                              'channel': 'Đi tới kênh',
+                              'skip': 'Không quan tâm',
+                            }.entries)
+                              PopupMenuItem(
+                                value: entry.key,
+                                child: Text(
+                                  entry.value,
+                                  style: const TextStyle(color: Colors.white),
+                                ),
                               ),
-                            ),
-                            PopupMenuItem(
-                              value: 'channel',
-                              child: Text(
-                                'Mở kênh',
-                                style: TextStyle(color: Colors.white),
-                              ),
-                            ),
                           ],
                         ),
                       ),
@@ -475,17 +593,87 @@ class _ShortProgress extends ConsumerWidget {
       initialData: service.shortsState,
       builder: (context, snapshot) {
         final playback = snapshot.data;
-        return LinearProgressIndicator(
-          key: const ValueKey('shorts_progress'),
-          minHeight: 2,
-          color: const Color(0xffff0033),
-          backgroundColor: Colors.white24,
-          value: playback != null && playback.currentVideo?.id == videoId
-              ? playback.progress
-              : 0,
-          semanticsLabel: 'Tiến độ Shorts',
+        final duration = playback?.currentVideo?.id == videoId
+            ? playback?.duration.inMilliseconds ?? 0
+            : 0;
+        return _Scrubber(
+          key: ValueKey(videoId),
+          duration: duration,
+          progress: duration > 0 ? playback!.progress : 0,
+          seek: (d) => ref.read(shortsProvider.notifier).seek(videoId, d),
         );
       },
+    );
+  }
+}
+
+class _Scrubber extends StatefulWidget {
+  final int duration;
+  final double progress;
+  final ValueChanged<Duration> seek;
+  const _Scrubber({
+    super.key,
+    required this.duration,
+    required this.progress,
+    required this.seek,
+  });
+  @override
+  State<_Scrubber> createState() => _ScrubberState();
+}
+
+class _ScrubberState extends State<_Scrubber> {
+  double? _drag;
+  void _seek(double value) {
+    if (widget.duration > 0) {
+      widget.seek(
+        Duration(milliseconds: (widget.duration * value.clamp(0, 1)).round()),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = _drag ?? widget.progress;
+    return Semantics(
+      label: 'Tiến độ Shorts',
+      value: '${(progress * 100).round()}%',
+      increasedValue: '${((progress + .05).clamp(0, 1) * 100).round()}%',
+      decreasedValue: '${((progress - .05).clamp(0, 1) * 100).round()}%',
+      onIncrease: () => _seek(progress + .05),
+      onDecrease: () => _seek(progress - .05),
+      child: LayoutBuilder(
+        builder: (context, box) {
+          double fraction(Offset offset) =>
+              (offset.dx / box.maxWidth).clamp(0, 1);
+          return GestureDetector(
+            key: const ValueKey('shorts_scrubber'),
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (details) => _seek(fraction(details.localPosition)),
+            onHorizontalDragStart: (d) =>
+                setState(() => _drag = fraction(d.localPosition)),
+            onHorizontalDragUpdate: (d) =>
+                setState(() => _drag = fraction(d.localPosition)),
+            onHorizontalDragCancel: () => setState(() => _drag = null),
+            onHorizontalDragEnd: (_) {
+              _seek(_drag ?? progress);
+              setState(() => _drag = null);
+            },
+            child: SizedBox(
+              height: 44,
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: LinearProgressIndicator(
+                  key: const ValueKey('shorts_progress'),
+                  minHeight: _drag == null ? 2 : 6,
+                  color: const Color(0xffff0033),
+                  backgroundColor: Colors.white24,
+                  value: progress,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }

@@ -1,110 +1,146 @@
 import '../models/shorts_item.dart';
+import '../models/paged_result.dart';
+import '../models/watch_next_response.dart';
+import 'discovery_endpoint.dart';
 
 class ShortsEndpoint {
-  static List<ShortsItem> parseShortsJson(Map<String, dynamic> json) {
-    final List<ShortsItem> items = [];
-    final Set<String> seenIds = {};
+  static PagedResult<ShortsItem> parsePage(Json json) => PagedResult(
+    items: parseShortsJson(json),
+    continuationToken: DiscoveryEndpoint.parse(json).continuationToken,
+  );
 
-    try {
-      void traverse(dynamic node) {
-        if (node is Map) {
-          if (node.containsKey('shortsLockupViewModel') &&
-              node['shortsLockupViewModel'] is Map) {
-            final vm = Map<String, dynamic>.from(
-              node['shortsLockupViewModel'] as Map,
-            );
-            var videoId =
-                vm['onTap']?['innertubeCommand']?['reelWatchEndpoint']?['videoId']
-                    as String? ??
-                vm['entityId'] as String? ??
-                '';
-            if (videoId.startsWith('shorts-shelf-item-')) {
-              videoId = videoId.replaceFirst('shorts-shelf-item-', '');
-            }
+  static String? _text(dynamic value) {
+    final text = DiscoveryEndpoint.label(value).trim();
+    return text.isEmpty ? null : text;
+  }
 
-            final title =
-                vm['overlayMetadata']?['primaryText']?['content'] as String? ??
-                _extractText(vm['headline']) ??
-                (vm['accessibilityText'] as String? ?? '');
-            final thumbUrl = _extractShortsLockupThumbnail(vm);
+  static List<ShortsItem> parseShortsJson(Json json) {
+    final items = <String, ShortsItem>{};
 
-            if (videoId.isNotEmpty && seenIds.add(videoId)) {
-              items.add(
-                ShortsItem(
-                  videoId: videoId,
-                  title: title,
-                  thumbnailUrl: thumbUrl,
-                ),
-              );
-            }
-          } else if (node.containsKey('reelItemRenderer') &&
-              node['reelItemRenderer'] is Map) {
-            final reel = Map<String, dynamic>.from(
-              node['reelItemRenderer'] as Map,
-            );
-            final videoId = reel['videoId'] as String? ?? '';
-            final title = _extractText(reel['headline']) ?? '';
-            final thumbUrl =
-                _extractThumbnailFromList(reel['thumbnail']?['thumbnails']) ??
-                _extractThumbnailFromList(reel['thumbnail']?['sources']);
-            if (videoId.isNotEmpty && seenIds.add(videoId)) {
-              items.add(
-                ShortsItem(
-                  videoId: videoId,
-                  title: title,
-                  thumbnailUrl: thumbUrl,
-                  channelTitle: _extractText(reel['channelTitleText']),
-                ),
-              );
-            }
-          } else if (node.containsKey('videoRenderer') &&
-              node['videoRenderer'] is Map) {
-            final vr = Map<String, dynamic>.from(node['videoRenderer'] as Map);
-            final reelEp =
-                vr['navigationEndpoint']?['reelWatchEndpoint'] as Map?;
-            if (reelEp != null) {
-              final videoId =
-                  (reelEp['videoId'] as String?) ??
-                  (vr['videoId'] as String?) ??
-                  '';
-              final title = _extractText(vr['title']) ?? '';
-              final thumbUrl =
-                  _extractThumbnailFromList(vr['thumbnail']?['thumbnails']) ??
-                  _extractThumbnailFromList(reelEp['thumbnail']?['thumbnails']);
-              final channelTitle =
-                  _extractText(vr['ownerText']) ??
-                  _extractText(vr['shortBylineText']);
-              if (videoId.isNotEmpty && seenIds.add(videoId)) {
-                items.add(
-                  ShortsItem(
-                    videoId: videoId,
-                    title: title,
-                    thumbnailUrl: thumbUrl,
-                    channelTitle: channelTitle,
-                  ),
-                );
-              }
-            } else {
-              for (final v in node.values) {
-                traverse(v);
-              }
-            }
-          } else {
-            for (final v in node.values) {
-              traverse(v);
-            }
+    void visit(dynamic node) {
+      if (node is List) {
+        for (final child in node) {
+          visit(child);
+        }
+      } else if (node is Map) {
+        final renderer =
+            node['shortsLockupViewModel'] ??
+            node['reelItemRenderer'] ??
+            node['videoRenderer'];
+        if (renderer is! Json) {
+          for (final child in node.values) {
+            visit(child);
           }
-        } else if (node is List) {
-          for (final elem in node) {
-            traverse(elem);
+          return;
+        }
+        final reel =
+            renderer['onTap']?['innertubeCommand']?['reelWatchEndpoint'] ??
+            renderer['navigationEndpoint']?['reelWatchEndpoint'];
+        if (node['videoRenderer'] != null && reel == null) return;
+        final raw =
+            reel?['videoId'] ?? renderer['videoId'] ?? renderer['entityId'];
+        if (raw is! String || raw.isEmpty) return;
+        final id = raw.replaceFirst('shorts-shelf-item-', '');
+        final owner =
+            renderer['channelTitleText'] ??
+            renderer['ownerText'] ??
+            renderer['shortBylineText'];
+        final runs = owner is Map ? owner['runs'] as List? : null;
+        final channel =
+            runs?.firstOrNull?['navigationEndpoint']?['browseEndpoint'] ??
+            renderer['channelNavigationEndpoint']?['browseEndpoint'];
+        final avatar =
+            renderer['channelThumbnail'] ??
+            renderer['channelThumbnailSupportedRenderers']?['channelThumbnailWithLinkRenderer']?['thumbnail'];
+        final meta = renderer['overlayMetadata'];
+        items.putIfAbsent(
+          id,
+          () => ShortsItem(
+            videoId: id,
+            title:
+                _text(meta?['primaryText']) ??
+                _text(renderer['headline']) ??
+                _text(renderer['title']) ??
+                _text(renderer['accessibilityText']) ??
+                '',
+            thumbnailUrl:
+                _extractShortsLockupThumbnail(renderer) ??
+                _extractThumbnailFromList(reel?['thumbnail']?['thumbnails']),
+            channelTitle: _text(owner) ?? _text(renderer['channelTitle']),
+            channelId: renderer['channelId'] ?? channel?['browseId'],
+            channelAvatarUrl:
+                renderer['channelAvatarUrl'] ??
+                _extractThumbnailFromList(
+                  avatar?['thumbnails'] ?? avatar?['sources'],
+                ),
+            viewCount: _text(
+              renderer['viewCountText'] ?? meta?['secondaryText'],
+            ),
+            duration: _text(renderer['lengthText']),
+            likeCountText: _text(
+              renderer['likeCountText'] ?? meta?['likeCountText'],
+            ),
+            commentCountText: _text(
+              renderer['commentCountText'] ?? meta?['commentCountText'],
+            ),
+            soundTitle: _text(renderer['soundTitle'] ?? meta?['soundTitle']),
+          ),
+        );
+      }
+    }
+
+    visit(json);
+    return items.values.toList();
+  }
+
+  static ShortsItem enrich(
+    ShortsItem item,
+    Json json,
+    WatchNextResponse watch,
+  ) {
+    String? likes, sound;
+    void visit(dynamic node) {
+      if (node is List) {
+        for (final child in node) {
+          visit(child);
+        }
+      } else if (node is Map) {
+        final toggle = node['toggleButtonRenderer'];
+        if (toggle?['defaultIcon']?['iconType'] == 'LIKE') {
+          likes ??= _text(toggle['defaultText']);
+        }
+        if (node['likeButtonViewModel'] case Map like) {
+          likes ??= _text(
+            like['toggleButtonViewModel']?['toggleButtonViewModel']?['defaultButtonViewModel']?['buttonViewModel']?['title'],
+          );
+        }
+        likes ??= _text(node['likeCountText']);
+        sound ??= _text(
+          node['soundTitle'] ??
+              node['reelSoundMetadataRenderer']?['soundTitle'] ??
+              node['reelPlayerOverlayRenderer']?['soundMetadata']?['title'] ??
+              node['musicTrackRenderer']?['track'],
+        );
+        for (final entry in node.entries) {
+          if (entry.key != 'secondaryResults' &&
+              entry.key != 'commentThreadRenderer') {
+            visit(entry.value);
           }
         }
       }
+    }
 
-      traverse(json);
-    } catch (_) {}
-
-    return items;
+    visit(json);
+    return item.copyWith(
+      title: _text(watch.title),
+      channelTitle: _text(watch.channelTitle),
+      channelId: _text(watch.channelId),
+      channelAvatarUrl: watch.channelAvatarUrl,
+      commentCountText: watch.commentCount?.toString(),
+      likeCountText: likes,
+      soundTitle: sound,
+      viewCount: watch.viewCount?.toString(),
+    );
   }
 
   /// Extracts thumbnail URL from YouTube's `shortsLockupViewModel`, prioritizing
@@ -155,22 +191,6 @@ class ShortsEndpoint {
         if (url != null && url.isNotEmpty) {
           return url;
         }
-      }
-    }
-    return null;
-  }
-
-  static String? _extractText(dynamic obj) {
-    if (obj == null) return null;
-    if (obj is String) return obj;
-    if (obj is Map) {
-      if (obj['simpleText'] is String) return obj['simpleText'] as String;
-      if (obj['content'] is String) return obj['content'] as String;
-      if (obj['runs'] is List) {
-        final runs = obj['runs'] as List;
-        return runs
-            .map((r) => (r is Map && r['text'] != null) ? r['text'].toString() : '')
-            .join();
       }
     }
     return null;

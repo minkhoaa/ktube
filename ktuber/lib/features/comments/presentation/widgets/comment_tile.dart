@@ -2,18 +2,23 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/innertube/models/comment_thread.dart';
+import '../../../../core/player/system_player.dart';
 
 class CommentTile extends StatefulWidget {
   final CommentThread comment;
   final ValueChanged<Duration> onTimestampTap;
   final VoidCallback? onToggleReplies;
   final bool isRepliesExpanded;
+  final ValueChanged<bool>? onVote;
+  final VoidCallback? onReply;
 
   const CommentTile({
     super.key,
     required this.comment,
     required this.onTimestampTap,
     this.onToggleReplies,
+    this.onVote,
+    this.onReply,
     this.isRepliesExpanded = false,
   });
 
@@ -22,7 +27,10 @@ class CommentTile extends StatefulWidget {
 }
 
 class _CommentTileState extends State<CommentTile> {
-  static final _timestamp = RegExp(r'\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b');
+  static final _linksPattern = RegExp(
+    r'https?://[^\s<>]+|(?<![\w@])[#@][\p{L}\p{M}\d_.-]+|\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b',
+    unicode: true,
+  );
   static const _blue = Color(0xff3ea6ff);
   static const _secondary = Color(0xffaaaaaa);
   final List<TapGestureRecognizer> _links = [];
@@ -59,17 +67,37 @@ class _CommentTileState extends State<CommentTile> {
   List<InlineSpan> _parse(String text) {
     final spans = <InlineSpan>[];
     int offset = 0;
-    for (final match in _timestamp.allMatches(text)) {
+    for (final match in _linksPattern.allMatches(text)) {
       if (match.start > offset) {
         spans.add(TextSpan(text: text.substring(offset, match.start)));
       }
-      final time = Duration(
-        hours: int.parse(match.group(1) ?? '0'),
-        minutes: int.parse(match.group(2)!),
-        seconds: int.parse(match.group(3)!),
-      );
+      final link = match[0]!;
       final recognizer = TapGestureRecognizer()
-        ..onTap = () => widget.onTimestampTap(time);
+        ..onTap = () async {
+          if (match[3] != null) {
+            widget.onTimestampTap(
+              Duration(
+                hours: int.parse(match[1] ?? '0'),
+                minutes: int.parse(match[2]!),
+                seconds: int.parse(match[3]!),
+              ),
+            );
+            return;
+          }
+          final url = link.startsWith('#')
+              ? Uri.https(
+                  'www.youtube.com',
+                  '/hashtag/${link.substring(1)}',
+                ).toString()
+              : link.startsWith('@')
+              ? Uri.https('www.youtube.com', '/$link').toString()
+              : link;
+          if (await systemPlayer<bool>('openUrl', url) != true && mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Không thể mở liên kết')),
+            );
+          }
+        };
       _links.add(recognizer);
       spans.add(
         TextSpan(
@@ -88,36 +116,43 @@ class _CommentTileState extends State<CommentTile> {
     return spans;
   }
 
-  // There is no comment mutation endpoint. Explain instead of changing counts.
-  Widget _readOnlyAction(IconData icon, String label, {int? count}) {
+  Widget _action(
+    IconData icon,
+    String label,
+    VoidCallback? onTap, {
+    int? count,
+    bool selected = false,
+  }) {
     return Tooltip(
-      triggerMode: TooltipTriggerMode.tap,
-      message: '$label: chưa hỗ trợ trong KTuber',
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 18, color: _secondary),
-              if (count != null && count > 0) ...[
-                const SizedBox(width: 5),
-                Flexible(
-                  child: Text(
-                    '$count',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: _secondary,
-                      fontSize: 12,
-                      fontFeatures: [FontFeature.tabularFigures()],
+      message: label,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, size: 18, color: selected ? _blue : _secondary),
+                if (count != null && count > 0) ...[
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      '$count',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: _secondary,
+                        fontSize: 12,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),
@@ -208,16 +243,28 @@ class _CommentTileState extends State<CommentTile> {
                 Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    _readOnlyAction(
+                    _action(
                       Icons.thumb_up_outlined,
                       'Thích',
+                      () => widget.onVote?.call(false),
                       count: comment.likeCount,
+                      selected: comment.rating == 'like',
                     ),
-                    _readOnlyAction(Icons.thumb_down_outlined, 'Không thích'),
-                    _readOnlyAction(Icons.reply_rounded, 'Viết phản hồi'),
+                    _action(
+                      Icons.thumb_down_outlined,
+                      'Không thích',
+                      () => widget.onVote?.call(true),
+                      selected: comment.rating == 'dislike',
+                    ),
+                    _action(
+                      Icons.reply_rounded,
+                      'Viết phản hồi',
+                      widget.onReply,
+                    ),
                   ],
                 ),
-                if (comment.replyCount > 0)
+                if (comment.replyCount > 0 ||
+                    comment.replyContinuationToken != null)
                   TextButton(
                     onPressed: widget.onToggleReplies,
                     style: TextButton.styleFrom(
@@ -245,7 +292,11 @@ class _CommentTileState extends State<CommentTile> {
                           ),
                           const SizedBox(width: 4),
                           Flexible(
-                            child: Text('${comment.replyCount} phản hồi'),
+                            child: Text(
+                              comment.replyCount == 0
+                                  ? 'Xem phản hồi'
+                                  : '${comment.replyCount} phản hồi',
+                            ),
                           ),
                         ],
                       ),
