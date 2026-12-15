@@ -1,13 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/features/library/providers/downloads_provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ktuber/core/download/download_task.dart';
+import 'package:ktuber/core/download/download_option.dart';
+import 'package:ktuber/core/innertube/models/audio_track.dart';
 import 'package:ktuber/core/download/ktuber_downloader_service.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/stream_manifest.dart';
@@ -41,6 +43,260 @@ class MockDownloadsStore implements DownloadsStore {
 }
 
 void main() {
+  group('adaptive downloads', () {
+    const video = VideoItem(
+      id: 'adaptive',
+      title: 'Adaptive',
+      author: 'Creator',
+      duration: '1:00',
+      thumbnailUrl: '',
+    );
+    const avc = StreamFormat(
+      itag: 137,
+      url: 'https://test.invalid/video',
+      mimeType: 'video/mp4',
+      codecs: 'avc1.640028',
+      height: 1080,
+      contentLength: 6,
+    );
+    const vietnamese = StreamFormat(
+      itag: 140,
+      url: 'https://test.invalid/audio',
+      mimeType: 'audio/mp4',
+      codecs: 'mp4a.40.2',
+      bitrate: 96_000,
+      contentLength: 6,
+      audioTrack: AudioTrack(id: 'vi.4', displayName: 'Tiếng Việt'),
+    );
+    late Directory directory;
+    late LocalDownloadsStore store;
+
+    setUp(() async {
+      directory = await Directory.systemTemp.createTemp('ktuber_adaptive');
+      store = LocalDownloadsStore(directoryProvider: () async => directory);
+    });
+    tearDown(() => directory.delete(recursive: true));
+
+    test('excludes raw cipher entries and pairs AVC with preferred AAC', () {
+      final cipher = StreamFormat.fromJson({
+        'itag': 22,
+        'mimeType': 'video/mp4',
+        'signatureCipher': 'url=https%3A%2F%2Ftest.invalid&s=unresolved',
+      });
+      final otherCipher = StreamFormat.fromJson({
+        'itag': 18,
+        'mimeType': 'video/mp4',
+        'cipher': 's=unresolved',
+      });
+      expect(cipher.url, isEmpty);
+      expect(otherCipher.hasDirectUrl, isFalse);
+      final onlyCipher = StreamManifest(
+        videoId: video.id,
+        videoStreams: [],
+        audioStreams: [],
+        progressiveStreams: [cipher, otherCipher],
+      );
+      expect(onlyCipher.hasPlayableStreams, isFalse);
+      expect(DownloadOption.fromManifest(onlyCipher), isEmpty);
+
+      final english = vietnamese.copyWith(
+        bitrate: 128_000,
+        audioTrack: const AudioTrack(
+          id: 'en.4',
+          displayName: 'English',
+          isDefault: true,
+        ),
+      );
+      final manifest = StreamManifest(
+        videoId: video.id,
+        videoStreams: [
+          avc,
+          avc.copyWith(itag: 399, codecs: 'av01.0.08M.08', bitrate: 4_000_000),
+          avc.copyWith(itag: 400, height: 1440, codecs: 'av01.0.12M.08'),
+          avc.copyWith(itag: 401, height: 2160, codecs: 'av01.0.13M.08'),
+        ],
+        audioStreams: [english, vietnamese],
+        progressiveStreams: [cipher],
+      );
+      final options = DownloadOption.fromManifest(manifest, androidSdk: 34);
+      final pairs = options.where((option) => !option.isAudioOnly).toList();
+      expect(pairs.map((option) => option.quality), [
+        '2160p',
+        '1440p',
+        '1080p',
+      ]);
+      expect(pairs.last.format, same(avc));
+      expect(pairs.last.audio, same(vietnamese));
+      expect(pairs.last.estimatedBytes(0), 12);
+      expect(
+        DownloadOption.fromManifest(
+          manifest,
+          preferredAudioTrackId: 'en.4',
+        ).first.audio,
+        same(english),
+      );
+    });
+
+    test(
+      'pauses either track, resumes with combined progress and calls the native mux bridge',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final blocked = Completer<void>();
+        final lateReply = Completer<http.StreamedResponse>();
+        final requests = <(String, String)>[];
+        final reported = <DownloadTask>[];
+        final muxCalls = <MethodCall>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(KtuberDownloaderService.channel, (
+          call,
+        ) async {
+          muxCalls.add(call);
+          final video = File(call.arguments['videoPath'] as String);
+          final audio = File(call.arguments['audioPath'] as String);
+          final output = File(call.arguments['outputPath'] as String);
+          expect(await video.readAsBytes(), [1, 2, 3, 4, 5, 6]);
+          expect(await audio.readAsBytes(), [1, 2, 3, 4, 5, 6]);
+          await output.writeAsString('muxed output');
+          await video.delete();
+          await audio.delete();
+          return null;
+        });
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(
+            KtuberDownloaderService.channel,
+            null,
+          ),
+        );
+        final service = KtuberDownloaderService(
+          store: store,
+          directoryProvider: () async => directory,
+          chunkSizeBytes: 3,
+          httpClient: MockClient.streaming((request, _) async {
+            final range = request.url.queryParameters['range']!;
+            final entry = (request.url.path, range);
+            requests.add(entry);
+            if (entry == ('/audio', '3-5') && !blocked.isCompleted) {
+              blocked.complete();
+              return lateReply.future;
+            }
+            return _adaptiveChunk(range);
+          }),
+        );
+        final task = await service.startDownload(
+          video: video,
+          format: avc,
+          isAudioOnly: false,
+          adaptiveAudio: vietnamese,
+          onProgress: reported.add,
+        );
+        await blocked.future;
+        await service.pauseDownload(task.id);
+        lateReply.complete(_adaptiveChunk('3-5'));
+        final paused = (await store.getDownload(task.id))!;
+        expect(paused.status, DownloadStatus.paused);
+        expect(paused.downloadedBytes, 9);
+        expect(paused.totalBytes, 12);
+        expect(paused.adaptiveAudioItag, 140);
+        expect(paused.audioTrackId, 'vi.4');
+        await service.resumeDownload(task.id, onProgress: reported.add);
+        await service.waitForDownload(task.id);
+        expect(requests, [
+          ('/video', '0-2'),
+          ('/video', '3-5'),
+          ('/audio', '0-2'),
+          ('/audio', '3-5'),
+          ('/audio', '3-5'),
+        ]);
+        expect(muxCalls.single.method, 'muxAdaptiveTracks');
+        expect(reported.last.status, DownloadStatus.completed);
+        expect(reported.last.downloadedBytes, 12);
+        expect(await File(task.localPath!).readAsString(), 'muxed output');
+        expect(await File('${task.localPath}.video.part').exists(), isFalse);
+        expect(await File('${task.localPath}.audio.part').exists(), isFalse);
+      },
+    );
+
+    test(
+      'missing native mux support fails with recoverable partials',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        final service = KtuberDownloaderService(
+          store: store,
+          directoryProvider: () async => directory,
+          httpClient: MockClient.streaming(
+            (request, _) async =>
+                _adaptiveChunk(request.url.queryParameters['range']!),
+          ),
+        );
+        final task = await service.startDownload(
+          video: video,
+          format: avc,
+          isAudioOnly: false,
+          adaptiveAudio: vietnamese,
+        );
+        await service.waitForDownload(task.id);
+        expect(
+          (await store.getDownload(task.id))?.status,
+          DownloadStatus.failed,
+        );
+        expect(await File(task.localPath!).exists(), isFalse);
+        expect(await File('${task.localPath}.video.part').length(), 6);
+        expect(await File('${task.localPath}.audio.part').length(), 6);
+      },
+    );
+
+    test(
+      'finds completed duplicates and replaces only after a new file is saved',
+      () async {
+        final muxCalled = Completer<void>();
+        final finishMux = Completer<void>();
+        final service = KtuberDownloaderService(
+          store: store,
+          directoryProvider: () async => directory,
+          httpClient: MockClient.streaming(
+            (request, _) async =>
+                _adaptiveChunk(request.url.queryParameters['range']!),
+          ),
+          mux: (video, audio, output) async {
+            muxCalled.complete();
+            await finishMux.future;
+            await File(output).writeAsString('replacement');
+            await File(video).delete();
+            await File(audio).delete();
+          },
+        );
+        Future<DownloadTask?> find() => service.findCompletedDuplicate(
+          videoId: video.id,
+          quality: '1080p',
+          isAudioOnly: false,
+        );
+        final original = await service.startDownload(
+          video: video,
+          format: avc,
+          isAudioOnly: false,
+        );
+        await service.waitForDownload(original.id);
+        expect((await find())?.id, original.id);
+        final replacement = await service.startDownload(
+          video: video,
+          format: avc,
+          isAudioOnly: false,
+          adaptiveAudio: vietnamese,
+          replaceId: original.id,
+        );
+        await muxCalled.future;
+        expect((await find())?.id, original.id);
+        finishMux.complete();
+        await service.waitForDownload(replacement.id);
+        expect((await find())?.id, replacement.id);
+        expect(await File(original.localPath!).exists(), isFalse);
+        await File(replacement.localPath!).delete();
+        expect(await find(), isNull);
+      },
+    );
+  });
+
   group('integrity and download lifecycle', () {
     late Directory dir;
     late MockDownloadsStore store;
@@ -1050,4 +1306,17 @@ void main() {
       expect(task.localPath, endsWith('.mp4'));
     });
   });
+}
+
+http.StreamedResponse _adaptiveChunk(String range) {
+  final offsets = range.split('-').map(int.parse).toList();
+  final start = offsets.first;
+  final end = offsets.last.clamp(start, 5);
+  return http.StreamedResponse(
+    Stream.value([
+      for (var offset = start; offset <= end; offset++) offset + 1,
+    ]),
+    206,
+    headers: {'content-range': 'bytes $start-$end/6'},
+  );
 }

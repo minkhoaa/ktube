@@ -217,7 +217,11 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     });
     _syncScreen();
     _ref.listen<bool>(playerExpandedProvider, (_, expanded) {
-      if (expanded && state.isAudioOnlyMode) unawaited(setAudioOnlyMode(false));
+      if (expanded &&
+          state.isAudioOnlyMode &&
+          (!state.isOffline || _order.current?.isAudioOnly == false)) {
+        unawaited(setAudioOnlyMode(false));
+      }
       if (!expanded) _ref.read(playerFullscreenProvider.notifier).state = false;
       _syncAutoPip();
     });
@@ -379,6 +383,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   void _resetForNewVideo(
     VideoItem video, {
     bool isOffline = false,
+    bool isAudioOnly = false,
     String? localUri,
     int startPositionMs = 0,
   }) {
@@ -409,7 +414,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       status: PlaybackStatus.loading,
       currentVideo: video,
       isOffline: isOffline,
-      isAudioOnlyMode: state.isAudioOnlyMode,
+      isAudioOnlyMode: isOffline
+          ? isAudioOnly
+          : !state.isOffline && state.isAudioOnlyMode,
       localUri: localUri,
       position: Duration(milliseconds: startPositionMs),
       playbackRate: state.playbackRate,
@@ -775,6 +782,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
   Future<void> playOfflineVideo({
     required VideoItem video,
+    bool isAudioOnly = false,
     String? localPath,
     String? localUri,
     int? startPositionMs,
@@ -782,7 +790,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     final path = localUri?.trim().isNotEmpty == true
         ? localUri
         : localPath ?? '';
-    _queue.playSingle(video, localPath: path);
+    _queue.playSingle(video, localPath: path, isAudioOnly: isAudioOnly);
     return _playEntry(_order.current!, startPositionMs: startPositionMs);
   }
 
@@ -860,7 +868,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     final video = entry.video;
     final localUri = entry.localPath;
     final offline = localUri != null;
-    final live = video.isLive;
+    final live = !offline && video.isLive;
     final rawLocal = localUri?.trim() ?? '';
     final resolvedLocalUri = rawLocal.isEmpty
         ? null
@@ -868,6 +876,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     _resetForNewVideo(
       video,
       isOffline: offline,
+      isAudioOnly: entry.isAudioOnly,
       localUri: resolvedLocalUri,
       startPositionMs: startPositionMs ?? 0,
     );
@@ -905,6 +914,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
         video,
         preferredQualityHeight: offline ? null : preferredHeight,
         localUri: resolvedLocalUri,
+        isAudioOnly: entry.isAudioOnly,
         forceRefresh: forceRefresh,
         startPositionMs: live ? 0 : startPositionMs ?? 0,
         preferVietnameseAudio: settings.prioritizeVietnameseDub,
@@ -1068,9 +1078,11 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     _history.updateProgress(video.id, position, state.duration);
   }
 
-  VideoItem? get _related => state.watchNextData?.relatedVideos
-      .where((v) => v.id.isNotEmpty && v.id != state.currentVideo?.id)
-      .firstOrNull;
+  VideoItem? get _related => state.isOffline
+      ? null
+      : state.watchNextData?.relatedVideos
+            .where((v) => v.id.isNotEmpty && v.id != state.currentVideo?.id)
+            .firstOrNull;
 
   Future<void> skipNext() async {
     final next = _queue.nextEntry();
@@ -1209,6 +1221,8 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       QueueEntry(
         video: video,
         localPath: state.isOffline ? state.localUri ?? '' : null,
+        isAudioOnly: state.isOffline &&
+            (_order.current?.isAudioOnly ?? state.isAudioOnlyMode),
       ),
       forceRefresh: !state.isOffline,
       startPositionMs: startMs,

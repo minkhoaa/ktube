@@ -462,10 +462,11 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             videoId = "watchSteer1",
             videos = listOf(v720p30, v720p60, v1080p30, v2160p30),
             audios = listOf(audio),
-        )
+        ).copy(expiresAtMs = System.currentTimeMillis() + 3_600_000)
 
         val mockExtractor = mock<InnerTubeExtractor>()
         whenever(mockExtractor.getCachedManifest("watchSteer1", PlaybackRole.WATCH)).thenReturn(manifest)
+        whenever(mockExtractor.getCachedManifest("recentClip")).thenReturn(manifest.copy(videoId = "recentClip"))
         whenever(mockExtractor.getManifest("watchSteer1", PlaybackRole.WATCH, false)).thenReturn(manifest)
 
         val engine = KtuberMedia3Engine(
@@ -478,6 +479,10 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         )
 
         try {
+            assertEquals(manifest.videoStreams, engine.getCachedManifestFormats("recentClip")?.videoStreams)
+            assertNull(engine.getCachedManifestFormats("cacheMiss"))
+            verify(mockExtractor, never()).getManifest("recentClip", PlaybackRole.WATCH, false)
+            verify(mockExtractor, never()).getManifest("cacheMiss", PlaybackRole.WATCH, false)
             // Populate SimpleCache for itag 247 (720p30) using InMemoryDashBuilder.buildCacheKey.
             val headBytes = ByteArray(4096) { it.toByte() }
             val cacheKey = InMemoryDashBuilder.buildCacheKey("watchSteer1", v720p30)
@@ -508,6 +513,8 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 ),
             )
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(manifest, engine.getCachedManifestFormats("watchSteer1"))
+            verify(mockExtractor, never()).getCachedManifest("watchSteer1")
 
             val player = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN)!!
             assertEquals(1280, player.trackSelectionParameters.minVideoWidth)

@@ -314,6 +314,7 @@ class _FakeBackend implements KtuberPlayerBackend {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
   }) async {
     if (slot == KtuberPlayerBackend.shortsSlot) {
       playedShortsIds.add(videoId);

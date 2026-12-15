@@ -1030,6 +1030,7 @@ class _ShortsRealBackend implements KtuberPlayerBackend {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
   }) async {
     if (slot == 'shorts' && onPlayShort != null) {
       return onPlayShort!(videoId);

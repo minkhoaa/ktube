@@ -529,7 +529,7 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
                                   ),
                                 );
                               case 'download':
-                                await showDownloadDialog(context, ref, video);
+                                await showDownloadDialog(context, video);
                               case 'skip':
                                 if (index == shortsState.items.length - 1) {
                                   await ref

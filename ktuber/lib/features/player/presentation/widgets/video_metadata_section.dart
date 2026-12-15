@@ -16,6 +16,7 @@ class VideoMetadataSection extends StatelessWidget {
   final String? subscriberCountText;
   final bool isSubscribed;
   final bool isLiked;
+  final bool isOffline;
   final bool isDisliked;
   final int? likeCount;
   final VoidCallback onLike;
@@ -43,6 +44,7 @@ class VideoMetadataSection extends StatelessWidget {
     this.subscriberCountText,
     required this.isSubscribed,
     required this.isLiked,
+    this.isOffline = false,
     this.isDisliked = false,
     this.likeCount,
     required this.onLike,
@@ -135,7 +137,7 @@ class VideoMetadataSection extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         InkWell(
-          onTap: () => _openDescription(context, details),
+          onTap: isOffline ? null : () => _openDescription(context, details),
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
             child: Column(
@@ -160,29 +162,36 @@ class VideoMetadataSection extends StatelessWidget {
                       ),
                   ],
                 ),
-                Row(
-                  children: [
-                    if (details.isNotEmpty) ...[
-                      Flexible(
-                        child: Text(
-                          details,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: _metadata,
+                if (isOffline)
+                  const Chip(
+                    avatar: Icon(Icons.offline_pin_outlined, size: 16),
+                    label: Text('Đang phát ngoại tuyến'),
+                    visualDensity: VisualDensity.compact,
+                  )
+                else
+                  Row(
+                    children: [
+                      if (details.isNotEmpty) ...[
+                        Flexible(
+                          child: Text(
+                            details,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _metadata,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      const Text(
+                        '...thêm',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: _primary,
+                          fontWeight: FontWeight.bold,
                         ),
                       ),
-                      const SizedBox(width: 8),
                     ],
-                    const Text(
-                      '...thêm',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: _primary,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ],
-                ),
+                  ),
               ],
             ),
           ),
@@ -246,56 +255,58 @@ class VideoMetadataSection extends StatelessWidget {
                     ),
                   ),
                 ),
-                ConstrainedBox(
-                  constraints: BoxConstraints(
-                    maxWidth: constraints.maxWidth * .5,
-                  ),
-                  child: FilledButton(
-                    onPressed: onSubscribe,
-                    style: FilledButton.styleFrom(
-                      backgroundColor: isSubscribed
-                          ? const Color(0xff272727)
-                          : _primary,
-                      foregroundColor: isSubscribed
-                          ? _primary
-                          : const Color(0xff0f0f0f),
-                      shape: const StadiumBorder(),
-                      minimumSize: const Size(44, 36),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 6,
-                      ),
-                      tapTargetSize: MaterialTapTargetSize.padded,
+                if (!isOffline && onSubscribe != null)
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: constraints.maxWidth * .5,
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      spacing: 5,
-                      children: [
-                        if (isSubscribed)
-                          const Icon(
-                            Icons.notifications_none_rounded,
-                            size: 18,
-                          ),
-                        Flexible(
-                          child: Text(
-                            isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 13,
+                    child: FilledButton(
+                      onPressed: onSubscribe,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: isSubscribed
+                            ? const Color(0xff272727)
+                            : _primary,
+                        foregroundColor: isSubscribed
+                            ? _primary
+                            : const Color(0xff0f0f0f),
+                        shape: const StadiumBorder(),
+                        minimumSize: const Size(44, 36),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                        tapTargetSize: MaterialTapTargetSize.padded,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        spacing: 5,
+                        children: [
+                          if (isSubscribed)
+                            const Icon(
+                              Icons.notifications_none_rounded,
+                              size: 18,
+                            ),
+                          Flexible(
+                            child: Text(
+                              isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 13,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
         ),
         ActionButtonsBar(
           isLiked: isLiked,
+          isOffline: isOffline,
           isDisliked: isDisliked,
           likeCount: likeCount,
           onLike: onLike,

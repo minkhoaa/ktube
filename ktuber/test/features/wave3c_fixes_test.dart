@@ -1097,6 +1097,7 @@ class _Wave3CFakeBackend implements KtuberPlayerBackend {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
   }) async {
     if (slot == 'shorts') {
       playShortCount++;

@@ -1678,6 +1678,7 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
   }) async => BackendPlayResult(videoId: videoId, durationMs: 60000);
 
   @override

@@ -3,11 +3,8 @@ import 'package:flutter/material.dart';
 import '../../../../core/player/system_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../../core/innertube/models/stream_manifest.dart';
 import '../../../../core/innertube/models/video_item.dart';
-import '../../../library/providers/downloads_provider.dart';
 import '../../../player/presentation/widgets/download_quality_dialog.dart';
-import '../../../player/providers/player_provider.dart';
 import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
 import '../../../history/providers/history_provider.dart';
@@ -127,14 +124,7 @@ class VideoCard extends StatelessWidget {
               SaveToPlaylistBottomSheet(videoId: video.id, video: video),
         );
       case _Action.download:
-        await showModalBottomSheet<void>(
-          context: context,
-          useRootNavigator: true,
-          isScrollControlled: true,
-          useSafeArea: true,
-          backgroundColor: const Color(0xFF212121),
-          builder: (_) => _DownloadSheet(video: video),
-        );
+        await showDownloadDialog(context, video);
       case _Action.share:
         final messenger = ScaffoldMessenger.of(context);
         try {
@@ -436,70 +426,5 @@ class _Avatar extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-// Resolve the manifest only while the user actually wants the download sheet.
-// Dismissing the sheet cannot cause a delayed dialog over a different video.
-final _manifest = FutureProvider.autoDispose.family<StreamManifest, String>(
-  (ref, id) => ref.watch(innertubeClientProvider).getPlayerManifest(id),
-);
-
-class _DownloadSheet extends ConsumerWidget {
-  const _DownloadSheet({required this.video});
-
-  final VideoItem video;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final request = _manifest(video.id);
-    return ref
-        .watch(request)
-        .when(
-          loading: () => const SafeArea(
-            child: Padding(
-              padding: EdgeInsets.all(32),
-              child: LinearProgressIndicator(
-                semanticsLabel: 'Đang tải các định dạng',
-              ),
-            ),
-          ),
-          error: (_, _) => SafeArea(
-            child: ListTile(
-              textColor: const Color(0xFFF1F1F1),
-              title: const Text('Không thể tải danh sách định dạng.'),
-              trailing: TextButton(
-                onPressed: () => ref.invalidate(request),
-                child: const Text('Thử lại'),
-              ),
-            ),
-          ),
-          data: (manifest) => DownloadQualityDialog(
-            manifest: manifest,
-            videoTitle: video.title,
-            onSelectFormat: (format, isAudio) async {
-              final messenger = ScaffoldMessenger.of(context);
-              try {
-                final task = ref
-                    .read(downloadsProvider.notifier)
-                    .startDownload(
-                      video: video,
-                      format: format,
-                      isAudioOnly: isAudio,
-                    );
-                messenger.showSnackBar(
-                  const SnackBar(content: Text('Đã gửi yêu cầu tải xuống')),
-                );
-                await task;
-              } catch (_) {
-                if (messenger.mounted) {
-                  messenger.showSnackBar(
-                    const SnackBar(content: Text('Không thể tải xuống.')),
-                  );
-                }
-              }
-            },
-          ),
-        );
   }
 }

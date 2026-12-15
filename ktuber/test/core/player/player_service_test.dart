@@ -158,6 +158,7 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
   }) async {
     calls.add(
       BackendCall('playVideo', {

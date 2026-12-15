@@ -6,10 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:ktuber/core/download/download_task.dart';
+import 'package:ktuber/core/download/ktuber_downloader_service.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/stream_manifest.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/watch_next_response.dart';
+import 'package:ktuber/core/player/android_media3_backend.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/history/providers/history_provider.dart';
@@ -99,6 +102,10 @@ void main() {
     testWidgets('Watch download waits for registration: $outcome', (
       tester,
     ) async {
+      const nativePlayer = MethodChannel(AndroidMedia3Backend.methodChannelName);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(nativePlayer, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(nativePlayer, null));
       final downloads = _PendingDownload();
       final client = _FakeInnertubeClient();
       addTearDown(client.dispose);
@@ -108,6 +115,7 @@ void main() {
             playerProvider.overrideWith((ref) => _MockPlayerNotifier(video)),
             innertubeClientProvider.overrideWithValue(client),
             downloadsProvider.overrideWith((ref) => downloads),
+            downloaderServiceProvider.overrideWithValue(_NoDuplicateDownloader()),
           ],
           child: const MaterialApp(
             home: Scaffold(body: VideoPlayerView(onCollapse: _noop)),
@@ -215,6 +223,7 @@ class _FakePlayerService extends KtuberPlayerService {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
     String? role,
   }) async {
     _state = KtuberPlayerState(
@@ -307,6 +316,8 @@ class _PendingDownload extends StateNotifier<DownloadsState>
     required VideoItem video,
     required StreamFormat format,
     required bool isAudioOnly,
+    StreamFormat? adaptiveAudio,
+    String? replaceId,
   }) {
     started = true;
     return result.future;
@@ -314,4 +325,13 @@ class _PendingDownload extends StateNotifier<DownloadsState>
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _NoDuplicateDownloader extends Fake implements KtuberDownloaderService {
+  @override
+  Future<DownloadTask?> findCompletedDuplicate({
+    required String videoId,
+    required String quality,
+    required bool isAudioOnly,
+  }) async => null;
 }

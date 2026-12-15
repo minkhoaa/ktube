@@ -105,9 +105,37 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         systemChannel?.setMethodCallHandler(null)
         systemChannel = null
-        playerPlugin = null
         activityScope.cancel()
         super.onDestroy()
+        playerPlugin = null
+    }
+
+    override fun provideFlutterEngine(context: android.content.Context): FlutterEngine? =
+        detachedDownloadEngine.also {
+            detachedDownloadEngine = null
+            KtuberDownloadService.onDownloadsIdle = null
+        }
+
+    override fun shouldDestroyEngineWithHost(): Boolean = !KtuberDownloadService.hasDownloads
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        playerPlugin?.onMainPlaybackChanged = null
+        playerPlugin?.onRequestNotificationPermission = null
+        systemChannel?.setMethodCallHandler(null)
+        if (KtuberDownloadService.hasDownloads) {
+            // Dart owns the transfers. Keep its runtime alive if Android destroys the Activity.
+            detachedDownloadEngine = flutterEngine
+            KtuberDownloadService.onDownloadsIdle = {
+                android.os.Handler(mainLooper).post {
+                    if (detachedDownloadEngine === flutterEngine && !KtuberDownloadService.hasDownloads) {
+                        detachedDownloadEngine = null
+                        KtuberDownloadService.onDownloadsIdle = null
+                        flutterEngine.destroy()
+                    }
+                }
+            }
+        }
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -115,26 +143,25 @@ class MainActivity : FlutterActivity() {
         lastNotifiedPipMode = null
 
         // Register native Media3 Flutter bridge plugin.
-        val plugin = KtuberPlayerPlugin(
-            onMainPlaybackChanged = { isPlaying, width, height ->
-                isMainVideoPlaying = isPlaying
-                if (width < 0 || height < 0) {
-                    hasNativeVideoSize = false
-                    currentVideoWidth = 16
-                    currentVideoHeight = 9
-                } else if (width > 0 && height > 0) {
-                    hasNativeVideoSize = true
-                    currentVideoWidth = width
-                    currentVideoHeight = height
-                }
-                refreshAutoPipParams()
-            },
-            onRequestNotificationPermission = {
-                requestNotificationPermissionIfNeeded(force = false)
-            },
-        )
+        val plugin = (flutterEngine.plugins.get(KtuberPlayerPlugin::class.java) as? KtuberPlayerPlugin)
+            ?: KtuberPlayerPlugin().also { flutterEngine.plugins.add(it) }
+        plugin.onMainPlaybackChanged = { isPlaying, width, height ->
+            isMainVideoPlaying = isPlaying
+            if (width < 0 || height < 0) {
+                hasNativeVideoSize = false
+                currentVideoWidth = 16
+                currentVideoHeight = 9
+            } else if (width > 0 && height > 0) {
+                hasNativeVideoSize = true
+                currentVideoWidth = width
+                currentVideoHeight = height
+            }
+            refreshAutoPipParams()
+        }
+        plugin.onRequestNotificationPermission = {
+            requestNotificationPermissionIfNeeded(force = false)
+        }
         playerPlugin = plugin
-        flutterEngine.plugins.add(plugin)
 
         systemChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYSTEM_PLAYER_CHANNEL).also { channel ->
             channel.setMethodCallHandler { call, result ->
@@ -515,6 +542,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        private var detachedDownloadEngine: FlutterEngine? = null
         private const val TAG = "KtuberMainActivity"
         private const val SYSTEM_PLAYER_CHANNEL = "com.ktuber/system_player"
         private const val BENCH_TAG = "KTUBER_BENCH"

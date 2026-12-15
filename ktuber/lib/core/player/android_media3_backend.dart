@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/services.dart';
 import '../innertube/models/audio_track.dart';
 import '../innertube/models/caption_track.dart';
+import '../innertube/models/stream_manifest.dart';
 import 'ktuber_player_backend.dart';
 
 /// Android Media3 implementation of [KtuberPlayerBackend].
@@ -96,6 +97,28 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
   static int? _parseTextureId(dynamic raw) {
     final parsed = (raw as num?)?.toInt();
     return (parsed != null && parsed >= 0) ? parsed : null;
+  }
+
+  Future<StreamManifest?> getCachedManifestFormats(String videoId) async {
+    final data = await _invokeSafe<Map<Object?, Object?>>(
+      'getCachedManifestFormats',
+      {'videoId': videoId},
+    );
+    if (data == null || data['videoId'] != videoId) return null;
+    List<StreamFormat> formats(String key) =>
+        ((data[key] as List?) ?? const [])
+            .whereType<Map>()
+            .map((format) => StreamFormat.fromJson(_deepConvertMap(format)))
+            .where((format) => format.hasDirectUrl)
+            .toList();
+    return StreamManifest(
+      videoId: videoId,
+      isLive: data['isLive'] == true,
+      approxDurationMs: data['approxDurationMs'] as int?,
+      videoStreams: formats('videoStreams'),
+      audioStreams: formats('audioStreams'),
+      progressiveStreams: formats('progressiveStreams'),
+    );
   }
 
   @override
@@ -272,6 +295,7 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
   }) async {
     _ensureEventStreamSubscribed();
     dynamic raw;
@@ -288,6 +312,7 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
         'autoPlay': autoPlay,
         'loop': loop,
         'localUri': ?localUri,
+        if (isAudioOnly) 'isAudioOnly': true,
         'forceRefresh': forceRefresh,
         'startPositionMs': startPositionMs,
       });

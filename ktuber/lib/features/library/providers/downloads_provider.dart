@@ -34,18 +34,36 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
     final path = task.localPath;
     if (path != null && path.isNotEmpty) {
       try {
-        final part = File('$path.part');
-        final file = await part.exists() ? part : File(path);
-        if (await FileSystemEntity.type(file.path, followLinks: false) ==
-            FileSystemEntityType.file) {
-          bytes = await file.length();
+        final finalFile = File(path);
+        final finalExists =
+            await FileSystemEntity.type(path, followLinks: false) ==
+            FileSystemEntityType.file;
+        if (task.isAdaptive && finalExists && await finalFile.length() > 0) {
+          final bytes = task.hasKnownTotal ? task.totalBytes : await finalFile.length();
+          return task.copyWith(
+            status: DownloadStatus.completed,
+            totalBytes: bytes,
+            downloadedBytes: bytes,
+          );
+        }
+        final parts = [
+          for (final suffix in task.partialSuffixes) File('$path$suffix'),
+        ];
+        if (finalExists && !task.isAdaptive && !await parts.single.exists()) {
+          parts[0] = finalFile;
+        }
+        for (final part in parts) {
+          if (await FileSystemEntity.type(part.path, followLinks: false) ==
+              FileSystemEntityType.file) {
+            bytes += await part.length();
+          }
         }
       } on FileSystemException {
         bytes = 0;
       }
     }
     final valid =
-        bytes > 0 && (task.totalBytes <= 0 || bytes <= task.totalBytes);
+        bytes > 0 && (!task.hasKnownTotal || bytes <= task.totalBytes);
     return task.copyWith(
       status: valid ? DownloadStatus.paused : DownloadStatus.failed,
       downloadedBytes: valid ? bytes : 0,
@@ -100,12 +118,16 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
     required VideoItem video,
     required StreamFormat format,
     required bool isAudioOnly,
+    StreamFormat? adaptiveAudio,
+    String? replaceId,
   }) async {
     final service = _ref.read(downloaderServiceProvider);
     await service.startDownload(
       video: video,
       format: format,
       isAudioOnly: isAudioOnly,
+      adaptiveAudio: adaptiveAudio,
+      replaceId: replaceId,
       onProgress: _updateSingleTask,
     );
   }
@@ -120,6 +142,9 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
       updatedList.insert(0, updatedTask);
     }
     state = state.copyWith(tasks: updatedList);
+    if (updatedTask.isCompleted && updatedTask.replacesId != null) {
+      loadDownloads();
+    }
   }
 
   Future<void> pauseDownload(String id) =>

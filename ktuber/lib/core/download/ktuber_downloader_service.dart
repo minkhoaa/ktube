@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
@@ -9,7 +10,15 @@ import '../innertube/innertube_context.dart';
 import '../innertube/models/stream_manifest.dart';
 import '../innertube/models/video_item.dart';
 import '../storage/downloads_store.dart';
+import 'download_option.dart';
 import 'download_task.dart';
+
+typedef AdaptiveMux =
+    Future<void> Function(
+      String videoPath,
+      String audioPath,
+      String outputPath,
+    );
 
 class _Transfer {
   _Transfer(this.task, this.onProgress, {this.restart = false});
@@ -24,6 +33,7 @@ class _Transfer {
   bool running = false;
   bool ready = false;
   bool cancelled = false;
+  bool foreground = false;
 
   void interrupt() {
     stopped = true;
@@ -44,6 +54,7 @@ class KtuberDownloaderService {
     caseSensitive: false,
   );
   static const _timeout = Duration(seconds: 30);
+  static const channel = MethodChannel('com.ktuber/downloader');
 
   final DownloadsStore _store;
   final http.Client _httpClient;
@@ -52,7 +63,9 @@ class KtuberDownloaderService {
   final Future<Directory> Function() _directoryProvider;
 
   final _jobs = <String, _Transfer>{};
-  final _formats = <String, StreamFormat>{};
+  final _formats = <String, DownloadOption>{};
+  final _replacements = <String>{};
+  final AdaptiveMux _mux;
   int _running = 0;
   int _lastTaskMillis = 0;
 
@@ -62,12 +75,14 @@ class KtuberDownloaderService {
     InnertubeClient? innertubeClient,
     int chunkSizeBytes = defaultChunkSizeBytes,
     Future<Directory> Function()? directoryProvider,
+    AdaptiveMux? mux,
   }) : _store = store,
        _httpClient = httpClient ?? http.Client(),
        _innertubeClient = innertubeClient,
        _chunkSizeBytes = chunkSizeBytes > 0
            ? chunkSizeBytes
            : defaultChunkSizeBytes,
+       _mux = mux ?? _nativeMux,
        _directoryProvider =
            directoryProvider ?? getApplicationDocumentsDirectory;
 
@@ -133,24 +148,113 @@ class KtuberDownloaderService {
   static String resolveFileExtension(
     StreamFormat format, {
     required bool isAudioOnly,
-  }) {
-    final mime = format.mimeType.toLowerCase();
-    if (mime.contains('webm')) {
-      return 'webm';
+  }) => DownloadOption(format, isAudioOnly: isAudioOnly).extension;
+
+  static Future<int> androidSdk() async {
+    if (!Platform.isAndroid) return 24;
+    try {
+      return await channel.invokeMethod<int>('getAndroidSdk') ?? 24;
+    } on MissingPluginException {
+      return 24;
+    } on PlatformException {
+      return 24;
     }
-    if (isAudioOnly) {
-      return 'm4a';
-    }
-    return 'mp4';
   }
+
+  static Future<void> _nativeMux(
+    String videoPath,
+    String audioPath,
+    String outputPath,
+  ) async {
+    try {
+      await channel.invokeMethod<void>('muxAdaptiveTracks', {
+        'videoPath': videoPath,
+        'audioPath': audioPath,
+        'outputPath': outputPath,
+      });
+    } on MissingPluginException {
+      throw const HttpException(
+        'Thiết bị không hỗ trợ ghép video và âm thanh.',
+      );
+    } on PlatformException {
+      throw const HttpException('Không thể ghép video và âm thanh.');
+    }
+  }
+
+  Future<DownloadTask?> findCompletedDuplicate({
+    required String videoId,
+    required String quality,
+    required bool isAudioOnly,
+  }) async {
+    final tasks = (await _store.getAllDownloads()).toList();
+    for (final task in tasks..sort(DownloadTask.compareNewestFirst)) {
+      final path = task.localPath;
+      if (task.isCompleted &&
+          task.videoId == videoId &&
+          task.quality == quality &&
+          task.isAudioOnly == isAudioOnly &&
+          path != null &&
+          await File(path).exists()) {
+        return task;
+      }
+    }
+    return null;
+  }
+
+  static int _formatLength(StreamFormat format) =>
+      format.contentLength ?? extractContentLengthFromUrl(format.url) ?? 0;
 
   Future<DownloadTask> startDownload({
     required VideoItem video,
     required StreamFormat format,
     required bool isAudioOnly,
+    StreamFormat? adaptiveAudio,
+    String? replaceId,
     void Function(DownloadTask)? onProgress,
   }) async {
-    final ext = resolveFileExtension(format, isAudioOnly: isAudioOnly);
+    final option = DownloadOption(
+      format,
+      isAudioOnly: isAudioOnly,
+      audio: adaptiveAudio,
+    );
+    if (!format.hasDirectUrl ||
+        adaptiveAudio != null &&
+            (isAudioOnly ||
+                !format.isVideo ||
+                !adaptiveAudio.isAudio ||
+                !adaptiveAudio.hasDirectUrl)) {
+      throw const HttpException('Định dạng tải xuống không hợp lệ.');
+    }
+    if (replaceId != null && !_replacements.add(replaceId)) {
+      throw StateError('Download replacement is already active');
+    }
+    try {
+      if (replaceId != null) {
+        final old = await _store.getDownload(replaceId);
+        if (old == null ||
+            !old.isCompleted ||
+            old.videoId != video.id ||
+            old.quality != option.quality ||
+            old.isAudioOnly != isAudioOnly) {
+          throw StateError('Invalid download replacement');
+        }
+      }
+      return await _reserveDownload(video, option, replaceId, onProgress);
+    } catch (_) {
+      _replacements.remove(replaceId);
+      rethrow;
+    }
+  }
+
+  Future<DownloadTask> _reserveDownload(
+    VideoItem video,
+    DownloadOption option,
+    String? replaceId,
+    void Function(DownloadTask)? onProgress,
+  ) async {
+    final format = option.format;
+    final audio = option.audio;
+    final ext = option.extension;
     final safeVideoId = video.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
     final started = DateTime.now().toUtc();
     final dir = await _directoryProvider();
@@ -161,10 +265,10 @@ class KtuberDownloaderService {
     if (await FileSystemEntity.isLink(downloadDir.path)) {
       throw const FileSystemException('Invalid download directory');
     }
-    // A repeated format must never truncate an existing download, including
-    // after a restart. Reserve a distinct ID and file before publishing either.
+    // Reserve a new file for every attempt, including replacements.
     late String taskId;
     late File output;
+    late File part;
     while (true) {
       _lastTaskMillis = math.max(
         started.millisecondsSinceEpoch,
@@ -173,51 +277,60 @@ class KtuberDownloaderService {
       taskId = 'dl_${safeVideoId}_${format.itag}_$_lastTaskMillis';
       if (await _store.getDownload(taskId) != null) continue;
       output = File('${downloadDir.path}/$taskId.$ext');
+      final partialPaths = [
+        '.part', '.video.part', '.audio.part', '.mux.part', '.artwork',
+      ];
+      if (await _entityExists(output.path) ||
+          (await Future.wait(
+            partialPaths.map((s) => _entityExists('${output.path}$s')),
+          )).any((exists) => exists)) {
+        continue;
+      }
+      part = File('${output.path}${audio == null ? '.part' : '.video.part'}');
       try {
-        if (await FileSystemEntity.type(output.path, followLinks: false) !=
-            FileSystemEntityType.notFound) {
-          continue;
-        }
-        await File('${output.path}.part').create(exclusive: true);
+        await part.create(exclusive: true);
         break;
       } on PathExistsException {
         continue;
       }
     }
-    final initialTotal =
-        format.contentLength ?? extractContentLengthFromUrl(format.url) ?? 0;
-
+    final videoLength = _formatLength(format);
+    final audioLength = audio == null ? 0 : _formatLength(audio);
     final task = DownloadTask(
       id: taskId,
       videoId: video.id,
       title: video.title,
       author: video.author,
       thumbnailUrl: video.thumbnailUrl,
-      quality:
-          format.qualityLabel ??
-          (isAudioOnly ? 'Audio ${ext.toUpperCase()}' : 'Standard'),
-      isAudioOnly: isAudioOnly,
-      totalBytes: initialTotal,
-      downloadedBytes: 0,
+      quality: option.quality,
+      isAudioOnly: option.isAudioOnly,
+      totalBytes: videoLength + audioLength,
       itag: format.itag,
-      audioTrackId: format.audioTrack?.id,
+      audioTrackId: audio == null
+          ? format.audioTrack?.id
+          : audio.audioTrack?.id,
+      adaptiveAudioItag: audio?.itag,
+      videoTotalBytes: audio == null ? null : videoLength,
+      audioTotalBytes: audio == null ? null : audioLength,
+      replacesId: replaceId,
       localPath: output.path,
       createdAt: started,
     );
 
-    _formats[taskId] = format;
+    _formats[taskId] = option;
     try {
       return await _enqueue(_Transfer(task, onProgress));
     } catch (_) {
       _formats.remove(taskId);
-      final part = File('${output.path}.part');
       await part.delete().catchError((_) => part);
       rethrow;
     }
   }
 
-  /// Resolves a stream via [InnertubeClient] and downloads it using bounded
-  /// 2 MB `&range=start-end` chunks.
+  static Future<bool> _entityExists(String path) async =>
+      await FileSystemEntity.type(path, followLinks: false) !=
+      FileSystemEntityType.notFound;
+
   Future<DownloadTask> startDownloadByVideoId({
     required VideoItem video,
     required bool isAudioOnly,
@@ -230,63 +343,27 @@ class KtuberDownloaderService {
     try {
       manifest = await client.getPlayerManifest(video.id).timeout(_timeout);
     } finally {
-      if (ownsClient) {
-        client.dispose();
-      }
+      if (ownsClient) client.dispose();
     }
 
-    StreamFormat? selected;
-    if (isAudioOnly) {
-      final audioCandidates = manifest.audioStreams
-          .where((a) => a.url.isNotEmpty)
-          .toList();
-      final viTrack = manifest.findVietnameseAudioTrack();
-      if (viTrack != null) {
-        final viMatches = audioCandidates
-            .where((a) => a.audioTrack?.id == viTrack.id)
-            .toList();
-        if (viMatches.isNotEmpty) {
-          viMatches.sort((a, b) => (b.bitrate ?? 0).compareTo(a.bitrate ?? 0));
-          selected = viMatches.first;
-        }
-      }
-      if (selected == null && audioCandidates.isNotEmpty) {
-        audioCandidates.sort(
-          (a, b) => (b.bitrate ?? 0).compareTo(a.bitrate ?? 0),
-        );
-        selected = audioCandidates.first;
-      }
-    } else {
-      // Only select muxed progressive streams (Video + Audio) — never fall back
-      // to adaptive video-only streams which produce silent .mp4 files.
-      final candidates = manifest.progressiveStreams
-          .where((f) => f.url.isNotEmpty)
-          .toList();
-      if (candidates.isNotEmpty) {
-        candidates.sort((a, b) {
-          final byHeight = (b.height ?? 0).compareTo(a.height ?? 0);
-          if (byHeight != 0) return byHeight;
-          return (b.bitrate ?? 0).compareTo(a.bitrate ?? 0);
-        });
-        if (preferredQualityHeight != null && preferredQualityHeight > 0) {
-          selected = candidates.firstWhere(
-            (f) => (f.height ?? 0) <= preferredQualityHeight,
-            orElse: () => candidates.last,
-          );
-        } else {
-          selected = candidates.first;
-        }
-      }
-    }
-
-    if (selected == null || selected.url.isEmpty) {
+    final options = DownloadOption.fromManifest(
+      manifest,
+      androidSdk: await androidSdk(),
+    ).where((option) => option.isAudioOnly == isAudioOnly).toList();
+    if (options.isEmpty) {
       throw Exception('No downloadable format found for ${video.id}');
     }
-
+    final selected = !isAudioOnly && (preferredQualityHeight ?? 0) > 0
+        ? options.firstWhere(
+            (option) => (option.format.height ?? 0) <= preferredQualityHeight!,
+            orElse: () => options.last,
+          )
+        : options.first;
     return startDownload(
       video: video,
-      format: selected,
+      format: selected.format,
       isAudioOnly: isAudioOnly,
+      adaptiveAudio: selected.audio,
       onProgress: onProgress,
     );
   }
@@ -310,7 +387,11 @@ class KtuberDownloaderService {
       _finish(job);
       rethrow;
     }
-    job.onProgress?.call(initial);
+    if (Platform.isAndroid && !job.stopped) {
+      // Register queued items too, so promotion never needs a background FGS start.
+      job.foreground = await _foreground(job, 'startDownloadForeground');
+    }
+    _report(job);
     job.ready = true;
     if (job.running) {
       unawaited(_run(job));
@@ -333,6 +414,7 @@ class KtuberDownloaderService {
   void _finish(_Transfer job) {
     if (job.running) _running--;
     _jobs.remove(job.task.id);
+    _replacements.remove(job.task.replacesId);
     job.done.complete();
     _pump();
   }
@@ -396,37 +478,81 @@ class KtuberDownloaderService {
     final path = owned
         ? target
         : '${root.path}/$id.${task.isAudioOnly ? 'm4a' : 'mp4'}';
-    final part = File('$path.part');
+    final parts = task.partialSuffixes
+        .map((suffix) => File('$path$suffix'))
+        .toList();
     final finalFile = File(path);
-    if (await FileSystemEntity.isLink(part.path) ||
-        await FileSystemEntity.isLink(path)) {
+    if (await FileSystemEntity.isLink(path) ||
+        (await Future.wait(
+          parts.map((file) => FileSystemEntity.isLink(file.path)),
+        )).any((isLink) => isLink)) {
       throw const FileSystemException('Invalid download link');
     }
     if ((await _store.getAllDownloads()).any(
       (other) =>
           other.id != id &&
-          (other.localPath == path || other.localPath == part.path),
+          (other.localPath == path ||
+              parts.any((part) => other.localPath == part.path)),
     )) {
       throw const FileSystemException('Shared download path');
     }
     if (await finalFile.exists()) {
-      if (retry || await part.exists()) {
+      if (retry || task.isAdaptive || await parts.single.exists()) {
         throw const FileSystemException('Download path in use');
       }
       // Before .part files, interrupted transfers wrote directly to the target.
-      await finalFile.rename(part.path);
+      await finalFile.rename(parts.single.path);
     }
-    final offset = retry || !await part.exists() ? 0 : await part.length();
-    if (task.totalBytes > 0 && offset > task.totalBytes) {
+    final offset = retry ? 0 : await _partialBytes(parts);
+    if (task.hasKnownTotal && offset > task.totalBytes) {
       throw const FileSystemException('Partial file exceeds expected length');
     }
-    await _enqueue(
-      _Transfer(
-        task.copyWith(localPath: path, downloadedBytes: offset),
-        onProgress,
-        restart: retry,
-      ),
-    );
+    if (isActive(id)) return;
+    final replacesId = task.replacesId;
+    if (replacesId != null && !_replacements.add(replacesId)) return;
+    try {
+      await _enqueue(
+        _Transfer(
+          task.copyWith(localPath: path, downloadedBytes: offset),
+          onProgress,
+          restart: retry,
+        ),
+      );
+    } catch (_) {
+      _replacements.remove(replacesId);
+      rethrow;
+    }
+  }
+
+  Future<bool> _foreground(_Transfer job, String method) async {
+    try {
+      final task = job.task;
+      await channel.invokeMethod<void>(method, {
+        'id': task.id,
+        'title': task.title,
+        'percent': !task.hasKnownTotal
+            ? null
+            : (task.progressPercentage * 100).floor(),
+        'status': job.cancelled ? null : task.status.name,
+      });
+      return true;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<void> pauseForegroundDownloads() async {
+    await Future.wait(_jobs.keys.toList().map(pauseDownload));
+  }
+
+  void _report(_Transfer job) {
+    if (job.cancelled) return;
+    job.onProgress?.call(job.task);
+    if (job.foreground) {
+      unawaited(_foreground(job, 'updateDownloadNotification'));
+    }
   }
 
   Future<void> _publish(
@@ -436,47 +562,115 @@ class KtuberDownloaderService {
   }) async {
     job.task = job.task.copyWith(status: status, errorMessage: error);
     await _store.saveDownload(job.task);
-    if (!job.cancelled) job.onProgress?.call(job.task);
+    _report(job);
   }
 
+  static Future<int> _partLength(File file) async =>
+      await file.exists() ? await file.length() : 0;
+
+  static Future<int> _partialBytes(List<File> files) async =>
+      (await Future.wait(
+        files.map(_partLength),
+      )).fold<int>(0, (sum, n) => sum + n);
+
   Future<void> _run(_Transfer job) async {
-    final id = job.task.id;
-    final file = File('${job.task.localPath}.part');
+    final task = job.task;
+    final id = task.id;
+    final target = File(task.localPath!);
+    final parts = task.partialSuffixes
+        .map((suffix) => File('${target.path}$suffix'))
+        .toList();
+    var finalized = false;
     try {
-      if (!job.stopped && job.task.status == DownloadStatus.pending) {
+      if (!job.stopped && task.status == DownloadStatus.pending) {
         await _publish(job, DownloadStatus.downloading);
       }
       if (!job.stopped) {
-        final format = _formats[id] ?? await _refresh(job.task);
+        final option = _formats[id] ?? await _refresh(task);
         if (!job.stopped) {
-          _formats[id] = format;
-          await _download(job, file, format);
+          _formats[id] = option;
+          final audio = option.audio;
+          // Reset both tracks before retrying either, so pause cannot keep
+          // the restarted video paired with leftover audio from the old attempt.
+          if (job.restart) {
+            for (final file in parts) {
+              await file.writeAsBytes(const []);
+            }
+          }
+          await _download(
+            job,
+            parts.first,
+            option.format,
+            otherBytes: audio == null ? 0 : await _partLength(parts.last),
+          );
+          if (audio != null && !job.stopped) {
+            await _download(
+              job,
+              parts.last,
+              _formats[id]?.audio ?? audio,
+              adaptiveAudio: true,
+              otherBytes: await _partLength(parts.first),
+            );
+          }
         }
       }
       if (job.cancelled) return;
       if (job.stopped) {
-        final length = await file.exists() ? await file.length() : 0;
-        job.task = job.task.copyWith(downloadedBytes: length);
+        job.task = job.task.copyWith(
+          downloadedBytes: await _partialBytes(parts),
+        );
         await _publish(job, DownloadStatus.paused);
         return;
       }
       final expected = job.task.totalBytes;
-      if (expected <= 0 || await file.length() != expected) {
+      if (expected <= 0 || await _partialBytes(parts) != expected) {
         throw const HttpException('Độ dài tệp không khớp.');
       }
-      if (job.cancelled) return;
-      if (await File(job.task.localPath!).exists()) {
+      if (await target.exists()) {
         throw const FileSystemException('Download path in use');
       }
-      final target = await file.rename(job.task.localPath!);
+      if (job.stopped) {
+        if (!job.cancelled) await _publish(job, DownloadStatus.paused);
+        return;
+      }
+
+      // Finalization is atomic. Pause waits for it, and cancel can discard its output.
+      if (task.isAdaptive) {
+        final staging = File('${target.path}.mux.part');
+        if (await _entityExists(staging.path)) await staging.delete();
+        if (job.cancelled) return;
+        await _mux(parts.first.path, parts.last.path, target.path);
+        if (!await target.exists() || await target.length() <= 0) {
+          throw const HttpException('Tệp đã ghép không hợp lệ.');
+        }
+      } else {
+        await parts.first.rename(target.path);
+      }
+      finalized = true;
+      if (job.cancelled) return;
+      if (task.isAudioOnly && Platform.isAndroid) await _saveArtwork(task);
+      if (job.cancelled) return;
       try {
-        await _publish(job, DownloadStatus.completed);
-        _formats.remove(id);
+        job.task = job.task.copyWith(status: DownloadStatus.completed);
+        await _store.saveDownload(job.task);
       } catch (_) {
-        // A failed registry commit must not strand a target blocking retry.
-        await target.rename(file.path);
+        // Roll back a failed registry commit so retry can reserve the target.
+        if (task.isAdaptive) {
+          await target.delete();
+        } else {
+          await target.rename(parts.first.path);
+        }
         rethrow;
       }
+      _formats.remove(id);
+      if (task.replacesId case final oldId? when !job.cancelled) {
+        try {
+          await _store.removeDownload(oldId);
+        } catch (_) {
+          // The new download is committed even if removing the original fails.
+        }
+      }
+      _report(job);
     } catch (error) {
       if (job.cancelled) return;
       final message = switch (error) {
@@ -489,15 +683,47 @@ class KtuberDownloaderService {
         await _publish(job, DownloadStatus.failed, error: message);
       } catch (_) {
         // A failed registry write can itself have caused the transfer failure.
-        if (!job.cancelled) job.onProgress?.call(job.task);
+        _report(job);
       }
     } finally {
-      if (job.cancelled) await file.delete().catchError((_) => file);
+      if (job.cancelled) {
+        _formats.remove(id);
+        for (final file in [
+          ...parts,
+          if (task.isAdaptive) File('${target.path}.mux.part'),
+          if (task.isAudioOnly) File('${target.path}.artwork'),
+          if (finalized) target,
+        ]) {
+          await file.delete().catchError((_) => file);
+        }
+      }
+      if (job.foreground) await _foreground(job, 'stopDownloadForeground');
       _finish(job);
     }
   }
 
-  Future<StreamFormat> _refresh(DownloadTask task) async {
+  Future<void> _saveArtwork(DownloadTask task) async {
+    final url = Uri.tryParse(task.thumbnailUrl ?? '');
+    if (url == null || url.scheme != 'https' || url.host.isEmpty) return;
+    final client = http.Client();
+    try {
+      final response = await client
+          .get(url)
+          .timeout(const Duration(seconds: 5));
+      if (response.statusCode == 200 &&
+          response.bodyBytes.length <= 2 * 1024 * 1024) {
+        await File(
+          '${task.localPath}.artwork',
+        ).writeAsBytes(response.bodyBytes);
+      }
+    } catch (_) {
+      // Artwork is optional and should never fail the media download.
+    } finally {
+      client.close();
+    }
+  }
+
+  Future<DownloadOption> _refresh(DownloadTask task) async {
     final client = _innertubeClient ?? InnertubeClient(httpClient: _httpClient);
     final StreamManifest manifest;
     try {
@@ -509,24 +735,37 @@ class KtuberDownloaderService {
     }
     final match = RegExp(r'^dl_.+_(\d+)_\d+$').firstMatch(task.id);
     final itag = task.itag ?? int.tryParse(match?[1] ?? '');
-    final formats = task.isAudioOnly
+    final formats = task.isAdaptive
+        ? manifest.videoStreams
+        : task.isAudioOnly
         ? manifest.audioStreams
         : manifest.progressiveStreams;
-    for (final format in formats) {
-      if (format.url.isEmpty) continue;
+    bool matchesAudio(StreamFormat format) =>
+        task.audioTrackId == null || format.audioTrack?.id == task.audioTrackId;
+    final format = formats.where((format) {
+      if (!format.hasDirectUrl) return false;
       if (itag != null
           ? format.itag != itag
           : task.downloadedBytes != 0 ||
                 (!task.isAudioOnly && format.qualityLabel != task.quality)) {
-        continue;
+        return false;
       }
-      if (task.audioTrackId != null &&
-          format.audioTrack?.id != task.audioTrackId) {
-        continue;
-      }
-      return format;
+      return task.isAdaptive || matchesAudio(format);
+    }).firstOrNull;
+    final audio = task.isAdaptive
+        ? manifest.audioStreams
+              .where(
+                (audio) =>
+                    audio.hasDirectUrl &&
+                    audio.itag == task.adaptiveAudioItag &&
+                    matchesAudio(audio),
+              )
+              .firstOrNull
+        : null;
+    if (format == null || task.isAdaptive && audio == null) {
+      throw const HttpException('Không tìm thấy định dạng tải xuống.');
     }
-    throw const HttpException('Không tìm thấy định dạng tải xuống.');
+    return DownloadOption(format, isAudioOnly: task.isAudioOnly, audio: audio);
   }
 
   Future<http.StreamedResponse?> _send(
@@ -590,35 +829,59 @@ class KtuberDownloaderService {
     return (total: size, expected: last - first + 1);
   }
 
-  Future<void> _download(_Transfer job, File file, StreamFormat format) async {
+  Future<void> _download(
+    _Transfer job,
+    File file,
+    StreamFormat format, {
+    required int otherBytes,
+    bool adaptiveAudio = false,
+  }) async {
+    final adaptive = job.task.isAdaptive;
+    final otherTotal = adaptive
+        ? (adaptiveAudio
+                  ? job.task.videoTotalBytes
+                  : job.task.audioTotalBytes) ??
+              0
+        : 0;
+    var total = adaptive
+        ? (adaptiveAudio
+                  ? job.task.audioTotalBytes
+                  : job.task.videoTotalBytes) ??
+              0
+        : job.task.totalBytes;
     var url = format.url;
-    var total = job.task.totalBytes;
+    var offset = await _partLength(file);
+    void updateProgress() {
+      job.task = job.task.copyWith(
+        itag: adaptiveAudio ? null : format.itag,
+        audioTrackId: !adaptive || adaptiveAudio ? format.audioTrack?.id : null,
+        downloadedBytes: otherBytes + offset,
+        totalBytes: otherTotal + total,
+        videoTotalBytes: adaptive && !adaptiveAudio ? total : null,
+        audioTotalBytes: adaptiveAudio ? total : null,
+      );
+    }
+
     void useFormat(StreamFormat selected) {
-      final length =
-          selected.contentLength ??
-          extractContentLengthFromUrl(selected.url) ??
-          0;
+      final length = _formatLength(selected);
       if (length > 0) {
-        if (total > 0 && length != total && job.task.downloadedBytes > 0) {
+        if (total > 0 && length != total && offset > 0) {
           throw const HttpException('Độ dài luồng đã thay đổi.');
         }
         total = length;
       }
-      job.task = job.task.copyWith(
-        itag: selected.itag,
-        audioTrackId: selected.audioTrack?.id,
-        totalBytes: total,
-      );
       url = selected.url;
+      format = selected;
+      updateProgress();
     }
 
     useFormat(format);
-    final output = await file.open(
-      mode: job.restart ? FileMode.write : FileMode.append,
-    );
+    if (await FileSystemEntity.isLink(file.path)) {
+      throw const FileSystemException('Invalid partial download link');
+    }
+    final output = await file.open(mode: FileMode.append);
     try {
-      var offset = await output.length();
-      if (offset != job.task.downloadedBytes || (total > 0 && offset > total)) {
+      if (await output.length() != offset || (total > 0 && offset > total)) {
         throw const FileSystemException('Partial file changed');
       }
       var number = 0;
@@ -643,7 +906,9 @@ class KtuberDownloaderService {
               !refreshed &&
               (_innertubeClient != null || job.restart)) {
             refreshed = true;
-            useFormat(await _refresh(job.task));
+            final fresh = await _refresh(job.task);
+            _formats[job.task.id] = fresh;
+            useFormat(adaptiveAudio ? fresh.audio! : fresh.format);
             continue;
           }
           final range = _validateResponse(response, start, end, total);
@@ -658,19 +923,17 @@ class KtuberDownloaderService {
             if (bytes.isEmpty) continue;
             if (expected != null && offset + bytes.length > start + expected) {
               await output.truncate(start);
-              job.task = job.task.copyWith(downloadedBytes: start);
+              offset = start;
+              updateProgress();
               throw const HttpException('Dữ liệu vượt quá phạm vi yêu cầu.');
             }
             await output.writeFrom(bytes);
             offset += bytes.length;
-            job.task = job.task.copyWith(
-              downloadedBytes: offset,
-              totalBytes: total,
-            );
+            updateProgress();
             final now = clock.elapsedMilliseconds;
             if (now - reportedAt >= 350 || offset == total) {
               reportedAt = now;
-              job.onProgress?.call(job.task);
+              _report(job);
             }
             if (offset - checkpoint >= 8 * 1024 * 1024 ||
                 now - savedAt >= 5000) {
@@ -690,7 +953,7 @@ class KtuberDownloaderService {
             await output.truncate(start);
             await output.setPosition(start);
             offset = start;
-            job.task = job.task.copyWith(downloadedBytes: start);
+            updateProgress();
             if (++retries > 2) {
               throw const HttpException('Tải xuống kết thúc quá sớm.');
             }
@@ -699,7 +962,7 @@ class KtuberDownloaderService {
           retries = 0;
           // An exact bounded response without a total may only be chunk one.
           if (total <= 0 && count != end - start + 1) total = offset;
-          job.task = job.task.copyWith(totalBytes: total);
+          updateProgress();
         } finally {
           final body = job.body;
           job.body = null;
@@ -714,6 +977,9 @@ class KtuberDownloaderService {
     } finally {
       await output.close();
     }
+    if (!job.stopped && (total <= 0 || offset != total)) {
+      throw const HttpException('Độ dài tệp không khớp.');
+    }
   }
 }
 
@@ -721,5 +987,19 @@ final downloaderServiceProvider = Provider<KtuberDownloaderService>((ref) {
   final store = ref.watch(downloadsStoreProvider);
   final innertube = InnertubeClient();
   ref.onDispose(innertube.dispose);
-  return KtuberDownloaderService(store: store, innertubeClient: innertube);
+  final service = KtuberDownloaderService(
+    store: store,
+    innertubeClient: innertube,
+  );
+  if (Platform.isAndroid) {
+    KtuberDownloaderService.channel.setMethodCallHandler((call) async {
+      if (call.method == 'pauseForegroundDownloads') {
+        await service.pauseForegroundDownloads();
+      }
+    });
+    ref.onDispose(
+      () => KtuberDownloaderService.channel.setMethodCallHandler(null),
+    );
+  }
+  return service;
 });

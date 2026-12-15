@@ -14,6 +14,10 @@ class DownloadTask {
   final String? localPath;
   final int? itag;
   final String? audioTrackId;
+  final int? adaptiveAudioItag;
+  final int? videoTotalBytes;
+  final int? audioTotalBytes;
+  final String? replacesId;
   final String? errorMessage;
   final DateTime? _createdAt;
 
@@ -31,6 +35,10 @@ class DownloadTask {
     this.localPath,
     this.itag,
     this.audioTrackId,
+    this.adaptiveAudioItag,
+    this.videoTotalBytes,
+    this.audioTotalBytes,
+    this.replacesId,
     this.errorMessage,
     DateTime? createdAt,
   }) : _createdAt = createdAt;
@@ -67,11 +75,20 @@ class DownloadTask {
     return a.id.compareTo(b.id);
   }
 
+  bool get hasKnownTotal =>
+      totalBytes > 0 &&
+      (!isAdaptive || (videoTotalBytes ?? 0) > 0 && (audioTotalBytes ?? 0) > 0);
+
   double get progressPercentage {
-    if (totalBytes <= 0) return 0.0;
+    if (!hasKnownTotal) return 0.0;
     final p = downloadedBytes / totalBytes;
     return p > 1.0 ? 1.0 : (p < 0.0 ? 0.0 : p);
   }
+
+  bool get isAdaptive => adaptiveAudioItag != null;
+
+  List<String> get partialSuffixes =>
+      isAdaptive ? const ['.video.part', '.audio.part'] : const ['.part'];
 
   bool get isCompleted => status == DownloadStatus.completed;
 
@@ -103,6 +120,10 @@ class DownloadTask {
     String? localPath,
     int? itag,
     String? audioTrackId,
+    int? adaptiveAudioItag,
+    int? videoTotalBytes,
+    int? audioTotalBytes,
+    String? replacesId,
     String? errorMessage,
     DateTime? createdAt,
   }) {
@@ -120,6 +141,10 @@ class DownloadTask {
       localPath: localPath ?? this.localPath,
       itag: itag ?? this.itag,
       audioTrackId: audioTrackId ?? this.audioTrackId,
+      adaptiveAudioItag: adaptiveAudioItag ?? this.adaptiveAudioItag,
+      videoTotalBytes: videoTotalBytes ?? this.videoTotalBytes,
+      audioTotalBytes: audioTotalBytes ?? this.audioTotalBytes,
+      replacesId: replacesId ?? this.replacesId,
       errorMessage: errorMessage ?? (status == null ? this.errorMessage : null),
       createdAt: createdAt ?? this.createdAt,
     );
@@ -140,6 +165,10 @@ class DownloadTask {
       'localPath': localPath,
       'itag': itag,
       'audioTrackId': audioTrackId,
+      'adaptiveAudioItag': adaptiveAudioItag,
+      'videoTotalBytes': videoTotalBytes,
+      'audioTotalBytes': audioTotalBytes,
+      'replacesId': replacesId,
       'errorMessage': errorMessage,
       'createdAt': createdAt?.toIso8601String(),
     };
@@ -164,6 +193,10 @@ class DownloadTask {
       localPath: map['localPath'] as String?,
       itag: map['itag'] as int?,
       audioTrackId: map['audioTrackId'] as String?,
+      adaptiveAudioItag: map['adaptiveAudioItag'] as int?,
+      videoTotalBytes: map['videoTotalBytes'] as int?,
+      audioTotalBytes: map['audioTotalBytes'] as int?,
+      replacesId: map['replacesId'] as String?,
       errorMessage: map['errorMessage'] as String?,
       createdAt: timestamp is String ? DateTime.tryParse(timestamp) : null,
     );

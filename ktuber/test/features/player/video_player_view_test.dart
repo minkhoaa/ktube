@@ -11,6 +11,8 @@ import 'package:ktuber/core/innertube/endpoints/comments_endpoint.dart';
 import 'package:ktuber/core/innertube/models/live_chat_item.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/watch_next_response.dart';
+import 'package:ktuber/core/player/android_media3_backend.dart';
+import 'package:ktuber/core/innertube/models/stream_manifest.dart';
 import 'package:ktuber/core/player/pip_controller.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/comments/presentation/comments_bottom_sheet.dart';
@@ -45,6 +47,12 @@ const _nextClip = VideoItem(
 
 class _Comments implements InnertubeClient {
   final requests = <String>[];
+  var manifestRequests = 0;
+  @override
+  Future<StreamManifest> getPlayerManifest(String videoId) async {
+    manifestRequests++;
+    throw StateError('Unexpected manifest extraction');
+  }
   @override
   Future<LiveChatResponse> fetchLiveChat(String continuationToken) async {
     requests.add(continuationToken);
@@ -90,6 +98,10 @@ class _Player extends StateNotifier<KtuberPlayerState>
           ],
         ),
       );
+  void setOffline({bool audioOnly = false}) {
+    state = state.copyWith(isOffline: true, isAudioOnlyMode: audioOnly);
+  }
+
   int retries = 0;
   final seeks = <Duration>[];
 
@@ -213,6 +225,51 @@ Future<void> _watch(
 }
 
 void main() {
+  testWidgets('offline Watch hides online sections even with stale Watch data', (tester) async {
+    final player = _Player()..showVideo(_clip, chat: 'stale')..setOffline();
+    await _watch(tester, player);
+    expect(find.text('Đang phát ngoại tuyến'), findsOneWidget);
+    for (final text in ['Đăng ký', 'Tải xuống', 'Bình luận', 'Trò chuyện trực tiếp',
+        'Video đề xuất tiếp theo']) {
+      expect(find.text(text), findsNothing);
+    }
+    expect(find.text('Phát nền'), findsOneWidget);
+    expect(find.text('Hẹn giờ'), findsOneWidget);
+    expect(find.byType(PlayerControlsOverlay), findsOneWidget);
+  });
+
+  testWidgets('download sheet uses native cached formats without Dart extraction', (tester) async {
+    final client = _Comments();
+    final calls = <MethodCall>[];
+    const channel = MethodChannel(AndroidMedia3Backend.methodChannelName);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      if (call.method != 'getCachedManifestFormats') return null;
+      return {
+        'videoId': _clip.id,
+        'approxDurationMs': 1000,
+        'videoStreams': [
+          {'itag': 137, 'url': 'https://media.invalid/video', 'mimeType': 'video/mp4',
+           'codecs': 'avc1.640028', 'height': 1080, 'contentLength': 4194304},
+        ],
+        'audioStreams': [
+          {'itag': 140, 'url': 'https://media.invalid/audio',
+           'mimeType': 'audio/mp4', 'codecs': 'mp4a.40.2', 'contentLength': 524288},
+        ],
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _watch(tester, _Player(), client: client);
+    await tester.ensureVisible(find.text('Tải xuống'));
+    await tester.tap(find.text('Tải xuống'));
+    await tester.pumpAndSettle();
+    expect(find.text('1080p MP4 (Video + Audio)'), findsOneWidget);
+    expect(find.textContaining('≈ 4.5 MB'), findsOneWidget);
+    expect(client.manifestRequests, 0);
+    expect(calls.single.arguments, {'videoId': _clip.id});
+  });
+
   testWidgets(
     'description timestamps seek Watch and timestamp sharing uses the native chooser',
     (t) async {

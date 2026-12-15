@@ -422,9 +422,8 @@ class InnertubeClient {
       if (formats is List) {
         for (final f in formats) {
           if (f is Map) {
-            progressiveStreams.add(
-              StreamFormat.fromJson(Map<String, dynamic>.from(f)),
-            );
+            final format = StreamFormat.fromJson(Map<String, dynamic>.from(f));
+            progressiveStreams.add(format);
           }
         }
       }
@@ -637,6 +636,9 @@ class InnertubeClient {
           clientUsed: InnertubeContext.clientLabel(clientType),
         );
 
+        if (_cipherEngine != null && _cipherEngine.isReady) {
+          manifest = await _resolveManifestWithCipher(manifest);
+        }
         if (!manifest.hasPlayableStreams) {
           lastError = Exception(
             'No playable streams (${InnertubeContext.clientLabel(clientType)})',
@@ -660,10 +662,6 @@ class InnertubeClient {
           continue;
         }
 
-        if (_cipherEngine != null && _cipherEngine.isReady) {
-          manifest = await _resolveManifestWithCipher(manifest);
-        }
-
         return manifest;
       } catch (e) {
         lastError = e;
@@ -671,9 +669,6 @@ class InnertubeClient {
     }
 
     if (fallbackLiveManifest != null) {
-      if (_cipherEngine != null && _cipherEngine.isReady) {
-        return _resolveManifestWithCipher(fallbackLiveManifest);
-      }
       return fallbackLiveManifest;
     }
 
@@ -686,24 +681,24 @@ class InnertubeClient {
     StreamManifest manifest,
   ) async {
     final engine = _cipherEngine!;
-    final resolvedVideo = await Future.wait(
-      manifest.videoStreams.map((s) async {
-        final url = await engine.resolveStreamUrl(s.url);
-        return s.copyWith(url: url);
-      }),
+    Future<List<StreamFormat>> resolve(List<StreamFormat> formats) =>
+        Future.wait(formats.map((format) async {
+          final raw = format.url.isNotEmpty
+              ? format.url
+              : format.signatureCipher ?? '';
+          final url = await engine.resolveStreamUrl(raw);
+          final resolved = format.copyWith(url: url);
+          return resolved.hasDirectUrl ? resolved : format.copyWith(url: '');
+        }));
+    final resolved = await Future.wait([
+      resolve(manifest.videoStreams),
+      resolve(manifest.audioStreams),
+      resolve(manifest.progressiveStreams),
+    ]);
+    final expiry = StreamManifest.extractEarliestExpiry(
+      resolved.expand((formats) => formats),
     );
-    final resolvedAudio = await Future.wait(
-      manifest.audioStreams.map((s) async {
-        final url = await engine.resolveStreamUrl(s.url);
-        return s.copyWith(url: url);
-      }),
-    );
-    final resolvedProgressive = await Future.wait(
-      manifest.progressiveStreams.map((s) async {
-        final url = await engine.resolveStreamUrl(s.url);
-        return s.copyWith(url: url);
-      }),
-    );
+    final originalExpiry = manifest.expiresAt;
     return StreamManifest(
       videoId: manifest.videoId,
       title: manifest.title,
@@ -713,12 +708,15 @@ class InnertubeClient {
       hlsManifestUrl: manifest.hlsManifestUrl,
       dashManifestUrl: manifest.dashManifestUrl,
       serverAbrStreamingUrl: manifest.serverAbrStreamingUrl,
-      videoStreams: resolvedVideo,
-      audioStreams: resolvedAudio,
-      progressiveStreams: resolvedProgressive,
+      videoStreams: resolved[0],
+      audioStreams: resolved[1],
+      progressiveStreams: resolved[2],
       captionTracks: manifest.captionTracks,
       fetchedAt: manifest.fetchedAt,
-      expiresAt: manifest.expiresAt,
+      expiresAt:
+          expiry != null && (originalExpiry == null || expiry.isBefore(originalExpiry))
+              ? expiry
+              : originalExpiry,
     );
   }
 

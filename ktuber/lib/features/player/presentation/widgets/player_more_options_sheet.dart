@@ -222,8 +222,11 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
   final double currentSpeed;
   final bool isLooping;
   final String? sleepTimerRemainingText;
-  final VoidCallback onSelectQuality;
-  final VoidCallback onSelectAudioTrack;
+  final VoidCallback? onSelectQuality;
+  final VoidCallback? onSelectAudioTrack;
+  final VoidCallback? onEqualizer;
+  final ValueChanged<bool>? onAudioOnly;
+  final bool audioOnly;
   final VoidCallback? onSelectCaptions;
   final String captionLabel;
   final ValueChanged<double> onSelectSpeed;
@@ -242,6 +245,9 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
     required this.onSelectQuality,
     required this.onSelectAudioTrack,
     this.onSelectCaptions,
+    this.onEqualizer,
+    this.onAudioOnly,
+    this.audioOnly = false,
     this.captionLabel = 'Tắt',
     required this.onSelectSpeed,
     required this.onToggleLoop,
@@ -307,21 +313,23 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
     return PlayerSheet(
       title: 'Tùy chọn trình phát',
       children: [
-        PlayerOption(
-          icon: Icons.tune_rounded,
-          label: 'Chất lượng',
-          detail: currentQuality ?? 'Tự động',
-          showArrow: true,
-          badge: PlayerOption.qualityBadge(currentQuality ?? ''),
-          onTap: onSelectQuality,
-        ),
-        PlayerOption(
-          icon: Icons.audiotrack_rounded,
-          label: 'Bản lồng tiếng / Âm thanh',
-          detail: currentAudioTrack?.displayName ?? 'Mặc định',
-          showArrow: true,
-          onTap: onSelectAudioTrack,
-        ),
+        if (onSelectQuality != null)
+          PlayerOption(
+            icon: Icons.tune_rounded,
+            label: 'Chất lượng',
+            detail: currentQuality ?? 'Tự động',
+            showArrow: true,
+            badge: PlayerOption.qualityBadge(currentQuality ?? ''),
+            onTap: onSelectQuality,
+          ),
+        if (onSelectAudioTrack != null)
+          PlayerOption(
+            icon: Icons.audiotrack_rounded,
+            label: 'Bản lồng tiếng / Âm thanh',
+            detail: currentAudioTrack?.displayName ?? 'Mặc định',
+            showArrow: true,
+            onTap: onSelectAudioTrack,
+          ),
         PlayerOption(
           icon: Icons.closed_caption_rounded,
           label: 'Phụ đề (CC)',
@@ -362,6 +370,19 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
           activeTrackColor: const Color(0xffff0033),
           onChanged: onToggleLoop,
         ),
+        if (onEqualizer != null)
+          PlayerOption(
+            icon: Icons.equalizer_rounded,
+            label: 'Bộ cân bằng âm thanh',
+            showArrow: true,
+            onTap: onEqualizer,
+          ),
+        if (onAudioOnly != null)
+          PlayerOption(
+            icon: Icons.headphones_rounded,
+            label: audioOnly ? 'Hiện video' : 'Chỉ phát âm thanh',
+            onTap: () => onAudioOnly!(!audioOnly),
+          ),
         if (onShowTelemetry != null)
           PlayerOption(
             icon: Icons.analytics_outlined,

@@ -2,6 +2,7 @@ package com.ktuber.ktuber
 
 import android.content.ComponentName
 import android.content.Context
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
@@ -12,6 +13,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
+import com.ktuber.mediaengine.download.AdaptiveMediaMuxer
+import com.ktuber.mediaengine.extractor.EngineStreamFormat
 import com.ktuber.mediaengine.extractor.PlaybackRole
 import com.ktuber.mediaengine.player.ActivatePreparedShortRequest
 import com.ktuber.mediaengine.player.EngineEventListener
@@ -32,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -48,8 +52,8 @@ import java.util.concurrent.TimeUnit
  */
 @OptIn(UnstableApi::class)
 class KtuberPlayerPlugin(
-    private val onMainPlaybackChanged: ((isPlaying: Boolean, width: Int, height: Int) -> Unit)? = null,
-    private val onRequestNotificationPermission: (() -> Unit)? = null,
+    var onMainPlaybackChanged: ((isPlaying: Boolean, width: Int, height: Int) -> Unit)? = null,
+    var onRequestNotificationPermission: (() -> Unit)? = null,
 ) : FlutterPlugin,
     MethodChannel.MethodCallHandler,
     EventChannel.StreamHandler,
@@ -70,6 +74,7 @@ class KtuberPlayerPlugin(
     private var textureRegistry: TextureRegistry? = null
     private var methodChannel: MethodChannel? = null
     private var eventChannel: EventChannel? = null
+    private var downloaderChannel: MethodChannel? = null
 
     @Volatile
     private var eventSink: EventChannel.EventSink? = null
@@ -102,6 +107,10 @@ class KtuberPlayerPlugin(
         methodChannel = MethodChannel(binding.binaryMessenger, METHOD_CHANNEL).also {
             it.setMethodCallHandler(this)
         }
+        downloaderChannel = MethodChannel(binding.binaryMessenger, "com.ktuber/downloader").also { channel ->
+            channel.setMethodCallHandler { call, result -> handleDownloader(context, call, result) }
+            KtuberDownloadService.onDownloadTimeout = { channel.invokeMethod("pauseForegroundDownloads", null) }
+        }
         eventChannel = EventChannel(binding.binaryMessenger, EVENT_CHANNEL).also {
             it.setStreamHandler(this)
         }
@@ -117,6 +126,9 @@ class KtuberPlayerPlugin(
         mainHandler.removeCallbacks(deferredPoTokenWarmupRunnable)
         methodChannel?.setMethodCallHandler(null)
         methodChannel = null
+        downloaderChannel?.setMethodCallHandler(null)
+        downloaderChannel = null
+        KtuberDownloadService.onDownloadTimeout = null
         eventChannel?.setStreamHandler(null)
         eventChannel = null
         eventSink = null
@@ -217,6 +229,74 @@ class KtuberPlayerPlugin(
         }
     }
 
+    private fun handleDownloader(context: Context, call: MethodCall, result: MethodChannel.Result) {
+        try {
+            when (call.method) {
+                "getAndroidSdk" -> result.success(Build.VERSION.SDK_INT)
+                "muxAdaptiveTracks" -> {
+                    val video = File(requireNotNull(call.argument<String>("videoPath")))
+                    val audio = File(requireNotNull(call.argument<String>("audioPath")))
+                    val output = File(requireNotNull(call.argument<String>("outputPath")))
+                    pluginScope.launch {
+                        try {
+                            withContext(Dispatchers.IO) { AdaptiveMediaMuxer.mux(video, audio, output) }
+                            result.success(null)
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            Log.w(TAG, "Adaptive mux failed", error)
+                            result.error("MUX_FAILED", error.message, null)
+                        }
+                    }
+                }
+                "startDownloadForeground", "updateDownloadNotification" -> {
+                    val progress = KtuberDownloadService.Companion.Progress(
+                        requireNotNull(call.argument<String>("id")),
+                        call.argument<String>("title").orEmpty(),
+                        call.argument<Int>("percent")?.coerceIn(0, 100),
+                    )
+                    if (call.method == "startDownloadForeground") {
+                        KtuberDownloadService.start(context, progress)
+                        onRequestNotificationPermission?.invoke()
+                    } else {
+                        KtuberDownloadService.update(progress)
+                    }
+                    result.success(null)
+                }
+                "stopDownloadForeground" -> {
+                    KtuberDownloadService.stop(
+                        context, requireNotNull(call.argument<String>("id")), call.argument<String>("status"),
+                    )
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
+        } catch (error: RuntimeException) {
+            result.error("DOWNLOAD_ERROR", error.message, null)
+        }
+    }
+
+    private fun downloadFormat(format: EngineStreamFormat): Map<String, Any?> = mapOf(
+        "itag" to format.itag,
+        "url" to format.url,
+        "mimeType" to format.mimeType,
+        "codecs" to format.codecs,
+        "width" to format.width,
+        "height" to format.height,
+        "fps" to format.fps,
+        "qualityLabel" to format.qualityLabel,
+        "bitrate" to format.bitrate,
+        "averageBitrate" to format.averageBitrate,
+        "contentLength" to format.contentLength,
+        "approxDurationMs" to format.approxDurationMs,
+        "audioTrack" to format.audioTrack?.let {
+            mapOf(
+                "id" to it.id, "displayName" to it.displayName, "languageCode" to it.languageCode,
+                "isDefault" to it.isDefault, "isAutoDubbed" to it.isAutoDubbed,
+            )
+        },
+    )
+
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         val currentEngine = engine
         if (currentEngine == null) {
@@ -227,6 +307,18 @@ class KtuberPlayerPlugin(
         try {
             when (call.method) {
                 "initialize" -> handleInitialize(call, currentEngine, result)
+                "getCachedManifestFormats" -> result.success(
+                    currentEngine.getCachedManifestFormats(call.argument<String>("videoId").orEmpty())?.let {
+                        mapOf(
+                            "videoId" to it.videoId,
+                            "isLive" to it.isLive,
+                            "approxDurationMs" to it.durationMs,
+                            "videoStreams" to it.videoStreams.map(::downloadFormat),
+                            "audioStreams" to it.audioStreams.map(::downloadFormat),
+                            "progressiveStreams" to it.progressiveStreams.map(::downloadFormat),
+                        )
+                    },
+                )
                 "clearMediaCache", "getCacheSizeBytes" -> pluginScope.launch {
                     try {
                         val value = withContext(Dispatchers.IO) {
@@ -458,6 +550,7 @@ class KtuberPlayerPlugin(
             forceRefresh = call.argument<Boolean>("forceRefresh") ?: false,
             startPositionMs = call.argument<Number>("startPositionMs")?.toLong() ?: 0L,
             localUri = call.argument<String>("localUri")?.trim()?.takeIf { it.isNotEmpty() },
+            isAudioOnly = call.argument<Boolean>("isAudioOnly") == true,
         )
 
         if (slot == KtuberMedia3Engine.SLOT_MAIN) {

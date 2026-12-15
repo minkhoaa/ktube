@@ -86,6 +86,7 @@ data class PlayVideoRequest(
     val autoPlay: Boolean = true,
     val loop: Boolean = false,
     val localUri: String? = null,
+    val isAudioOnly: Boolean = false,
     val forceRefresh: Boolean = false,
     val startPositionMs: Long = 0L,
 )
@@ -340,6 +341,17 @@ class KtuberMedia3Engine internal constructor(
     }
 
     fun getCacheSizeBytes(): Long = simpleCache.cacheSpace
+
+    // A lookup only. Opening the download sheet must never start extraction here.
+    fun getCachedManifestFormats(videoId: String): EngineStreamManifest? {
+        val id = videoId.trim()
+        val active = slots.values.firstNotNullOfOrNull { holder ->
+            holder.currentManifest?.takeIf {
+                it.videoId == id && it.expiresAtMs > System.currentTimeMillis()
+            }
+        }
+        return active ?: extractor.getCachedManifest(id)
+    }
 
     fun clearCache(): Boolean {
         shortsPreloadController.cancelActivePreloads()
@@ -1146,6 +1158,7 @@ class KtuberMedia3Engine internal constructor(
             holder.pausedWhilePreparing = false
             holder.resumedWhilePreparing = false
             holder.isExplicitQualitySelection = false
+            if (hasRawLocalUri || holder.isOfflinePlayback) holder.isAudioOnly = hasRawLocalUri && request.isAudioOnly
             holder.isOfflinePlayback = hasRawLocalUri
             holder.isRefreshingPausedFrame = false
             holder.isFirstFrameRendered = false
@@ -2317,6 +2330,7 @@ class KtuberMedia3Engine internal constructor(
             forceHighestBitrate = forceHighestBitrate,
             profile = codecSelector.getCachedProfileOrFallback(),
         ).clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, holder.isAudioOnly)
 
         if (!preferredAudioLanguage.isNullOrBlank()) {
             builder.setPreferredAudioLanguage(preferredAudioLanguage)

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 class ActionButtonsBar extends StatelessWidget {
   final bool isLiked;
+  final bool isOffline;
   final bool isDisliked;
   final int? likeCount;
   final VoidCallback onLike;
@@ -16,6 +17,7 @@ class ActionButtonsBar extends StatelessWidget {
   const ActionButtonsBar({
     super.key,
     required this.isLiked,
+    this.isOffline = false,
     this.isDisliked = false,
     this.likeCount,
     required this.onLike,
@@ -53,50 +55,62 @@ class ActionButtonsBar extends StatelessWidget {
       child: Row(
         spacing: 8,
         children: [
-          Row(
-            children: [
-              _Action(
-                edge: const BorderRadius.horizontal(left: Radius.circular(18)),
-                icon: isLiked
-                    ? Icons.thumb_up_rounded
-                    : Icons.thumb_up_outlined,
-                label: likeCount == null ? 'Thích' : _formatCount(likeCount!),
-                semantics: likeCount == null
-                    ? 'Thích'
-                    : 'Thích, $likeCount lượt thích',
-                selected: isLiked,
-                onTap: onLike,
-              ),
-              const ColoredBox(
-                color: Color(0xff272727),
-                child: SizedBox(
-                  width: 1,
-                  height: 36,
-                  child: Center(
-                    child: SizedBox(
-                      height: 18,
-                      width: 1,
-                      child: ColoredBox(color: Colors.white24),
+          if (!isOffline) ...[
+            Row(
+              children: [
+                _Action(
+                  edge: const BorderRadius.horizontal(
+                    left: Radius.circular(18),
+                  ),
+                  icon: isLiked
+                      ? Icons.thumb_up_rounded
+                      : Icons.thumb_up_outlined,
+                  label: likeCount == null ? 'Thích' : _formatCount(likeCount!),
+                  semantics: likeCount == null
+                      ? 'Thích'
+                      : 'Thích, $likeCount lượt thích',
+                  selected: isLiked,
+                  onTap: onLike,
+                ),
+                const ColoredBox(
+                  color: Color(0xff272727),
+                  child: SizedBox(
+                    width: 1,
+                    height: 36,
+                    child: Center(
+                      child: SizedBox(
+                        height: 18,
+                        width: 1,
+                        child: ColoredBox(color: Colors.white24),
+                      ),
                     ),
                   ),
                 ),
-              ),
-              _Action(
-                edge: const BorderRadius.horizontal(right: Radius.circular(18)),
-                icon: isDisliked ? Icons.thumb_down : Icons.thumb_down_outlined,
-                selected: isDisliked,
-                semantics: 'Không thích',
-                onTap: onDislike,
-              ),
-            ],
-          ),
-          _Action(label: 'Chia sẻ', icon: Icons.share_outlined, onTap: onShare),
-          if (onDownload != null)
-            _Action(
-              label: 'Tải xuống',
-              icon: Icons.download_outlined,
-              onTap: onDownload,
+                _Action(
+                  edge: const BorderRadius.horizontal(
+                    right: Radius.circular(18),
+                  ),
+                  icon: isDisliked
+                      ? Icons.thumb_down
+                      : Icons.thumb_down_outlined,
+                  selected: isDisliked,
+                  semantics: 'Không thích',
+                  onTap: onDislike,
+                ),
+              ],
             ),
+            _Action(
+              label: 'Chia sẻ',
+              icon: Icons.share_outlined,
+              onTap: onShare,
+            ),
+            if (onDownload != null)
+              _Action(
+                label: 'Tải xuống',
+                icon: Icons.download_outlined,
+                onTap: onDownload,
+              ),
+          ],
           _Action(
             label: 'Lưu',
             icon: Icons.playlist_add_rounded,

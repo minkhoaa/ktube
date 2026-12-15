@@ -8,10 +8,13 @@ void openWatch(
   WidgetRef ref,
   VideoItem video, {
   String? localPath,
+  bool isAudioOnly = false,
 }) {
   if (ModalRoute.of(context)?.isCurrent == false) return;
   // Ignore a second tap before the overlay has drawn its first frame.
   if (ref.read(playerExpandedProvider) &&
+      localPath == null &&
+      !ref.read(playerProvider).isOffline &&
       ref.read(playerProvider).currentVideo?.id == video.id) {
     return;
   }
@@ -19,7 +22,7 @@ void openWatch(
   if (localPath == null) {
     player.playVideo(video);
   } else {
-    player.playOfflineVideo(video: video, localPath: localPath);
+    player.playOfflineVideo(video: video, localPath: localPath, isAudioOnly: isAudioOnly);
   }
   ref.read(playerExpandedProvider.notifier).state = true;
 }

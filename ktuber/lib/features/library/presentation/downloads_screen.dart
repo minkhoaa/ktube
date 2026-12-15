@@ -127,6 +127,7 @@ class _DownloadRow extends ConsumerWidget {
       entries.add(
         QueueEntry(
           localPath: path,
+          isAudioOnly: download.isAudioOnly,
           video: VideoItem(
             id: download.videoId,
             title: download.title,
@@ -144,6 +145,7 @@ class _DownloadRow extends ConsumerWidget {
         ref,
         entries.single.video,
         localPath: entries.single.localPath,
+        isAudioOnly: entries.single.isAudioOnly,
       );
       return;
     }
@@ -160,7 +162,7 @@ class _DownloadRow extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final hasTotal = task.totalBytes > 0;
+    final hasTotal = task.hasKnownTotal;
     final progress = task.progressPercentage;
     final size = task.formattedDownloadedSize;
     final notifier = ref.read(downloadsProvider.notifier);

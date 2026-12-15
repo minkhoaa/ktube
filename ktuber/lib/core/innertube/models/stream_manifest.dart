@@ -52,6 +52,7 @@ class StreamFormat {
 
   final int itag;
   final String url;
+  final String? signatureCipher;
   final String mimeType;
   final String codecs;
   final int? width;
@@ -69,6 +70,7 @@ class StreamFormat {
   const StreamFormat({
     required this.itag,
     required this.url,
+    this.signatureCipher,
     required this.mimeType,
     this.codecs = '',
     this.width,
@@ -86,6 +88,13 @@ class StreamFormat {
 
   bool get isVideo => mimeType.startsWith('video/');
   bool get isAudio => mimeType.startsWith('audio/');
+  bool get hasDirectUrl {
+    final uri = Uri.tryParse(url);
+    return uri != null &&
+        (uri.scheme == 'https' || uri.scheme == 'http') &&
+        uri.host.isNotEmpty &&
+        !uri.queryParameters.containsKey('s');
+  }
 
   static int? _parseInt(dynamic value) {
     if (value is int) return value;
@@ -122,11 +131,8 @@ class StreamFormat {
 
     return StreamFormat(
       itag: _parseInt(json['itag']) ?? 0,
-      url:
-          json['url'] as String? ??
-          json['signatureCipher'] as String? ??
-          json['cipher'] as String? ??
-          '',
+      url: json['url'] as String? ?? '',
+      signatureCipher: json['signatureCipher'] as String? ?? json['cipher'] as String?,
       mimeType: mimeType,
       codecs: codecs,
       width: _parseInt(json['width']),
@@ -163,6 +169,7 @@ class StreamFormat {
     return StreamFormat(
       itag: itag ?? this.itag,
       url: url ?? this.url,
+      signatureCipher: signatureCipher,
       mimeType: mimeType ?? this.mimeType,
       codecs: codecs ?? this.codecs,
       width: width ?? this.width,
@@ -218,9 +225,9 @@ class StreamManifest {
   Duration get duration => Duration(milliseconds: approxDurationMs ?? 0);
 
   bool get hasPlayableStreams =>
-      videoStreams.any((s) => s.url.isNotEmpty) ||
-      audioStreams.any((s) => s.url.isNotEmpty) ||
-      progressiveStreams.any((s) => s.url.isNotEmpty) ||
+      videoStreams.any((s) => s.hasDirectUrl) ||
+      audioStreams.any((s) => s.hasDirectUrl) ||
+      progressiveStreams.any((s) => s.hasDirectUrl) ||
       (hlsManifestUrl != null && hlsManifestUrl!.isNotEmpty) ||
       (dashManifestUrl != null && dashManifestUrl!.isNotEmpty);
 

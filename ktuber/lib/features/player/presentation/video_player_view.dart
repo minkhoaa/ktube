@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:ui' show ImageFilter;
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -24,6 +27,7 @@ import '../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 import '../../playlist/providers/user_playlists_provider.dart';
 import '../../search/presentation/search_screen.dart';
 import '../../settings/providers/settings_provider.dart';
+import '../../sound_effects/presentation/equalizer_screen.dart';
 import '../../subscriptions/providers/subscriptions_provider.dart';
 import '../providers/player_provider.dart';
 import 'widgets/audio_track_selector_sheet.dart';
@@ -247,66 +251,91 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
             playerProvider.select((s) => s.lastTelemetry),
           );
 
+          final (offline, audioOnly) = sheetRef.watch(
+            playerProvider.select((s) => (s.isOffline, s.isAudioOnlyMode)),
+          );
           return PlayerMoreOptionsSheet(
+            audioOnly: audioOnly,
+            onAudioOnly: offline
+                ? null
+                : (enabled) {
+                    ref.read(playerProvider.notifier).setAudioOnlyMode(enabled);
+                  },
+            onEqualizer: () {
+              Navigator.pop(ctx);
+              Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => const EqualizerScreen(),
+                ),
+              );
+            },
             currentQuality: selectedQuality,
             currentAudioTrack: selectedAudioTrack,
             currentSpeed: playbackRate,
             isLooping: isLooping,
             sleepTimerRemainingText: sheetRef.watch(sleepTimerLabelProvider),
-            onSelectQuality: () {
-              Navigator.pop(ctx);
-              _showQualityPicker(context);
-            },
-            onSelectAudioTrack: () {
-              Navigator.pop(ctx);
-              _showAudioTrackPicker(context);
-            },
+            onSelectQuality: offline
+                ? null
+                : () {
+                    Navigator.pop(ctx);
+                    _showQualityPicker(context);
+                  },
+            onSelectAudioTrack: offline
+                ? null
+                : () {
+                    Navigator.pop(ctx);
+                    _showAudioTrackPicker(context);
+                  },
             captionLabel:
                 selectedCaptionTrack?.name ??
                 (captionTracks.isEmpty ? 'Không có' : 'Tắt'),
-            onSelectCaptions: () {
-              Navigator.pop(ctx);
-              showModalBottomSheet<void>(
-                context: context,
-                backgroundColor: Colors.transparent,
-                builder: (_) => Consumer(
-                  builder: (_, ref, _) {
-                    final (id, tracks, selected) = ref.watch(
-                      playerProvider.select(
-                        (s) => (
-                          s.currentVideo?.id,
-                          s.captionTracks,
-                          s.selectedCaptionTrack,
-                        ),
+            onSelectCaptions: offline
+                ? null
+                : () {
+                    Navigator.pop(ctx);
+                    showModalBottomSheet<void>(
+                      context: context,
+                      backgroundColor: Colors.transparent,
+                      builder: (_) => Consumer(
+                        builder: (_, ref, _) {
+                          final (id, tracks, selected) = ref.watch(
+                            playerProvider.select(
+                              (s) => (
+                                s.currentVideo?.id,
+                                s.captionTracks,
+                                s.selectedCaptionTrack,
+                              ),
+                            ),
+                          );
+                          return CaptionSelectorSheet(
+                            key: ValueKey((id, tracks)),
+                            tracks: tracks,
+                            selectedTrack: selected,
+                            captionFontScale: ref.watch(
+                              settingsProvider.select(
+                                (s) => s.captionFontScale,
+                              ),
+                            ),
+                            onFontScale: ref
+                                .read(settingsProvider.notifier)
+                                .setCaptionFontScale,
+                            onSelected: (track) {
+                              final current = ref.read(playerProvider);
+                              if (id == null ||
+                                  current.currentVideo?.id != id ||
+                                  (track != null &&
+                                      !current.captionTracks.contains(track))) {
+                                return;
+                              }
+                              ref
+                                  .read(playerProvider.notifier)
+                                  .selectCaptionTrack(track);
+                            },
+                          );
+                        },
                       ),
-                    );
-                    return CaptionSelectorSheet(
-                      key: ValueKey((id, tracks)),
-                      tracks: tracks,
-                      selectedTrack: selected,
-                      captionFontScale: ref.watch(
-                        settingsProvider.select((s) => s.captionFontScale),
-                      ),
-                      onFontScale: ref
-                          .read(settingsProvider.notifier)
-                          .setCaptionFontScale,
-                      onSelected: (track) {
-                        final current = ref.read(playerProvider);
-                        if (id == null ||
-                            current.currentVideo?.id != id ||
-                            (track != null &&
-                                !current.captionTracks.contains(track))) {
-                          return;
-                        }
-                        ref
-                            .read(playerProvider.notifier)
-                            .selectCaptionTrack(track);
-                      },
                     );
                   },
-                ),
-              );
-            },
             onSelectSpeed: (speed) {
               ref.read(playerProvider.notifier).setSpeed(speed);
             },
@@ -569,7 +598,10 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     }
 
     final video = ref.watch(playerProvider.select((s) => s.currentVideo));
-    final watchNext = ref.watch(playerProvider.select((s) => s.watchNextData));
+    final offline = ref.watch(playerProvider.select((s) => s.isOffline));
+    final watchNext = offline
+        ? null
+        : ref.watch(playerProvider.select((s) => s.watchNextData));
 
     if (video != null && _lastVideoId != video.id) {
       final previousId = _lastVideoId;
@@ -587,6 +619,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     }
 
     final isLiked =
+        !offline &&
         video != null &&
         ref.watch(
           userPlaylistsProvider.select(
@@ -603,6 +636,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
 
     // Reads ONLY local subscribed IDs — never triggers subscriptionsProvider / getHomeFeed()!
     final isChannelSubscribed =
+        !offline &&
         resolvedChannelId != null &&
         resolvedChannelId.isNotEmpty &&
         ref.watch(
@@ -668,7 +702,10 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       // Video Metadata & Action Buttons
                       SliverToBoxAdapter(
                         child: VideoMetadataSection(
-                          onSearch: () => _browse(SearchScreen.session()),
+                          isOffline: offline,
+                          onSearch: offline
+                              ? null
+                              : () => _browse(SearchScreen.session()),
                           onHashtagTap: (query) {
                             if (mounted) {
                               _browse(
@@ -683,20 +720,22 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                               ref.read(playerProvider.notifier).seek(time);
                             }
                           },
-                          onChannelTap: () {
-                            final channelId = resolvedChannelId;
-                            if (channelId == null || channelId.isEmpty) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Không tìm thấy thông tin kênh',
-                                  ),
-                                ),
-                              );
-                              return;
-                            }
-                            _browse(ChannelScreen(channelId: channelId));
-                          },
+                          onChannelTap: offline
+                              ? null
+                              : () {
+                                  final channelId = resolvedChannelId;
+                                  if (channelId == null || channelId.isEmpty) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Không tìm thấy thông tin kênh',
+                                        ),
+                                      ),
+                                    );
+                                    return;
+                                  }
+                                  _browse(ChannelScreen(channelId: channelId));
+                                },
                           title: watchNext?.title.isNotEmpty == true
                               ? watchNext!.title
                               : video.title,
@@ -714,6 +753,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                           isSubscribed: isChannelSubscribed,
                           isLiked: isLiked,
                           isDisliked:
+                              !offline &&
                               !isLiked &&
                               ref.watch(
                                 videoRatingProvider.select(
@@ -802,13 +842,15 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                           },
                           onPiP: () => _enterPip(context, ref),
                           onSetSleepTimer: () => _showSleepTimerPicker(context),
-                          onDownload: () =>
-                              showDownloadDialog(context, ref, video),
+                          onDownload: offline
+                              ? null
+                              : () => showDownloadDialog(context, video),
                         ),
                       ),
 
-                      if (video.isLive ||
-                          watchNext?.liveChatContinuation != null)
+                      if (!offline &&
+                          (video.isLive ||
+                              watchNext?.liveChatContinuation != null))
                         SliverToBoxAdapter(
                           child: _chatOpen && widget.isVisible
                               ? LiveChatOverlay(
@@ -830,90 +872,91 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                                       setState(() => _chatOpen = true),
                                 ),
                         ),
-                      // Comments Preview Card
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16.0,
-                            vertical: 8.0,
-                          ),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(12),
-                            onTap: () => showVideoComments(
-                              context,
-                              ref,
-                              videoId: video.id,
-                              token: watchNext?.commentContinuationToken,
-                              count: watchNext?.commentCount,
-                              disabled: watchNext?.commentsDisabled == true,
-                              activeVideoId: () => mounted
-                                  ? ref.read(playerProvider).currentVideo?.id
-                                  : null,
-                              seek: ref.read(playerProvider.notifier).seek,
+                      if (!offline)
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16.0,
+                              vertical: 8.0,
                             ),
-                            child: Container(
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF212121),
-                                borderRadius: BorderRadius.circular(12),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => showVideoComments(
+                                context,
+                                ref,
+                                videoId: video.id,
+                                token: watchNext?.commentContinuationToken,
+                                count: watchNext?.commentCount,
+                                disabled: watchNext?.commentsDisabled == true,
+                                activeVideoId: () => mounted
+                                    ? ref.read(playerProvider).currentVideo?.id
+                                    : null,
+                                seek: ref.read(playerProvider.notifier).seek,
                               ),
-                              child: Column(
-                                children: [
-                                  Row(
-                                    children: [
-                                      const Flexible(
-                                        flex: 2,
-                                        child: Text(
-                                          'Bình luận',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: Color(0xFFF1F1F1),
-                                            fontSize: 14,
-                                            fontWeight: FontWeight.bold,
+                              child: Container(
+                                padding: const EdgeInsets.all(12),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF212121),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Column(
+                                  children: [
+                                    Row(
+                                      children: [
+                                        const Flexible(
+                                          flex: 2,
+                                          child: Text(
+                                            'Bình luận',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: Color(0xFFF1F1F1),
+                                              fontSize: 14,
+                                              fontWeight: FontWeight.bold,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      const SizedBox(width: 8),
-                                      Expanded(
-                                        child: Text(
-                                          watchNext?.commentCount?.toString() ??
-                                              '',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Color(0xFFAAAAAA),
-                                            fontSize: 13,
-                                            fontFeatures: [
-                                              FontFeature.tabularFigures(),
-                                            ],
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Text(
+                                            watchNext?.commentCount
+                                                    ?.toString() ??
+                                                '',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: Color(0xFFAAAAAA),
+                                              fontSize: 13,
+                                              fontFeatures: [
+                                                FontFeature.tabularFigures(),
+                                              ],
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      const Icon(
-                                        Icons.keyboard_arrow_down_rounded,
-                                        color: Color(0xFFAAAAAA),
-                                        size: 22,
-                                      ),
-                                    ],
-                                  ),
-                                  if (watchNext != null &&
-                                      watchNext.videoId == video.id &&
-                                      !watchNext.commentsDisabled &&
-                                      watchNext
-                                              .commentContinuationToken
-                                              ?.isNotEmpty ==
-                                          true)
-                                    _CommentPreview(
-                                      token:
-                                          watchNext.commentContinuationToken!,
+                                        const Icon(
+                                          Icons.keyboard_arrow_down_rounded,
+                                          color: Color(0xFFAAAAAA),
+                                          size: 22,
+                                        ),
+                                      ],
                                     ),
-                                ],
+                                    if (watchNext != null &&
+                                        watchNext.videoId == video.id &&
+                                        !watchNext.commentsDisabled &&
+                                        watchNext
+                                                .commentContinuationToken
+                                                ?.isNotEmpty ==
+                                            true)
+                                      _CommentPreview(
+                                        token:
+                                            watchNext.commentContinuationToken!,
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
 
                       const SliverToBoxAdapter(child: QueueBar()),
                       // Related Videos (virtualized SliverList, zero shrinkWrap!)
@@ -1112,6 +1155,10 @@ class _VideoTextureSurface extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final audioOnly = ref.watch(
+      playerProvider.select((s) => s.isAudioOnlyMode),
+    );
+    if (audioOnly) return const _AudioArtwork();
     final videoWidth = ref.watch(playerProvider.select((s) => s.videoWidth));
     final videoHeight = ref.watch(playerProvider.select((s) => s.videoHeight));
     final videoAspect = (videoWidth > 0 && videoHeight > 0)
@@ -1165,6 +1212,109 @@ class _VideoTextureSurface extends ConsumerWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _AudioArtwork extends ConsumerWidget {
+  const _AudioArtwork();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final (url, localUri) = ref.watch(
+      playerProvider.select(
+        (s) => (s.currentVideo?.thumbnailUrl ?? '', s.localUri),
+      ),
+    );
+    final uri = localUri == null ? null : Uri.tryParse(localUri);
+    final local = uri?.scheme == 'file'
+        ? File('${uri!.toFilePath()}.artwork')
+        : null;
+    final saved = local?.existsSync() == true ? local : null;
+    Widget artwork({required bool backdrop}) {
+      final fallback = backdrop
+          ? const SizedBox.expand()
+          : const Center(
+              child: Icon(
+                Icons.music_note_rounded,
+                color: Colors.white70,
+                size: 44,
+              ),
+            );
+      if (saved != null) {
+        return Image.file(
+          saved,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => fallback,
+        );
+      }
+      return url.isEmpty
+          ? fallback
+          : CachedNetworkImage(
+              imageUrl: url,
+              fit: BoxFit.cover,
+              errorWidget: (_, _, _) => fallback,
+              placeholder: (_, _) => fallback,
+            );
+    }
+
+    return LayoutBuilder(
+      key: const ValueKey('audio_player_artwork'),
+      builder: (context, bounds) => ClipRect(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [Color(0xff393350), Color(0xff141523)],
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                ),
+              ),
+            ),
+            ImageFiltered(
+              imageFilter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+              child: artwork(backdrop: true),
+            ),
+            const ColoredBox(color: Color(0x880d1021)),
+            Align(
+              alignment: const Alignment(0, -.15),
+              child: FractionallySizedBox(
+                widthFactor: .46,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: bounds.maxHeight * .64,
+                  ),
+                  child: AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(12),
+                      child: ColoredBox(
+                        color: const Color(0xff37354b),
+                        child: artwork(backdrop: false),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const Positioned(
+              top: 12,
+              left: 12,
+              child: Tooltip(
+                message: 'Chỉ âm thanh',
+                child: CircleAvatar(
+                  radius: 16,
+                  backgroundColor: Color(0xaa171421),
+                  foregroundColor: Colors.white,
+                  child: Icon(Icons.headphones_rounded, size: 17),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1242,7 +1392,9 @@ class _LivePlayerSeekBar extends ConsumerWidget {
           ref.watch(playerProvider.select((s) => s.watchNextData?.chapters)) ??
           const [],
       isLive: ref.watch(
-        playerProvider.select((s) => s.currentVideo?.isLive == true),
+        playerProvider.select(
+          (s) => !s.isOffline && s.currentVideo?.isLive == true,
+        ),
       ),
       position: position,
       duration: duration,
@@ -1284,6 +1436,9 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
       playerProvider.select((s) => s.errorMessage),
     );
 
+    final (offline, audioOnly) = ref.watch(
+      playerProvider.select((s) => (s.isOffline, s.isAudioOnlyMode)),
+    );
     final videoId = ref.watch(playerProvider.select((s) => s.currentVideo?.id));
     final captionsEnabled = ref.watch(
       playerProvider.select((s) => s.selectedCaptionTrack != null),
@@ -1293,11 +1448,12 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
     );
     final hasNext =
         ref.watch(playbackQueueProvider.select((q) => q.hasNext)) ||
-        ref.watch(
-          playerProvider.select(
-            (s) => s.watchNextData?.relatedVideos.isNotEmpty == true,
-          ),
-        );
+        !offline &&
+            ref.watch(
+              playerProvider.select(
+                (s) => s.watchNextData?.relatedVideos.isNotEmpty == true,
+              ),
+            );
     final autoplay = ref.watch(
       settingsProvider.select((s) => s.autoplayEnabled),
     );
@@ -1308,7 +1464,9 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
       playbackRate: ref.watch(playerProvider.select((s) => s.playbackRate)),
       onSpeed: ref.read(playerProvider.notifier).setSpeed,
       zoomed: isFullscreen && ref.watch(_zoomedProvider),
-      onToggleZoom: () => ref.read(_zoomedProvider.notifier).update((v) => !v),
+      onToggleZoom: audioOnly
+          ? null
+          : () => ref.read(_zoomedProvider.notifier).update((v) => !v),
       captionsBuilder: (visible) =>
           _LiveCaptionOverlay(isVisible: isVisible, controlsVisible: visible),
       captionsEnabled: captionsEnabled,
@@ -1329,16 +1487,18 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
             },
       onPip: () => _enterPip(context, ref),
       autoplayEnabled: autoplay,
-      onToggleAutoplay: () {
-        ref.read(settingsProvider.notifier).setAutoplayEnabled(!autoplay);
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              autoplay ? 'Đã tắt tự động phát' : 'Đã bật tự động phát',
-            ),
-          ),
-        );
-      },
+      onToggleAutoplay: offline
+          ? null
+          : () {
+              ref.read(settingsProvider.notifier).setAutoplayEnabled(!autoplay);
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    autoplay ? 'Đã tắt tự động phát' : 'Đã bật tự động phát',
+                  ),
+                ),
+              );
+            },
       isPlaying: isPlaying,
       isBuffering: isBuffering,
       hasError: hasError,

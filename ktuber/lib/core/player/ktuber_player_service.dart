@@ -595,6 +595,13 @@ class KtuberPlayerService {
     return video.isLive ? 'live' : 'watch';
   }
 
+  Future<StreamManifest?> getCachedManifestFormats(String videoId) async {
+    final backend = _backend;
+    return backend is AndroidMedia3Backend
+        ? backend.getCachedManifestFormats(videoId)
+        : null;
+  }
+
   Future<void> playVideoById(
     VideoItem video, {
     int? preferredQualityHeight,
@@ -602,6 +609,7 @@ class KtuberPlayerService {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
     String? role,
   }) async {
     if (_disposed) return;
@@ -634,6 +642,9 @@ class KtuberPlayerService {
         currentVideo: video,
         position: Duration(milliseconds: startMs),
         isOffline: effectiveLocalUri != null,
+        isAudioOnlyMode: effectiveLocalUri != null
+            ? isAudioOnly
+            : !_state.isOffline && _state.isAudioOnlyMode,
         localUri: effectiveLocalUri,
         duration: Duration.zero,
         bufferPosition: Duration.zero,
@@ -666,6 +677,7 @@ class KtuberPlayerService {
         autoPlay: true,
         loop: _state.isLooping,
         localUri: effectiveLocalUri,
+        isAudioOnly: effectiveLocalUri != null && isAudioOnly,
         forceRefresh: forceRefresh && effectiveLocalUri == null,
         startPositionMs: startMs,
       );

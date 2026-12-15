@@ -45,15 +45,15 @@ class LocalDownloadsStore implements DownloadsStore {
 
   @override
   Future<void> removeDownload(String id) async {
-    String? removed;
+    DownloadTask? removed;
     await _store.update(
       (old) {
-        removed = old[id]?.localPath;
+        removed = old[id];
         return {...old}..remove(id);
       },
       afterCommit: (registry, next) async {
         // Only unlink owned media after commit, while still holding the lock.
-        final target = removed;
+        final target = removed?.localPath;
         if (target == null || target.isEmpty) return;
         final owner = path.join(registry.parent.path, 'downloads');
         if (!path.equals(path.dirname(target), owner) ||
@@ -61,13 +61,21 @@ class LocalDownloadsStore implements DownloadsStore {
             await FileSystemEntity.isLink(owner)) {
           return;
         }
-        for (final name in [target, '$target.part']) {
+        for (final name in [
+          target,
+          for (final suffix in removed!.partialSuffixes) '$target$suffix',
+          '$target.artwork',
+          if (removed!.isAdaptive) '$target.mux.part',
+        ]) {
           // Older versions shared a file between tasks.
           if (next.values.any(
             (t) =>
                 t.localPath != null &&
                 (path.equals(t.localPath!, name) ||
-                    path.equals('${t.localPath}.part', name)),
+                    t.partialSuffixes.any(
+                      (suffix) => path.equals('${t.localPath}$suffix', name),
+                    ) ||
+                    path.equals('${t.localPath}.artwork', name)),
           )) {
             continue;
           }

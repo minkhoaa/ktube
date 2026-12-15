@@ -10,8 +10,14 @@ class QueueEntry {
   final VideoItem video;
   final String? localPath;
   final String? playlistTitle;
+  final bool isAudioOnly;
 
-  const QueueEntry({required this.video, this.localPath, this.playlistTitle});
+  const QueueEntry({
+    required this.video,
+    this.localPath,
+    this.playlistTitle,
+    this.isAudioOnly = false,
+  });
 }
 
 class PlaybackQueueState {
@@ -72,8 +78,12 @@ class PlaybackQueueNotifier extends StateNotifier<PlaybackQueueState> {
     );
   }
 
-  void playSingle(VideoItem video, {String? localPath}) => playList([
-    QueueEntry(video: video, localPath: localPath),
+  void playSingle(
+    VideoItem video, {
+    String? localPath,
+    bool isAudioOnly = false,
+  }) => playList([
+    QueueEntry(video: video, localPath: localPath, isAudioOnly: isAudioOnly),
   ], sourceType: QueueSourceType.single);
 
   void playList(
@@ -93,6 +103,7 @@ class PlaybackQueueNotifier extends StateNotifier<PlaybackQueueState> {
             : QueueEntry(
                 video: e.video,
                 localPath: e.localPath,
+                isAudioOnly: e.isAudioOnly,
                 playlistTitle: e.playlistTitle,
               ),
       ),

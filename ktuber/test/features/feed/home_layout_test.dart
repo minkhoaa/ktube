@@ -10,6 +10,7 @@ import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/stream_manifest.dart';
 import 'package:ktuber/core/innertube/models/user_playlist.dart';
 import 'package:ktuber/core/storage/local_playlists_store.dart';
+import 'package:ktuber/core/player/android_media3_backend.dart';
 import 'package:ktuber/features/playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 import 'package:ktuber/features/player/presentation/widgets/download_quality_dialog.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
@@ -194,6 +195,10 @@ void main() {
   testWidgets(
     'Video menu routes the selected ID to playlist and muxed/audio picker',
     (tester) async {
+      const nativePlayer = MethodChannel(AndroidMedia3Backend.methodChannelName);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(nativePlayer, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(nativePlayer, null));
       final client = _TopicClient();
       await tester.pumpWidget(_home(client: client));
       await tester.pump();

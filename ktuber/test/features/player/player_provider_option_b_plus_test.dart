@@ -1294,6 +1294,7 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
   }) async {
     lastForceRefresh = forceRefresh;
     lastStartPositionMs = startPositionMs;
@@ -1413,6 +1414,7 @@ class _ControllablePlayerService extends KtuberPlayerService {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
     String? role,
   }) async {
     playedVideoIds.add(video.id);

@@ -191,6 +191,7 @@ abstract class KtuberPlayerBackend {
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
+    bool isAudioOnly = false,
   });
 
   Future<bool> pause(String slot);
