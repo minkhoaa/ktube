@@ -178,7 +178,9 @@ void main() {
     );
 
     await tester.tap(find.text('Chia sẻ'));
-    await tester.pump();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Chia sẻ liên kết'));
+    await tester.pumpAndSettle();
 
     expect(copiedText, 'https://youtu.be/${video.id}');
     expect(find.text('Đã sao chép liên kết video'), findsOneWidget);

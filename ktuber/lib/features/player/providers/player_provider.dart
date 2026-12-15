@@ -63,10 +63,31 @@ final isShortsActiveProvider = Provider<bool>((ref) {
   return foreground && activeTab == 1 && !isExpanded && !isInPipMode;
 });
 
-/// Active preset, not a countdown. Reset it together with the player instance.
-final sleepTimerPresetProvider = StateProvider<Duration?>((ref) {
-  ref.watch(playerProvider.notifier);
+const sleepAtVideoEnd = (preset: null, sleepTimerEndsAt: null);
+typedef SleepTimer = ({Duration? preset, DateTime? sleepTimerEndsAt});
+
+final sleepTimerProvider = StateProvider<SleepTimer?>((ref) {
+  ref.watch(playerServiceProvider);
   return null;
+});
+
+// Only tick while a timer sheet is visible.
+final sleepTimerLabelProvider = StateProvider.autoDispose<String?>((ref) {
+  final timer = ref.watch(sleepTimerProvider);
+  if (timer == null) return null;
+  final end = timer.sleepTimerEndsAt;
+  if (end == null) return 'Hết video hiện tại';
+  int secondsLeft() => (end.difference(DateTime.now()).inMilliseconds / 1000)
+      .ceil()
+      .clamp(0, timer.preset!.inSeconds);
+  String label(int seconds) =>
+      'Còn ${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}';
+  final initial = secondsLeft();
+  final ticker = Timer.periodic(const Duration(seconds: 1), (t) {
+    ref.controller.state = label((initial - t.tick).clamp(0, secondsLeft()));
+  });
+  ref.onDispose(ticker.cancel);
+  return label(initial);
 });
 
 class UpNextCountdownState {
@@ -103,6 +124,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   HistoryNotifier get _history => _ref.read(historyProvider.notifier);
   int _playGeneration = 0;
   int _captionRequest = 0;
+  final _captions = <(String?, String), Future<List<CaptionLine>>>{};
   final List<_PendingPause> _pendingPauses = <_PendingPause>[];
 
   bool _awaitingPlayResult = false;
@@ -153,6 +175,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
        _pipController = pipController ?? ref.read(pipControllerProvider),
        super(_initialStateFrom(playerService)) {
     _stateSub = _playerService.stateStream.listen(_syncFromServiceState);
+    _ref.read(settingsProvider.notifier).ready.then((_) {
+      if (mounted) _restoreCaptions();
+    });
     _ref.read(historyProvider.notifier); // Restore progress alongside Media3.
     _actions = _playerService.mediaActions.listen((action) {
       if (!mounted || state.currentVideo == null) return;
@@ -168,6 +193,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     _ref.listen(playbackQueueProvider, (old, order) {
       if (old?.repeatMode != order.repeatMode) {
         final loop = order.repeatMode == QueueRepeatMode.one;
+        if (loop && _sleepAtEnd) setSleepTimer(null);
         if (loop != state.isLooping) {
           state = state.copyWith(isLooping: loop);
           unawaited(_playerService.setLooping(loop));
@@ -297,6 +323,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       videoHeight: serviceState.videoHeight,
       lastTelemetry: serviceState.lastTelemetry,
     );
+    _restoreCaptions();
     if (!state.isOffline &&
         state.watchNextData == null &&
         restoredVideo.id.isNotEmpty) {
@@ -466,6 +493,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
     // Filter out stale pre-switch references that KtuberPlayerService may
     // retain during loading or when the new video has empty captions/tracks.
+    final hadNoTracks = state.captionTracks.isEmpty;
     List<CaptionTrack> resolvedCaptionTracks = state.captionTracks;
     if (serviceState.captionTracks.isNotEmpty) {
       final isStaleCaptions =
@@ -574,6 +602,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       lastTelemetry: serviceState.lastTelemetry ?? state.lastTelemetry,
     );
 
+    if (resolvedCaptionTracks.isNotEmpty && hadNoTracks) _restoreCaptions();
     if (state.isFirstFrameRendered) {
       _maybePrefetchAutoNext();
     }
@@ -820,13 +849,16 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     bool forceRefresh = false,
   }) async {
     cancelAutoplay();
+    if (_sleepAtEnd && entry.video.id != state.currentVideo?.id) {
+      setSleepTimer(null);
+    }
     _saveProgress();
     final generation = ++_playGeneration;
     _releaseShortsForWatch();
     final video = entry.video;
     final localUri = entry.localPath;
     final offline = localUri != null;
-    final live = KtuberPlayerService.resolvePlaybackRole(video) == 'live';
+    final live = video.isLive;
     final rawLocal = localUri?.trim() ?? '';
     final resolvedLocalUri = rawLocal.isEmpty
         ? null
@@ -930,7 +962,34 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     }
   }
 
-  Future<void> selectCaptionTrack(CaptionTrack? track) async {
+  void _restoreCaptions() {
+    if (state.captionTracks.isEmpty ||
+        state.selectedCaptionTrack != null ||
+        state.captionError != null ||
+        state.currentVideo == null) {
+      return;
+    }
+    final settings = _ref.read(settingsProvider);
+    if (settings.captionsEnabled) {
+      unawaited(
+        _loadCaptions(
+          CaptionTrack.preferred(
+            state.captionTracks,
+            settings.captionLanguageCode,
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> selectCaptionTrack(CaptionTrack? track) {
+    _ref
+        .read(settingsProvider.notifier)
+        .setCaptions(track != null, languageCode: track?.languageCode);
+    return _loadCaptions(track);
+  }
+
+  Future<void> _loadCaptions(CaptionTrack? track) async {
     final generation = _playGeneration;
     final request = ++_captionRequest;
 
@@ -945,19 +1004,35 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
     bool isCurrent() =>
         mounted && generation == _playGeneration && request == _captionRequest;
+    final key = (state.currentVideo?.id, track.languageCode);
+    final pending =
+        _captions.remove(key) ??
+        Future.sync(() => _innertubeClient.fetchCaptionLines(track.url));
+    _captions[key] = pending;
+    if (_captions.length > 12) _captions.remove(_captions.keys.first);
+    String message;
     try {
-      final lines = await _innertubeClient.fetchCaptionLines(track.url);
-      if (isCurrent()) state = state.copyWith(captionLines: lines);
+      final lines = await pending;
+      if (lines.isNotEmpty) {
+        if (isCurrent()) state = state.copyWith(captionLines: lines);
+        return;
+      }
+      message = 'Phụ đề trống hoặc không hỗ trợ';
     } catch (_) {
-      if (isCurrent()) state = state.copyWith(clearSelectedCaptionTrack: true);
+      message = 'Không thể tải phụ đề';
+    }
+    if (_captions[key] == pending) _captions.remove(key);
+    if (isCurrent()) {
+      state = state.copyWith(
+        clearSelectedCaptionTrack: true,
+        captionError: (track: track, message: message),
+      );
     }
   }
 
   void _saveProgress() {
     final video = state.currentVideo;
-    if (video == null ||
-        state.duration <= Duration.zero ||
-        KtuberPlayerService.resolvePlaybackRole(video) == 'live') {
+    if (video == null || state.duration <= Duration.zero || video.isLive) {
       return;
     }
     final position = state.status == PlaybackStatus.completed
@@ -1016,6 +1091,12 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   }
 
   void handlePlaybackCompleted() {
+    if (_sleepAtEnd) {
+      setSleepTimer(null);
+      cancelAutoplay();
+      unawaited(pause());
+      return;
+    }
     // Media3 owns the loop.
     if (_order.repeatMode == QueueRepeatMode.one) return;
     final next = _queue.nextEntry();
@@ -1151,12 +1232,24 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     _queue.setRepeatMode(loop ? QueueRepeatMode.one : QueueRepeatMode.off);
   }
 
+  bool get _sleepAtEnd => _ref.read(sleepTimerProvider) == sleepAtVideoEnd;
+
+  void sleepAtEndOfVideo() {
+    _sleepTimer?.cancel();
+    cancelAutoplay();
+    if (_order.repeatMode == QueueRepeatMode.one) unawaited(toggleLoop(false));
+    _ref.read(sleepTimerProvider.notifier).state = sleepAtVideoEnd;
+  }
+
   void setSleepTimer(Duration? duration) {
     _sleepTimer?.cancel();
-    _ref.read(sleepTimerPresetProvider.notifier).state = duration;
+    _ref.read(sleepTimerProvider.notifier).state = duration == null
+        ? null
+        : (preset: duration, sleepTimerEndsAt: DateTime.now().add(duration));
     if (duration != null) {
       _sleepTimer = Timer(duration, () {
-        _ref.read(sleepTimerPresetProvider.notifier).state = null;
+        setSleepTimer(null);
+        cancelAutoplay();
         pause();
       });
     }

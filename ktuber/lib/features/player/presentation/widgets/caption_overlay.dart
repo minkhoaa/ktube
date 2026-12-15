@@ -3,23 +3,19 @@ import '../../../../core/innertube/models/caption_track.dart';
 
 class CaptionOverlay extends StatelessWidget {
   final bool controlsVisible;
+  final double captionFontScale;
   final Duration position;
   final List<CaptionLine> lines;
   const CaptionOverlay({
     super.key,
     this.controlsVisible = true,
+    this.captionFontScale = 1,
     required this.position,
     required this.lines,
   });
 
-  CaptionLine? activeLine(Duration position) {
-    for (final line in lines) {
-      if (position >= line.start && position < line.start + line.duration) {
-        return line;
-      }
-    }
-    return null;
-  }
+  CaptionLine? activeLine(Duration position) =>
+      findActiveCaption(lines, position);
 
   @override
   Widget build(BuildContext context) {
@@ -58,9 +54,9 @@ class CaptionOverlay extends StatelessWidget {
                   child: Text(
                     line.text,
                     textAlign: TextAlign.center,
-                    style: const TextStyle(
+                    style: TextStyle(
                       color: Colors.white,
-                      fontSize: 15,
+                      fontSize: 15 * captionFontScale,
                       height: 1.2,
                       fontWeight: FontWeight.w600,
                     ),

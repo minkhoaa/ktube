@@ -251,23 +251,53 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
   });
 
   void _showSpeedPicker(BuildContext context) {
-    const speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+    var value = currentSpeed.clamp(0.25, 4.0);
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => PlayerSheet(
-        title: 'Tốc độ phát',
-        children: [
-          for (final speed in speeds)
-            PlayerOption(
-              label: speed == 1.0 ? 'Chuẩn' : '${speed}x',
-              selected: speed == currentSpeed,
-              onTap: () {
-                onSelectSpeed(speed);
-                Navigator.pop(ctx);
-              },
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) => PlayerSheet(
+          title: 'Tốc độ phát · ${value.toStringAsFixed(2)}x',
+          children: [
+            Slider(
+              min: 0.25,
+              max: 4,
+              divisions: 75,
+              value: value,
+              label: '${value.toStringAsFixed(2)}x',
+              onChanged: (v) => update(() => value = (v * 20).round() / 20),
+              onChangeEnd: (_) => onSelectSpeed(value),
             ),
-        ],
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 6,
+              children: [
+                for (final speed in const [
+                  0.25,
+                  0.5,
+                  0.75,
+                  1.0,
+                  1.25,
+                  1.5,
+                  1.75,
+                  2.0,
+                  2.5,
+                  3.0,
+                  3.5,
+                  4.0,
+                ])
+                  ChoiceChip(
+                    label: Text(speed == 1.0 ? 'Chuẩn' : '${speed}x'),
+                    selected: value == speed,
+                    onSelected: (_) {
+                      onSelectSpeed(speed);
+                      Navigator.pop(ctx);
+                    },
+                  ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

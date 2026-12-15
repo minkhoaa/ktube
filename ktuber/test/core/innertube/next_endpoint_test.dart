@@ -5,6 +5,95 @@ import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/core/innertube/models/comment_thread.dart';
 
 void main() {
+  WatchNextResponse parse(
+    String views,
+    String description, {
+    List markers = const [],
+  }) => NextEndpoint.parseWatchNextJson({
+    'contents': {
+      'twoColumnWatchNextResults': {
+        'conversationBar': {
+          'liveChatRenderer': {
+            'continuations': [
+              {
+                'reloadContinuationData': {'continuation': 'chat-token'},
+              },
+            ],
+          },
+        },
+        'results': {
+          'results': {
+            'contents': [
+              {
+                'videoPrimaryInfoRenderer': {
+                  'viewCount': {
+                    'videoViewCountRenderer': {
+                      'shortViewCount': {'simpleText': views},
+                    },
+                  },
+                },
+              },
+              {
+                'videoSecondaryInfoRenderer': {
+                  'attributedDescription': {'content': description},
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+    'engagementPanels': markers,
+  }, 'video');
+
+  test(
+    'structured chapters override description and chat has its own token',
+    () {
+      final result = parse(
+        '1.2M views',
+        '0:00 Fallback\n1:00 Ending',
+        markers: [
+          {
+            'macroMarkersListItemRenderer': {
+              'title': {'simpleText': 'Second'},
+              'onTap': {
+                'watchEndpoint': {'startTimeSeconds': 90},
+              },
+            },
+          },
+          {
+            'chapterRenderer': {
+              'title': {'simpleText': 'First'},
+              'timeRangeStartMillis': 0,
+            },
+          },
+        ],
+      );
+      expect(result.chapters.map((c) => c.title), ['First', 'Second']);
+      expect(result.chapters.last.start, const Duration(seconds: 90));
+      expect(result.liveChatContinuation, 'chat-token');
+      expect(result.commentContinuationToken, isNull);
+      expect(result.viewCount, 1200000);
+    },
+  );
+
+  test('description chapters require ordered timestamps near zero', () {
+    final result = parse('3,4 Tr lượt xem', 'More\n0:00 Intro\n1:23:45 Outro');
+    expect(result.viewCount, 3400000);
+    expect(
+      result.chapters.last.start,
+      const Duration(hours: 1, minutes: 23, seconds: 45),
+    );
+    expect(result.chapters.last.title, 'Outro');
+    for (final invalid in [
+      '0:00 Only',
+      '0:30 Late\n0:50 End',
+      '0:00 A\n0:04 B\n0:01 C',
+    ]) {
+      expect(parse('1', invalid).chapters, isEmpty);
+    }
+  });
+
   test('NextEndpoint parses watch next response and legacy compactVideoRenderer items', () {
     const mockJson = '''{
       "contents": {

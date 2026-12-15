@@ -1,5 +1,8 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import '../../../../core/innertube/models/watch_next_response.dart';
+import '../../../../core/player/system_player.dart';
 import 'action_buttons_bar.dart';
 import 'player_more_options_sheet.dart';
 
@@ -25,6 +28,8 @@ class VideoMetadataSection extends StatelessWidget {
   final VoidCallback? onDownload;
   final VoidCallback? onChannelTap;
   final VoidCallback? onSearch;
+  final ValueChanged<Duration>? onTimestampTap;
+  final ValueChanged<String>? onHashtagTap;
   final VoidCallback? onSetSleepTimer;
 
   const VideoMetadataSection({
@@ -50,6 +55,8 @@ class VideoMetadataSection extends StatelessWidget {
     this.onDownload,
     this.onChannelTap,
     this.onSearch,
+    this.onTimestampTap,
+    this.onHashtagTap,
     this.onSetSleepTimer,
   });
 
@@ -72,7 +79,7 @@ class VideoMetadataSection extends StatelessWidget {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (_) => PlayerSheet(
+      builder: (sheet) => PlayerSheet(
         title: 'Nội dung mô tả',
         children: [
           Padding(
@@ -84,13 +91,30 @@ class VideoMetadataSection extends StatelessWidget {
                 Text(title, style: _titleStyle),
                 if (details.isNotEmpty) Text(details, style: _metadata),
                 if (description.isNotEmpty)
-                  SelectableText(
-                    description,
-                    style: const TextStyle(
-                      color: _primary,
-                      height: 1.45,
-                      fontSize: 14,
-                    ),
+                  _Description(
+                    text: description,
+                    onTap: (link) async {
+                      if (link.startsWith('http')) {
+                        final opened = await systemPlayer<bool>(
+                          'openUrl',
+                          link,
+                        );
+                        if (opened != true && sheet.mounted) {
+                          ScaffoldMessenger.of(sheet).showSnackBar(
+                            const SnackBar(
+                              content: Text('Không thể mở liên kết'),
+                            ),
+                          );
+                        }
+                      } else {
+                        Navigator.pop(sheet);
+                        if (link.startsWith('#')) {
+                          onHashtagTap?.call(link);
+                        } else {
+                          onTimestampTap?.call(VideoChapter.parseTime(link));
+                        }
+                      }
+                    },
                   ),
               ],
             ),
@@ -286,4 +310,69 @@ class VideoMetadataSection extends StatelessWidget {
       ],
     );
   }
+}
+
+class _Description extends StatefulWidget {
+  final String text;
+  final ValueChanged<String> onTap;
+  const _Description({required this.text, required this.onTap});
+
+  @override
+  State<_Description> createState() => _DescriptionState();
+}
+
+class _DescriptionState extends State<_Description> {
+  static final _links = RegExp(
+    r'https?://[^\s<>]+(?<![.,;:!?)])|#[\p{L}\p{N}\p{M}_]+|\b' +
+        VideoChapter.timestampPattern +
+        r'\b',
+    unicode: true,
+  );
+  final _taps = <TapGestureRecognizer>[];
+  late final _spans = _parse();
+
+  List<TextSpan> _parse() {
+    final spans = <TextSpan>[];
+    widget.text.splitMapJoin(
+      _links,
+      onMatch: (match) {
+        final link = match[0]!;
+        final tap = TapGestureRecognizer()..onTap = () => widget.onTap(link);
+        _taps.add(tap);
+        spans.add(
+          TextSpan(
+            text: link,
+            style: const TextStyle(color: Colors.lightBlueAccent),
+            recognizer: tap,
+          ),
+        );
+        return '';
+      },
+      onNonMatch: (text) {
+        spans.add(TextSpan(text: text));
+        return '';
+      },
+    );
+    return spans;
+  }
+
+  @override
+  void dispose() {
+    for (final tap in _taps) {
+      tap.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => SelectionArea(
+    child: Text.rich(
+      TextSpan(children: _spans),
+      style: const TextStyle(
+        color: Color(0xfff1f1f1),
+        height: 1.45,
+        fontSize: 14,
+      ),
+    ),
+  );
 }

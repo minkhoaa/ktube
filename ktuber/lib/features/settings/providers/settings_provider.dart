@@ -10,6 +10,9 @@ class SettingsState {
   final bool prioritizeVietnameseDub;
   final int doubleTapSeekSeconds;
   final bool autoplayEnabled;
+  final bool captionsEnabled;
+  final String? captionLanguageCode;
+  final double captionFontScale;
   final bool autoPipEnabled;
   final String backgroundPlayMode;
 
@@ -20,6 +23,9 @@ class SettingsState {
     this.prioritizeVietnameseDub = true,
     this.doubleTapSeekSeconds = 10,
     this.autoplayEnabled = true,
+    this.captionsEnabled = false,
+    this.captionLanguageCode,
+    this.captionFontScale = 1,
     this.autoPipEnabled = true,
     this.backgroundPlayMode = 'always',
   });
@@ -31,6 +37,9 @@ class SettingsState {
     bool? prioritizeVietnameseDub,
     int? doubleTapSeekSeconds,
     bool? autoplayEnabled,
+    bool? captionsEnabled,
+    String? captionLanguageCode,
+    double? captionFontScale,
     bool? autoPipEnabled,
     String? backgroundPlayMode,
   }) {
@@ -43,6 +52,9 @@ class SettingsState {
           prioritizeVietnameseDub ?? this.prioritizeVietnameseDub,
       doubleTapSeekSeconds: doubleTapSeekSeconds ?? this.doubleTapSeekSeconds,
       autoplayEnabled: autoplayEnabled ?? this.autoplayEnabled,
+      captionsEnabled: captionsEnabled ?? this.captionsEnabled,
+      captionLanguageCode: captionLanguageCode ?? this.captionLanguageCode,
+      captionFontScale: captionFontScale ?? this.captionFontScale,
       autoPipEnabled: autoPipEnabled ?? this.autoPipEnabled,
       backgroundPlayMode: backgroundPlayMode ?? this.backgroundPlayMode,
     );
@@ -55,6 +67,9 @@ class SettingsState {
     prioritizeVietnameseDub: map['prioritizeVietnameseDub'] as bool,
     doubleTapSeekSeconds: map['doubleTapSeekSeconds'] as int,
     autoplayEnabled: map['autoplayEnabled'] as bool? ?? true,
+    captionsEnabled: map['captionsEnabled'] as bool? ?? false,
+    captionLanguageCode: map['captionLanguageCode'] as String?,
+    captionFontScale: (map['captionFontScale'] as num?)?.toDouble() ?? 1,
     autoPipEnabled: map['autoPipEnabled'] as bool? ?? true,
     backgroundPlayMode: map['backgroundPlayMode'] as String? ?? 'always',
   );
@@ -100,6 +115,24 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
   void toggleVietnameseDub(bool value) {
     state = state.copyWith(prioritizeVietnameseDub: value);
     _sync(_store.save({'prioritizeVietnameseDub': value}));
+  }
+
+  void setCaptions(bool enabled, {String? languageCode}) {
+    state = state.copyWith(
+      captionsEnabled: enabled,
+      captionLanguageCode: languageCode,
+    );
+    _sync(
+      _store.save({
+        'captionsEnabled': enabled,
+        'captionLanguageCode': ?languageCode,
+      }),
+    );
+  }
+
+  void setCaptionFontScale(double scale) {
+    state = state.copyWith(captionFontScale: scale);
+    _sync(_store.save({'captionFontScale': scale}));
   }
 
   void setAutoplayEnabled(bool value) {

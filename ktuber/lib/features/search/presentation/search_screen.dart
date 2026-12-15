@@ -10,12 +10,13 @@ import 'widgets/search_filter_bottom_sheet.dart';
 import 'widgets/search_history_view.dart';
 
 class SearchScreen extends ConsumerStatefulWidget {
-  const SearchScreen({super.key});
+  final String? initialQuery;
+  const SearchScreen({super.key, this.initialQuery});
 
   // Multiple tabs and Watch can each have a live Search route.
-  static Widget session() => ProviderScope(
+  static Widget session({String? initialQuery}) => ProviderScope(
     overrides: [searchProvider.overrideWith(SearchNotifier.new)],
-    child: const SearchScreen(),
+    child: SearchScreen(initialQuery: initialQuery),
   );
 
   @override
@@ -26,6 +27,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
   PageStorageBucket _resultPosition = PageStorageBucket();
+
+  @override
+  void initState() {
+    super.initState();
+    final query = widget.initialQuery;
+    if (query != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _submitSearch(query);
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -341,7 +353,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   return TextField(
                     controller: _controller,
                     focusNode: _focusNode,
-                    autofocus: true,
+                    autofocus: widget.initialQuery == null,
                     textInputAction: TextInputAction.search,
                     textAlignVertical: TextAlignVertical.center,
                     style: const TextStyle(color: Colors.white, fontSize: 15),

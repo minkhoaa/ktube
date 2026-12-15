@@ -7,6 +7,9 @@ import '../../../../core/download/ktuber_downloader_service.dart';
 import '../../../../core/innertube/models/subscribed_channel.dart';
 import '../../../../core/innertube/models/video_item.dart';
 import '../../../../core/player/pip_controller.dart';
+import '../../../../core/player/system_player.dart';
+import '../../../../core/innertube/models/caption_track.dart';
+import 'widgets/live_chat_overlay.dart';
 import '../../../../core/player/player_state.dart';
 import '../../../../core/player/playback_queue.dart';
 import 'widgets/autoplay_countdown_overlay.dart';
@@ -34,6 +37,8 @@ import 'widgets/quality_selector_sheet.dart';
 import 'widgets/related_videos_list.dart';
 import 'widgets/sleep_timer_sheet.dart';
 import 'widgets/video_metadata_section.dart';
+
+final _zoomedProvider = StateProvider.autoDispose<bool>((_) => false);
 
 Future<void> _enterPip(BuildContext context, WidgetRef ref) async {
   final pip = ref.read(pipControllerProvider);
@@ -123,6 +128,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
   double _drag = 0;
   String? _lastVideoId;
   bool _landscape = false;
+  bool _chatOpen = false;
 
   @override
   void initState() {
@@ -185,6 +191,55 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     return parts.isEmpty ? null : parts.join(' • ');
   }
 
+  Future<void> _share(VideoItem video) async {
+    final seconds = ref.read(playerProvider).position.inSeconds;
+    final link = 'https://youtu.be/${Uri.encodeComponent(video.id)}';
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => PlayerSheet(
+        title: 'Chia sẻ',
+        children: [
+          PlayerOption(
+            icon: Icons.share_outlined,
+            label: 'Chia sẻ liên kết',
+            onTap: () => Navigator.pop(ctx, 'share'),
+          ),
+          if (!video.isLive)
+            PlayerOption(
+              icon: Icons.schedule,
+              label:
+                  'Chia sẻ từ ${seconds ~/ 60}:${(seconds % 60).toString().padLeft(2, '0')}',
+              onTap: () => Navigator.pop(ctx, 'timestamp'),
+            ),
+          PlayerOption(
+            icon: Icons.copy_outlined,
+            label: 'Sao chép liên kết',
+            onTap: () => Navigator.pop(ctx, 'copy'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || choice == null) return;
+    String notice;
+    try {
+      if (choice == 'copy') {
+        await Clipboard.setData(ClipboardData(text: link));
+      } else if (await shareText(
+        choice == 'timestamp' ? '$link?t=$seconds' : link,
+        subject: video.title,
+      )) {
+        return;
+      }
+      notice = 'Đã sao chép liên kết video';
+    } catch (_) {
+      notice = 'Không thể sao chép liên kết.';
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(notice)));
+    }
+  }
+
   void _showMoreOptions(BuildContext context) {
     showModalBottomSheet(
       context: context,
@@ -214,15 +269,12 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
             playerProvider.select((s) => s.lastTelemetry),
           );
 
-          final timer = sheetRef.watch(sleepTimerPresetProvider);
           return PlayerMoreOptionsSheet(
             currentQuality: selectedQuality,
             currentAudioTrack: selectedAudioTrack,
             currentSpeed: playbackRate,
             isLooping: isLooping,
-            sleepTimerRemainingText: timer == null
-                ? null
-                : 'Đã đặt ${timer.inMinutes} phút',
+            sleepTimerRemainingText: sheetRef.watch(sleepTimerLabelProvider),
             onSelectQuality: () {
               Navigator.pop(ctx);
               _showQualityPicker(context);
@@ -254,6 +306,12 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       key: ValueKey((id, tracks)),
                       tracks: tracks,
                       selectedTrack: selected,
+                      captionFontScale: ref.watch(
+                        settingsProvider.select((s) => s.captionFontScale),
+                      ),
+                      onFontScale: ref
+                          .read(settingsProvider.notifier)
+                          .setCaptionFontScale,
                       onSelected: (track) {
                         final current = ref.read(playerProvider);
                         if (id == null ||
@@ -508,7 +566,11 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
       backgroundColor: Colors.transparent,
       builder: (_) => Consumer(
         builder: (_, ref, _) => SleepTimerSheet(
-          currentTimerDuration: ref.watch(sleepTimerPresetProvider),
+          currentTimerDuration: ref.watch(sleepTimerProvider)?.preset,
+          remaining: ref.watch(sleepTimerLabelProvider),
+          endOfVideo: ref.watch(sleepTimerProvider) == sleepAtVideoEnd,
+          onEndOfVideo: () =>
+              ref.read(playerProvider.notifier).sleepAtEndOfVideo(),
           onTimerSelected: (d) {
             ref.read(playerProvider.notifier).setSleepTimer(d);
           },
@@ -647,6 +709,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     if (video != null && _lastVideoId != video.id) {
       final previousId = _lastVideoId;
       _lastVideoId = video.id;
+      _chatOpen = false;
       if (previousId != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted &&
@@ -734,6 +797,18 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                     SliverToBoxAdapter(
                       child: VideoMetadataSection(
                         onSearch: () => _browse(SearchScreen.session()),
+                        onHashtagTap: (query) {
+                          if (mounted) {
+                            _browse(SearchScreen.session(initialQuery: query));
+                          }
+                        },
+                        onTimestampTap: (time) {
+                          if (mounted &&
+                              ref.read(playerProvider).currentVideo?.id ==
+                                  video.id) {
+                            ref.read(playerProvider.notifier).seek(time);
+                          }
+                        },
                         onChannelTap: () {
                           final channelId = resolvedChannelId;
                           if (channelId == null || channelId.isEmpty) {
@@ -764,22 +839,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                         isDisliked: !isLiked && _disliked.contains(video.id),
                         onLike: () => _rate(video, dislike: false),
                         onDislike: () => _rate(video, dislike: true),
-                        onShare: () async {
-                          try {
-                            await Clipboard.setData(
-                              ClipboardData(
-                                text: 'https://youtu.be/${video.id}',
-                              ),
-                            );
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Đã sao chép liên kết video'),
-                                ),
-                              );
-                            }
-                          } catch (_) {}
-                        },
+                        onShare: () => _share(video),
                         onSavePlaylist: () {
                           showModalBottomSheet<void>(
                             context: context,
@@ -841,6 +901,28 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       ),
                     ),
 
+                    if (video.isLive || watchNext?.liveChatContinuation != null)
+                      SliverToBoxAdapter(
+                        child: _chatOpen && widget.isVisible
+                            ? LiveChatOverlay(
+                                key: ValueKey((
+                                  video.id,
+                                  watchNext?.liveChatContinuation,
+                                )),
+                                continuation: watchNext?.liveChatContinuation,
+                                fetch: ref
+                                    .read(innertubeClientProvider)
+                                    .fetchLiveChat,
+                                onClose: () =>
+                                    setState(() => _chatOpen = false),
+                              )
+                            : TextButton.icon(
+                                icon: const Icon(Icons.chat_bubble_outline),
+                                label: const Text('Trò chuyện trực tiếp'),
+                                onPressed: () =>
+                                    setState(() => _chatOpen = true),
+                              ),
+                      ),
                     // Comments Preview Card
                     SliverToBoxAdapter(
                       child: Padding(
@@ -1061,7 +1143,10 @@ class _VideoPlayerViewport extends ConsumerWidget {
     final stack = Stack(
       fit: StackFit.expand,
       children: [
-        _VideoTextureSurface(isVisible: isVisible),
+        _VideoTextureSurface(
+          isVisible: isVisible,
+          zoomed: isFullscreen && ref.watch(_zoomedProvider),
+        ),
         _ConnectedPlayerControlsOverlay(
           isFullscreen: isFullscreen,
           isVisible: isVisible,
@@ -1071,7 +1156,6 @@ class _VideoPlayerViewport extends ConsumerWidget {
           onNext: onNext,
           onPrevious: onPrevious,
         ),
-        if (isVisible) const AutoplayCountdownOverlay(),
       ],
     );
 
@@ -1095,7 +1179,8 @@ class _VideoPlayerViewport extends ConsumerWidget {
 class _VideoTextureSurface extends ConsumerWidget {
   final bool isVisible;
 
-  const _VideoTextureSurface({required this.isVisible});
+  final bool zoomed;
+  const _VideoTextureSurface({required this.isVisible, this.zoomed = false});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -1120,9 +1205,12 @@ class _VideoTextureSurface extends ConsumerWidget {
         fit: StackFit.expand,
         children: [
           if (showTexture)
-            Center(
-              child: AspectRatio(
-                aspectRatio: videoAspect,
+            FittedBox(
+              fit: zoomed ? BoxFit.cover : BoxFit.contain,
+              clipBehavior: Clip.hardEdge,
+              child: SizedBox(
+                width: videoWidth > 0 ? videoWidth.toDouble() : 1920,
+                height: (videoWidth > 0 ? videoWidth : 1920) / videoAspect,
                 child: Texture(textureId: textureId),
               ),
             ),
@@ -1169,6 +1257,25 @@ class _LiveCaptionOverlay extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     if (!isVisible) return const SizedBox.shrink();
+    final error = ref.watch(playerProvider.select((s) => s.captionError));
+    if (error != null && controlsVisible) {
+      return Align(
+        alignment: Alignment.topCenter,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: TextButton(
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: Colors.black87,
+            ),
+            onPressed: () => ref
+                .read(playerProvider.notifier)
+                .selectCaptionTrack(error.track),
+            child: Text('${error.message} · Thử lại'),
+          ),
+        ),
+      );
+    }
     final lines = ref.watch(playerProvider.select((s) => s.captionLines));
     if (lines.isEmpty) return const SizedBox.shrink();
 
@@ -1176,6 +1283,9 @@ class _LiveCaptionOverlay extends ConsumerWidget {
     return CaptionOverlay(
       position: position,
       lines: lines,
+      captionFontScale: ref.watch(
+        settingsProvider.select((s) => s.captionFontScale),
+      ),
       controlsVisible: controlsVisible,
     );
   }
@@ -1200,6 +1310,12 @@ class _LivePlayerSeekBar extends ConsumerWidget {
     );
 
     return PlayerSeekBar(
+      chapters:
+          ref.watch(playerProvider.select((s) => s.watchNextData?.chapters)) ??
+          const [],
+      isLive: ref.watch(
+        playerProvider.select((s) => s.currentVideo?.isLive == true),
+      ),
       position: position,
       duration: duration,
       bufferPosition: bufferPosition,
@@ -1260,6 +1376,11 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
 
     return PlayerControlsOverlay(
       key: ValueKey((videoId, isVisible)),
+      autoplayOverlay: isVisible ? const AutoplayCountdownOverlay() : null,
+      playbackRate: ref.watch(playerProvider.select((s) => s.playbackRate)),
+      onSpeed: ref.read(playerProvider.notifier).setSpeed,
+      zoomed: isFullscreen && ref.watch(_zoomedProvider),
+      onToggleZoom: () => ref.read(_zoomedProvider.notifier).update((v) => !v),
       captionsBuilder: (visible) =>
           _LiveCaptionOverlay(isVisible: isVisible, controlsVisible: visible),
       captionsEnabled: captionsEnabled,
@@ -1271,9 +1392,9 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
               final selected = state.selectedCaptionTrack;
               if (selected == null && tracks.isEmpty) return;
               final target = selected == null
-                  ? tracks.firstWhere(
-                      (t) => t.isDefault,
-                      orElse: () => tracks.first,
+                  ? CaptionTrack.preferred(
+                      tracks,
+                      ref.read(settingsProvider).captionLanguageCode,
                     )
                   : null;
               ref.read(playerProvider.notifier).selectCaptionTrack(target);

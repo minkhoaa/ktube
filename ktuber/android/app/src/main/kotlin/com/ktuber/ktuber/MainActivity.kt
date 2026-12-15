@@ -10,6 +10,9 @@ import android.graphics.Rect
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.ConnectivityManager
+import android.net.Uri
+import android.provider.Settings
+import kotlin.math.roundToInt
 import android.view.WindowManager
 import android.os.Build
 import android.os.Bundle
@@ -136,6 +139,57 @@ class MainActivity : FlutterActivity() {
         systemChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYSTEM_PLAYER_CHANNEL).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "shareText" -> {
+                        val text = call.argument<String>("text")
+                        if (text.isNullOrBlank()) {
+                            result.error("invalid", "Missing text", null)
+                        } else {
+                            val send = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, text)
+                                putExtra(Intent.EXTRA_SUBJECT, call.argument<String>("subject"))
+                            }
+                            result.success(runCatching { startActivity(Intent.createChooser(send, null)) }.isSuccess)
+                        }
+                    }
+                    "openUrl" -> {
+                        val uri = Uri.parse(call.arguments as? String ?: "")
+                        val valid = uri.scheme in listOf("http", "https") && !uri.host.isNullOrEmpty()
+                        result.success(valid && runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }.isSuccess)
+                    }
+                    "getScreenBrightness" -> {
+                        val override = window.attributes.screenBrightness
+                        val brightness = if (override >= 0f) override.toDouble() else
+                            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128) / 255.0
+                        result.success(brightness.coerceIn(0.0, 1.0))
+                    }
+                    "setScreenBrightness", "setSystemVolume" -> {
+                        val level = (call.arguments as? Number)?.toDouble()
+                        if (level == null || !level.isFinite()) {
+                            result.error("invalid", "Missing level", null)
+                        } else {
+                            val value = level.coerceIn(0.0, 1.0)
+                            if (call.method == "setScreenBrightness") {
+                                window.attributes = window.attributes.apply { screenBrightness = value.toFloat() }
+                            } else {
+                                val audio = getSystemService(AudioManager::class.java)
+                                val stream = AudioManager.STREAM_MUSIC
+                                audio.setStreamVolume(stream, (value * audio.getStreamMaxVolume(stream)).roundToInt(), 0)
+                            }
+                            result.success(true)
+                        }
+                    }
+                    "resetScreenBrightness" -> {
+                        window.attributes = window.attributes.apply {
+                            screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                        }
+                        result.success(true)
+                    }
+                    "getSystemVolume" -> {
+                        val audio = getSystemService(AudioManager::class.java)
+                        val stream = AudioManager.STREAM_MUSIC
+                        result.success(audio.getStreamVolume(stream).toDouble() / audio.getStreamMaxVolume(stream).coerceAtLeast(1))
+                    }
                     "getInitialDeepLink" -> {
                         deepLinkReady = true
                         result.success(pendingDeepLink)

@@ -1,6 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../../../../core/player/system_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/innertube/models/stream_manifest.dart';
@@ -29,15 +29,7 @@ class VideoCard extends StatelessWidget {
     this.onMore,
   });
 
-  /// No live boolean in VideoItem. A missing duration alone is not evidence.
-  static bool isLive(VideoItem video) {
-    final badge = video.duration.trim().toLowerCase();
-    final views = video.viewCount?.toLowerCase() ?? '';
-    return badge == 'live' ||
-        badge == 'trực tiếp' ||
-        (badge.isEmpty &&
-            (views.contains('đang xem') || views.endsWith(' watching')));
-  }
+  static bool isLive(VideoItem video) => video.isLive;
 
   static Future<void> showActions(BuildContext context, VideoItem video) async {
     final action = await showModalBottomSheet<_Action>(
@@ -110,9 +102,12 @@ class VideoCard extends StatelessWidget {
       case _Action.share:
         final messenger = ScaffoldMessenger.of(context);
         try {
-          await Clipboard.setData(
-            ClipboardData(text: 'https://youtu.be/${video.id}'),
-          );
+          if (await shareText(
+            'https://youtu.be/${Uri.encodeComponent(video.id)}',
+            subject: video.title,
+          )) {
+            return;
+          }
           if (context.mounted) {
             messenger.showSnackBar(
               const SnackBar(content: Text('Đã sao chép liên kết video')),

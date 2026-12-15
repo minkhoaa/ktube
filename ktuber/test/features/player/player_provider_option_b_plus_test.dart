@@ -528,6 +528,13 @@ void main() {
         final service = KtuberPlayerService(backend: backend);
         addTearDown(service.dispose);
         final client = _ControllableInnertubeClient(
+          captionsHandler: (id) async => [
+            CaptionLine(
+              start: Duration.zero,
+              duration: const Duration(seconds: 1),
+              text: id,
+            ),
+          ],
           watchNextHandler: (id) async => WatchNextResponse(
             videoId: id,
             title: id,
@@ -668,11 +675,17 @@ void main() {
           await tester.pumpAndSettle();
           await tester.tap(find.byIcon(Icons.settings_outlined));
           await tester.pumpAndSettle();
-          expect(find.text('Đã đặt 10 phút'), findsOneWidget);
+          expect(find.text('Còn 10:00'), findsOneWidget);
+          await tester.pump(const Duration(seconds: 28));
+          expect(find.text('Còn 9:32'), findsOneWidget);
           await tester.tap(find.text('Hẹn giờ tắt nhạc'));
           await tester.pumpAndSettle();
           expect(selected(), const Duration(minutes: 10));
           await tester.tap(find.text('Tắt hẹn giờ'));
+          await tester.pumpAndSettle();
+          // The controls faded behind the countdown sheet.
+          await tester.tapAt(const Offset(20, 100));
+          await tester.pump(const Duration(milliseconds: 350));
           await tester.pumpAndSettle();
           await showTimer();
           expect(selected(), isNull);

@@ -589,16 +589,7 @@ class KtuberPlayerService {
     if (normalizedExplicit != null && normalizedExplicit.isNotEmpty) {
       return normalizedExplicit;
     }
-    final dur = video.duration.trim().toLowerCase();
-    if (dur == 'live' ||
-        dur == 'trực tiếp' ||
-        dur == 'truc tiep' ||
-        dur.contains('live') ||
-        dur.contains('trực tiếp') ||
-        dur.contains('truc tiep')) {
-      return 'live';
-    }
-    return 'watch';
+    return video.isLive ? 'live' : 'watch';
   }
 
   Future<void> playVideoById(

@@ -42,9 +42,8 @@ class NextEndpoint {
                 _extractText(viewRenderer?['viewCount']) ??
                 viewRenderer?['originalViewCount'] as String? ??
                 _extractText(viewRenderer?['shortViewCount']);
-            if (viewsText != null) {
-              final cleaned = viewsText.replaceAll(RegExp(r'[^0-9]'), '');
-              viewCount = int.tryParse(cleaned);
+            if (viewsText != null && viewsText.contains(RegExp(r'\d'))) {
+              viewCount = _parseShortCount(viewsText);
             }
             publishDateText = _extractText(primary['dateText']);
           }
@@ -191,8 +190,56 @@ class NextEndpoint {
       }
     } catch (_) {}
 
+    final markers = <int, String>{};
+    String? chat;
+    void visit(dynamic node) {
+      if (node is List) {
+        for (final entry in node) {
+          visit(entry);
+        }
+      } else if (node is Map) {
+        final marker =
+            node['chapterRenderer'] ?? node['macroMarkersListItemRenderer'];
+        if (marker is Map) {
+          final label = _extractText(marker['title'])?.trim();
+          if (label != null && label.isNotEmpty) {
+            final start = _markerStart(marker);
+            if (start != null && start >= 0) markers[start] = label;
+          }
+        }
+        final liveChat =
+            node['liveChatRenderer'] ?? node['liveChatContinuation'];
+        if (liveChat case {'continuations': List tokens}) {
+          for (final entry in tokens.whereType<Map>()) {
+            for (final value in entry.values) {
+              if (value case {
+                'continuation': String token,
+              } when token.isNotEmpty) {
+                chat ??= token;
+              }
+            }
+          }
+        }
+        for (final key in node.keys) {
+          if (key != 'secondaryResults') visit(node[key]);
+        }
+      }
+    }
+
+    visit(json);
+    final starts = markers.keys.toList()..sort();
     return WatchNextResponse(
       videoId: videoId,
+      liveChatContinuation: chat,
+      chapters: starts.isEmpty
+          ? _descriptionChapters(description)
+          : [
+              for (final ms in starts)
+                VideoChapter(
+                  title: markers[ms]!,
+                  start: Duration(milliseconds: ms),
+                ),
+            ],
       title: title,
       description: description,
       channelId: channelId,
@@ -206,6 +253,45 @@ class NextEndpoint {
       commentCount: commentCount,
       commentsDisabled: commentsDisabled,
     );
+  }
+
+  static int? _markerStart(Map marker) {
+    final ms = int.tryParse(
+      '${marker['timeRangeStartMillis'] ?? marker['startTimeMs']}',
+    );
+    if (ms != null) return ms;
+    final endpoint = marker['onTap'] ?? marker['navigationEndpoint'];
+    final seconds = endpoint is Map && endpoint['watchEndpoint'] is Map
+        ? endpoint['watchEndpoint']['startTimeSeconds']
+        : marker['startTimeSeconds'];
+    final start = int.tryParse('$seconds');
+    if (start != null) return start * 1000;
+    final time = _extractText(marker['timeDescription'])?.trim() ?? '';
+    return RegExp('^${VideoChapter.timestampPattern}\$').hasMatch(time)
+        ? VideoChapter.parseTime(time).inMilliseconds
+        : null;
+  }
+
+  static final _chapterLine = RegExp(
+    r'^\s*(' +
+        VideoChapter.timestampPattern +
+        r')(?:\s+|[-–—:]+)\s*[-–—:]?\s*(.+)$',
+  );
+
+  static List<VideoChapter> _descriptionChapters(String description) {
+    final chapters = <VideoChapter>[];
+    for (final line in description.split('\n')) {
+      final match = _chapterLine.firstMatch(line.trim());
+      if (match == null) continue;
+      final start = VideoChapter.parseTime(match[1]!);
+      if (chapters.isEmpty
+          ? start.inSeconds > 5
+          : start <= chapters.last.start) {
+        return const [];
+      }
+      chapters.add(VideoChapter(title: match[2]!.trim(), start: start));
+    }
+    return chapters.length >= 2 ? chapters : const [];
   }
 
   static void _extractRelatedItems(

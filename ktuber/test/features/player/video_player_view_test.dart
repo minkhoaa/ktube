@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../../core/player/queue_fixture.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
@@ -42,6 +44,12 @@ const _nextClip = VideoItem(
 
 class _Comments implements InnertubeClient {
   final requests = <String>[];
+  @override
+  Future<LiveChatResponse> fetchLiveChat(String continuationToken) async {
+    requests.add(continuationToken);
+    return const LiveChatResponse(messages: [], continuationToken: 'more');
+  }
+
   final pages = <String, Completer<List<CommentThread>>>{};
 
   @override
@@ -84,7 +92,12 @@ class _Player extends StateNotifier<KtuberPlayerState>
   int retries = 0;
   final seeks = <Duration>[];
 
-  void showVideo(VideoItem video, {bool ready = true}) {
+  void showVideo(
+    VideoItem video, {
+    bool ready = true,
+    String? chat,
+    String description = '',
+  }) {
     state = state.copyWith(
       currentVideo: video,
       status: ready ? PlaybackStatus.playing : PlaybackStatus.loading,
@@ -92,7 +105,8 @@ class _Player extends StateNotifier<KtuberPlayerState>
       watchNextData: WatchNextResponse(
         videoId: video.id,
         title: video.title,
-        description: '',
+        description: description,
+        liveChatContinuation: chat,
         channelTitle: video.author,
         channelId: '',
         commentContinuationToken: video.id,
@@ -198,6 +212,150 @@ Future<void> _watch(
 }
 
 void main() {
+  testWidgets(
+    'description timestamps seek Watch and timestamp sharing uses the native chooser',
+    (t) async {
+      final player = _Player()
+        ..showVideo(_clip, description: '1:23 Intro #music');
+      await _watch(t, player);
+      await t.tap(find.text('...thêm'));
+      await t.pumpAndSettle();
+      await t.tapAt(
+        t.getTopLeft(find.text('1:23 Intro #music')) + const Offset(10, 10),
+      );
+      await t.pumpAndSettle();
+      expect(player.seeks, [const Duration(seconds: 83)]);
+      MethodCall? share;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('com.ktuber/system_player'),
+        (call) async {
+          if (call.method == 'shareText') share = call;
+          return true;
+        },
+      );
+      await t.tap(find.text('Chia sẻ'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Chia sẻ từ 1:23'));
+      await t.pumpAndSettle();
+      expect(share?.arguments['text'], 'https://youtu.be/one?t=83');
+    },
+  );
+
+  testWidgets(
+    'description links dispatch HTTP URLs and hashtag searches separately',
+    (t) async {
+      final player = _Player()
+        ..showVideo(
+          _clip,
+          description: 'https://example.org/foo?t=1:23\n#âmNhạc',
+        );
+      await _watch(t, player);
+      final links = <String>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('com.ktuber/system_player'),
+        (call) async {
+          if (call.method == 'openUrl') links.add(call.arguments as String);
+          return true;
+        },
+      );
+      await t.tap(find.text('...thêm'));
+      await t.pumpAndSettle();
+      final description = t.getRect(
+        find.text('https://example.org/foo?t=1:23\n#âmNhạc'),
+      );
+      await t.tapAt(description.topLeft + const Offset(12, 10));
+      await t.pump();
+      expect(links, ['https://example.org/foo?t=1:23']);
+      await t.tapAt(description.bottomLeft + const Offset(12, -10));
+      await t.pumpAndSettle();
+      expect(
+        t.widget<TextField>(find.byType(TextField)).controller!.text,
+        '#âmNhạc',
+      );
+      expect(player.seeks, isEmpty);
+    },
+  );
+
+  testWidgets(
+    'chat mounts only on demand, advances continuation and stops on close',
+    (t) async {
+      final client = _Comments();
+      await _watch(
+        t,
+        _Player()..showVideo(_clip, chat: 'first'),
+        client: client,
+      );
+      expect(client.requests, isEmpty);
+      await t.tap(find.text('Trò chuyện trực tiếp'));
+      await t.pumpAndSettle();
+      expect(find.byType(LiveChatOverlay), findsOneWidget);
+      await t.pump(const Duration(seconds: 5));
+      expect(client.requests, ['first', 'more']);
+      await t.tap(find.byTooltip('Đóng trò chuyện'));
+      await t.pump();
+      await t.pump(const Duration(seconds: 10));
+      expect(client.requests, hasLength(2));
+    },
+  );
+
+  testWidgets('fullscreen zoom switches texture fit and resets on exit', (
+    t,
+  ) async {
+    await _watch(t, _Player());
+    await t.tap(find.byTooltip('Toàn màn hình'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Thu phóng lấp đầy'));
+    await t.pump();
+    BoxFit fit() => t
+        .widget<FittedBox>(
+          find.ancestor(
+            of: find.byType(Texture),
+            matching: find.byType(FittedBox),
+          ),
+        )
+        .fit;
+    expect(fit(), BoxFit.cover);
+    expect(find.text('Thu phóng lấp đầy'), findsOneWidget);
+    await t.tap(find.byTooltip('Thoát toàn màn hình'));
+    await t.pumpAndSettle();
+    expect(fit(), BoxFit.contain);
+  });
+
+  testWidgets(
+    'end of video pauses instead of advancing the queue; countdown follows the deadline',
+    (t) async {
+      final f = QueueFixture();
+      await f.player.playPlaylist([clip('a'), clip('b')]);
+      f.status('playing');
+      await t.pumpWidget(
+        UncontrolledProviderScope(
+          container: f.scope,
+          child: MaterialApp(
+            home: Scaffold(body: VideoPlayerView(onCollapse: () {})),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.byTooltip('Cài đặt'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Hẹn giờ tắt nhạc'));
+      await t.pumpAndSettle();
+      f.player.setSleepTimer(const Duration(minutes: 15));
+      await t.pump();
+      await t.pump(const Duration(seconds: 28));
+      expect(find.text('Còn 14:32'), findsOneWidget);
+      await t.tap(find.text('Hết video hiện tại'));
+      await t.pumpAndSettle();
+      f.status('completed');
+      await t.pump();
+      await t.pump(const Duration(seconds: 6));
+      expect(f.current, 'a');
+      expect(f.scope.read(playerProvider).status, PlaybackStatus.paused);
+      expect(f.scope.read(sleepTimerProvider), isNull);
+      expect(f.scope.read(autoplayCountdownProvider), isNull);
+    },
+  );
+
   testWidgets('Like survives Watch recreation and excludes Dislike', (t) async {
     final scope = ProviderContainer(
       overrides: [playerProvider.overrideWith((_) => _Player())],

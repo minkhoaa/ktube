@@ -21,6 +21,16 @@ class VideoItem {
     this.channelAvatarUrl,
   });
 
+  bool get isLive {
+    final badge = duration.trim().toLowerCase();
+    final views = viewCount?.toLowerCase() ?? '';
+    return badge.contains('live') ||
+        badge.contains('trực tiếp') ||
+        badge.contains('truc tiep') ||
+        (badge.isEmpty &&
+            (views.contains('đang xem') || views.endsWith(' watching')));
+  }
+
   Map<String, dynamic> toMap() => {
     'id': id,
     'title': title,

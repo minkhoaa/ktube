@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
+import '../../../../core/innertube/models/watch_next_response.dart';
+import 'player_more_options_sheet.dart';
 
 class PlayerSeekBar extends StatefulWidget {
   final Duration position;
+  final List<VideoChapter> chapters;
+  final bool isLive;
   final Duration duration;
   final Duration bufferPosition;
   final ValueChanged<Duration> onSeek;
@@ -9,6 +13,8 @@ class PlayerSeekBar extends StatefulWidget {
   const PlayerSeekBar({
     super.key,
     required this.position,
+    this.chapters = const [],
+    this.isLive = false,
     required this.duration,
     required this.bufferPosition,
     required this.onSeek,
@@ -39,6 +45,28 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
     return hours == 0 ? '$minutes:$seconds' : '$hours:$minutes:$seconds';
   }
 
+  Future<void> _openChapters(VideoChapter? active) async {
+    final chapter = await showModalBottomSheet<VideoChapter>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) => PlayerSheet(
+        title: 'Các chương',
+        children: [
+          for (final item in widget.chapters)
+            PlayerOption(
+              label: item.title,
+              detail: _format(item.start),
+              selected: active == item,
+              onTap: () => Navigator.pop(ctx, item),
+            ),
+        ],
+      ),
+    );
+    if (mounted && chapter != null && widget.chapters.contains(chapter)) {
+      widget.onSeek(chapter.start);
+    }
+  }
+
   @override
   void didUpdateWidget(covariant PlayerSeekBar oldWidget) {
     super.didUpdateWidget(oldWidget);
@@ -55,7 +83,14 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                 ? widget.position.inMilliseconds.toDouble()
                 : fraction * max)
             .clamp(0.0, enabled ? max : 0.0);
-    final time = _format(Duration(milliseconds: value.round()));
+    final position = Duration(milliseconds: value.round());
+    final time = _format(position);
+    final active = widget.chapters.reversed
+        .where((c) => c.start <= position)
+        .firstOrNull;
+    final behind =
+        enabled &&
+        widget.position < widget.duration - const Duration(seconds: 2);
     final dragging = fraction != null;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -63,19 +98,68 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          FittedBox(
-            fit: BoxFit.scaleDown,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(time, style: _timeStyle),
-                const Text(' / ', style: _timeStyle),
-                Text(
-                  _format(enabled ? widget.duration : Duration.zero),
-                  style: _timeStyle.copyWith(color: Colors.white70),
+          Row(
+            children: [
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: widget.isLive
+                      ? InkWell(
+                          onTap: behind
+                              ? () => widget.onSeek(widget.duration)
+                              : null,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: const ShapeDecoration(
+                              color: Color(0xFFDC002C),
+                              shape: StadiumBorder(),
+                            ),
+                            child: const Text('● TRỰC TIẾP', style: _timeStyle),
+                          ),
+                        )
+                      : Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(time, style: _timeStyle),
+                            const Text(' / ', style: _timeStyle),
+                            Text(
+                              _format(
+                                enabled ? widget.duration : Duration.zero,
+                              ),
+                              style: _timeStyle.copyWith(color: Colors.white70),
+                            ),
+                          ],
+                        ),
                 ),
-              ],
-            ),
+              ),
+              if (!widget.isLive && widget.chapters.isNotEmpty)
+                Expanded(
+                  child: InkWell(
+                    onTap: () => _openChapters(active),
+                    child: Row(
+                      children: [
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            active?.title ?? 'Các chương',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: _timeStyle,
+                          ),
+                        ),
+                        const Icon(
+                          Icons.chevron_right,
+                          size: 14,
+                          color: Colors.white,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
           ),
           SizedBox(
             height: 32,
@@ -85,7 +169,10 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                 final reversed =
                     Directionality.of(context) == TextDirection.rtl;
                 final x = (reversed ? 1 - percent : percent) * bounds.maxWidth;
-                final bubbleWidth = bounds.maxWidth.clamp(0.0, 106.0);
+                final bubbleWidth = bounds.maxWidth.clamp(
+                  0.0,
+                  active == null ? 106.0 : 190.0,
+                );
                 return Stack(
                   clipBehavior: Clip.none,
                   fit: StackFit.expand,
@@ -146,6 +233,26 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                         ),
                       ),
                     ),
+                    if (enabled)
+                      for (final chapter in widget.chapters)
+                        if (chapter.start > Duration.zero &&
+                            chapter.start < widget.duration)
+                          PositionedDirectional(
+                            start:
+                                bounds.maxWidth *
+                                    chapter.start.inMilliseconds /
+                                    max -
+                                1,
+                            top: 13,
+                            width: 2,
+                            height: 6,
+                            child: IgnorePointer(
+                              child: ColoredBox(
+                                key: ValueKey(chapter.start),
+                                color: Colors.black87,
+                              ),
+                            ),
+                          ),
                     if (dragging)
                       Positioned(
                         bottom: 58,
@@ -169,7 +276,26 @@ class _PlayerSeekBarState extends State<PlayerSeekBar> {
                                 ),
                                 child: FittedBox(
                                   fit: BoxFit.scaleDown,
-                                  child: Text(time, style: _timeStyle),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(time, style: _timeStyle),
+                                      if (active != null)
+                                        SizedBox(
+                                          width: (bubbleWidth - 16).clamp(
+                                            0.0,
+                                            bubbleWidth,
+                                          ),
+                                          child: Text(
+                                            active.title,
+                                            textAlign: TextAlign.center,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: _timeStyle,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),

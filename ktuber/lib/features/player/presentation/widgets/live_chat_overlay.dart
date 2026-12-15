@@ -1,18 +1,71 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/live_chat_item.dart';
 
-class LiveChatOverlay extends StatelessWidget {
+class LiveChatOverlay extends StatefulWidget {
+  final String? continuation;
+  final Future<LiveChatResponse> Function(String)? fetch;
   final List<LiveChatItem> messages;
   final VoidCallback onClose;
 
   const LiveChatOverlay({
     super.key,
-    required this.messages,
+    this.messages = const [],
+    this.continuation,
+    this.fetch,
     required this.onClose,
   });
 
   @override
+  State<LiveChatOverlay> createState() => _LiveChatOverlayState();
+}
+
+class _LiveChatOverlayState extends State<LiveChatOverlay> {
+  Timer? _timer;
+  final _items = <LiveChatItem>[];
+  String _notice = 'Đang kết nối khung trò chuyện...';
+
+  @override
+  void initState() {
+    super.initState();
+    final token = widget.continuation;
+    if (token != null && token.isNotEmpty) {
+      _poll(token);
+    } else if (widget.fetch != null) {
+      _notice = 'Không có trò chuyện trực tiếp';
+    }
+  }
+
+  Future<void> _poll(String token) async {
+    final fetch = widget.fetch;
+    if (fetch == null) return;
+    try {
+      final page = await fetch(token);
+      if (!mounted) return;
+      final next = page.continuationToken;
+      setState(() {
+        _items.addAll(page.messages);
+        if (_items.length > 200) _items.removeRange(0, _items.length - 200);
+        _notice = next == null ? 'Trò chuyện đã kết thúc' : 'Chưa có tin nhắn';
+      });
+      if (next == null || next.isEmpty) return;
+      _timer = Timer(const Duration(seconds: 5), () => _poll(next));
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _notice = 'Đang kết nối lại...');
+      _timer = Timer(const Duration(seconds: 10), () => _poll(token));
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final messages = widget.fetch == null ? widget.messages : _items;
     return Container(
       width: double.infinity,
       height: 240,
@@ -53,7 +106,7 @@ class LiveChatOverlay extends StatelessWidget {
                     minWidth: 44,
                     minHeight: 44,
                   ),
-                  onPressed: onClose,
+                  onPressed: widget.onClose,
                 ),
               ],
             ),
@@ -63,10 +116,13 @@ class LiveChatOverlay extends StatelessWidget {
           // Messages list
           Expanded(
             child: messages.isEmpty
-                ? const Center(
+                ? Center(
                     child: Text(
-                      'Đang kết nối khung trò chuyện...',
-                      style: TextStyle(color: Colors.white38, fontSize: 12),
+                      _notice,
+                      style: const TextStyle(
+                        color: Colors.white38,
+                        fontSize: 12,
+                      ),
                     ),
                   )
                 : ListView.builder(
@@ -74,9 +130,10 @@ class LiveChatOverlay extends StatelessWidget {
                       horizontal: 12,
                       vertical: 6,
                     ),
+                    reverse: true,
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
-                      final msg = messages[index];
+                      final msg = messages[messages.length - 1 - index];
                       return _buildMessageRow(msg);
                     },
                   ),

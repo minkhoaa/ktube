@@ -24,6 +24,7 @@ class KtuberPlayerState {
   final List<CaptionTrack> captionTracks;
   final CaptionTrack? selectedCaptionTrack;
   final List<CaptionLine> captionLines;
+  final ({CaptionTrack track, String message})? captionError;
   final int? textureId;
   final bool isFirstFrameRendered;
   final List<String> availableQualities;
@@ -50,6 +51,7 @@ class KtuberPlayerState {
     this.captionTracks = const [],
     this.selectedCaptionTrack,
     this.captionLines = const [],
+    this.captionError,
     this.textureId,
     this.isFirstFrameRendered = false,
     this.availableQualities = const [],
@@ -87,6 +89,7 @@ class KtuberPlayerState {
     List<CaptionTrack>? captionTracks,
     CaptionTrack? selectedCaptionTrack,
     List<CaptionLine>? captionLines,
+    ({CaptionTrack track, String message})? captionError,
     int? textureId,
     bool? isFirstFrameRendered,
     List<String>? availableQualities,
@@ -131,6 +134,8 @@ class KtuberPlayerState {
               ? null
               : (selectedCaptionTrack ?? this.selectedCaptionTrack),
       captionLines: captionLines ?? this.captionLines,
+      captionError:
+          captionError ?? (captionLines == null ? this.captionError : null),
       textureId: clearTextureId ? null : (textureId ?? this.textureId),
       isFirstFrameRendered: isFirstFrameRendered ?? this.isFirstFrameRendered,
       availableQualities: availableQualities ?? this.availableQualities,

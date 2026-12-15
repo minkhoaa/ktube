@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/features/player/presentation/video_player_view.dart';
 import 'package:ktuber/features/settings/providers/settings_provider.dart';
@@ -9,6 +10,75 @@ import 'package:ktuber/features/player/presentation/widgets/player_seek_bar.dart
 
 void main() {
   _interactionTests();
+
+  testWidgets(
+    'hold temporarily doubles playback; release and cancellation restore the original rate',
+    (t) async {
+      final speeds = <double>[];
+      await t.pumpWidget(_stage(width: 480, onSpeed: speeds.add));
+      for (final cancel in [false, true]) {
+        final finger = await t.startGesture(const Offset(30, 110));
+        await t.pump(const Duration(milliseconds: 600));
+        expect(speeds.last, 2);
+        expect(find.text('2x >>'), findsOneWidget);
+        if (cancel) {
+          await finger.cancel();
+        } else {
+          await finger.up();
+        }
+        await t.pump();
+        expect(speeds.last, 1.25);
+        expect(find.text('2x >>'), findsNothing);
+      }
+      expect(speeds, [2, 1.25, 2, 1.25]);
+    },
+  );
+
+  testWidgets(
+    'fullscreen swipes use separate channels; lock suppresses playback gestures until unlocked',
+    (t) async {
+      final calls = <MethodCall>[];
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('com.ktuber/system_player'),
+        (call) async {
+          calls.add(call);
+          return call.method.startsWith('get') ? 0.5 : true;
+        },
+      );
+      final speeds = <double>[];
+      final seeks = <Duration>[];
+      await t.pumpWidget(
+        _stage(
+          width: 600,
+          fullscreen: true,
+          onSpeed: speeds.add,
+          onSeek: seeks.add,
+        ),
+      );
+      for (final (x, name, icon) in [
+        (35.0, 'ScreenBrightness', Icons.brightness_6),
+        (565.0, 'SystemVolume', Icons.volume_up),
+      ]) {
+        await t.dragFrom(Offset(x, 200), const Offset(0, -100));
+        await t.pump();
+        expect(calls.last.method, 'set$name');
+        expect(calls.last.arguments, greaterThan(0.5));
+        expect(find.byIcon(icon), findsOneWidget);
+      }
+      await t.tap(find.byTooltip('Khóa màn hình'));
+      await t.pump();
+      expect(find.byType(Slider), findsNothing);
+      await t.longPressAt(const Offset(30, 160));
+      await t.tapAt(const Offset(30, 160));
+      await t.tapAt(const Offset(30, 160));
+      await t.pump();
+      expect(speeds, isEmpty);
+      expect(seeks, isEmpty);
+      await t.tap(find.text('Đã khóa — Chạm để mở khóa'));
+      await t.pump();
+      expect(find.byType(Slider), findsOneWidget);
+    },
+  );
 
   testWidgets(
     'autoplay switch disables countdown; cancel, play now and expiry',
@@ -111,6 +181,8 @@ void main() {
 
 Widget _stage({
   bool playing = true,
+  bool fullscreen = false,
+  ValueChanged<double>? onSpeed,
   bool loading = false,
   double width = 320,
   double scale = 1.3,
@@ -124,11 +196,13 @@ Widget _stage({
         height: width * 9 / 16,
         child: PlayerControlsOverlay(
           isPlaying: playing,
+          playbackRate: 1.25,
+          onSpeed: onSpeed,
           isBuffering: loading,
           position: const Duration(seconds: 20),
           duration: const Duration(minutes: 4),
           bufferPosition: const Duration(seconds: 110),
-          isFullscreen: false,
+          isFullscreen: fullscreen,
           onPlayPause: () {},
           onSeek: onSeek ?? (_) {},
           onToggleFullscreen: () {},

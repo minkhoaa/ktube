@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import '../../../core/player/system_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/navigation/tab_reselect.dart';
 import '../../../core/innertube/models/shorts_item.dart';
@@ -88,7 +88,7 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
         host: 'www.youtube.com',
         pathSegments: ['shorts', item.videoId],
       );
-      await Clipboard.setData(ClipboardData(text: link.toString()));
+      if (await shareText(link.toString(), subject: item.title)) return;
       _notice('Đã sao chép liên kết Shorts.');
     } catch (_) {
       _notice('Không thể sao chép liên kết.');

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/features/player/presentation/widgets/player_seek_bar.dart';
 
@@ -7,6 +8,8 @@ void main() {
     WidgetTester tester,
     List<Duration> targets, {
     Duration duration = const Duration(hours: 2, minutes: 4, seconds: 1),
+    bool live = false,
+    List<VideoChapter> chapters = const [],
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -17,6 +20,8 @@ void main() {
               child: PlayerSeekBar(
                 position: const Duration(hours: 1, minutes: 2, seconds: 3),
                 duration: duration,
+                isLive: live,
+                chapters: chapters,
                 bufferPosition: const Duration(days: 1),
                 onSeek: targets.add,
               ),
@@ -27,6 +32,49 @@ void main() {
     );
     await tester.pump();
   }
+
+  testWidgets('chapter tick, scrub title and direct chapter jump', (t) async {
+    final targets = <Duration>[];
+    const start = Duration(minutes: 40);
+    await mount(
+      t,
+      targets,
+      chapters: const [
+        VideoChapter(title: 'Intro', start: Duration.zero),
+        VideoChapter(title: 'Topic', start: start),
+      ],
+    );
+    expect(find.byKey(const ValueKey(start)), findsOneWidget);
+    await t.tap(find.text('Topic'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Intro'));
+    await t.pumpAndSettle();
+    expect(targets, [Duration.zero]);
+    final finger = await t.startGesture(t.getCenter(find.byType(Slider)));
+    await finger.moveBy(const Offset(-78, 0));
+    await t.pump();
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('seek_preview')),
+        matching: find.text('Intro'),
+      ),
+      findsOneWidget,
+    );
+    await finger.cancel();
+  });
+
+  testWidgets('live badge replaces times, seeking only when DVR is available', (
+    t,
+  ) async {
+    final targets = <Duration>[];
+    await mount(t, targets, live: true, duration: Duration.zero);
+    expect(find.text('00:00'), findsNothing);
+    await t.tap(find.text('● TRỰC TIẾP'));
+    expect(targets, isEmpty);
+    await mount(t, targets, live: true, duration: const Duration(hours: 2));
+    await t.tap(find.text('● TRỰC TIẾP'));
+    expect(targets, [const Duration(hours: 2)]);
+  });
 
   testWidgets(
     'scrub previews stay in the track at both ends and cancel never commits',

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:http/http.dart' as http;
 import '../cipher/cipher_engine.dart';
 import 'innertube_context.dart';
@@ -744,6 +745,14 @@ class InnertubeClient {
       throw Exception('Failed to load captions');
     }
     final bytes = response.bodyBytes;
+    if (bytes.length >= 32 * 1024 ||
+        (bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)) {
+      return compute(_decodeCaptions, bytes);
+    }
+    return _decodeCaptions(bytes);
+  }
+
+  static List<CaptionLine> _decodeCaptions(Uint8List bytes) {
     final text = (bytes.length >= 2 && bytes[0] == 0x1f && bytes[1] == 0x8b)
         ? utf8.decode(gzip.decode(bytes), allowMalformed: true)
         : utf8.decode(bytes, allowMalformed: true);
@@ -1046,19 +1055,17 @@ class InnertubeClient {
       visitorData: _visitorData,
     );
 
-    try {
-      final res = await _httpClient.post(
-        InnertubeContext.endpointUri('live_chat/get_live_chat'),
-        headers: _getHeaders(InnertubeClientType.web),
-        body: jsonEncode(payload),
-      );
-
-      if (res.statusCode == 200) {
-        final json = await _decodeResponseJson(res.bodyBytes);
-        return LiveChatEndpoint.parse(json);
-      }
-    } catch (_) {}
-
-    return const LiveChatResponse(messages: []);
+    final res = await _httpClient
+        .post(
+          InnertubeContext.endpointUri('live_chat/get_live_chat'),
+          headers: _getHeaders(InnertubeClientType.web),
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 20));
+    // A failed poll is retryable; a successful page without a token is final.
+    if (res.statusCode != 200) {
+      throw HttpException('Live chat HTTP ${res.statusCode}');
+    }
+    return LiveChatEndpoint.parse(await _decodeResponseJson(res.bodyBytes));
   }
 }

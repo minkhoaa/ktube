@@ -1,9 +1,15 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../../core/player/system_player.dart';
 import 'player_seek_bar.dart';
 
 class PlayerControlsOverlay extends StatefulWidget {
   final bool isPlaying;
+  final double playbackRate;
+  final ValueChanged<double>? onSpeed;
+  final bool zoomed;
+  final Widget? autoplayOverlay;
+  final VoidCallback? onToggleZoom;
   final bool isBuffering;
   final bool hasError;
   final String? errorMessage;
@@ -40,6 +46,11 @@ class PlayerControlsOverlay extends StatefulWidget {
   const PlayerControlsOverlay({
     super.key,
     required this.isPlaying,
+    this.playbackRate = 1,
+    this.onSpeed,
+    this.zoomed = false,
+    this.autoplayOverlay,
+    this.onToggleZoom,
     required this.isBuffering,
     this.hasError = false,
     this.errorMessage,
@@ -75,6 +86,92 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
   static const _fade = Duration(milliseconds: 180);
   static const _burst = Duration(milliseconds: 650);
   bool _isVisible = true;
+  bool _locked = false;
+  double? _previousSpeed;
+  Timer? _hudTimer;
+  String? _toast;
+  String? _adjusting;
+  bool _brightnessChanged = false;
+  double? _initialLevel;
+  double _delta = 0;
+  int _dragId = 0;
+
+  void _restoreSpeed() {
+    final speed = _previousSpeed;
+    if (speed == null) return;
+    _previousSpeed = null;
+    widget.onSpeed?.call(speed);
+    if (mounted) setState(() {});
+  }
+
+  void _dismissLater() {
+    _hudTimer?.cancel();
+    _hudTimer = Timer(const Duration(milliseconds: 1400), () {
+      setState(() {
+        _toast = null;
+        _adjusting = null;
+      });
+    });
+  }
+
+  Future<void> _startDrag(bool left) async {
+    final id = ++_dragId;
+    _hudTimer?.cancel();
+    final target = left ? 'ScreenBrightness' : 'SystemVolume';
+    _toast = null;
+    _adjusting = target;
+    _initialLevel = null;
+    _delta = 0;
+    final level = await systemPlayer<num>('get$target');
+    if (!mounted || id != _dragId || level == null || _adjusting == null) {
+      return;
+    }
+    _initialLevel = level.toDouble();
+    _updateLevel();
+  }
+
+  double get _level => ((_initialLevel ?? 0) + _delta).clamp(0.0, 1.0);
+
+  void _updateLevel() {
+    if (_initialLevel == null || _adjusting == null || _locked) return;
+    if (_adjusting == 'ScreenBrightness') _brightnessChanged = true;
+    systemPlayer<bool>('set$_adjusting', _level);
+    setState(() {});
+  }
+
+  void _resetFullscreen() {
+    _dragId++;
+    _hudTimer?.cancel();
+    _locked = false;
+    _toast = null;
+    _adjusting = null;
+    if (_brightnessChanged) {
+      systemPlayer<bool>('resetScreenBrightness');
+      _brightnessChanged = false;
+    }
+  }
+
+  Widget _pill(Widget content) => SafeArea(
+    child: Align(
+      alignment: Alignment.topCenter,
+      child: Container(
+        margin: const EdgeInsets.only(top: 12),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 14),
+        decoration: const ShapeDecoration(
+          color: Colors.black87,
+          shape: StadiumBorder(),
+        ),
+        child: DefaultTextStyle(
+          style: const TextStyle(
+            color: Colors.white,
+            fontWeight: FontWeight.w600,
+            fontSize: 13,
+          ),
+          child: content,
+        ),
+      ),
+    ),
+  );
   Timer? _hideTimer;
   bool _focused = false;
   final _pointers = <int>{};
@@ -92,6 +189,11 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
   @override
   void didUpdateWidget(covariant PlayerControlsOverlay oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.isFullscreen && !widget.isFullscreen) {
+      _resetFullscreen();
+      _isVisible = true;
+    }
+    if (widget.hasError || !widget.isPlaying) _restoreSpeed();
     if (oldWidget.hasError != widget.hasError ||
         oldWidget.isBuffering != widget.isBuffering ||
         oldWidget.isPlaying != widget.isPlaying) {
@@ -111,12 +213,15 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
   void dispose() {
     _hideTimer?.cancel();
     _feedbackTimer?.cancel();
+    _resetFullscreen();
+    if (_previousSpeed != null) widget.onSpeed?.call(_previousSpeed!);
     super.dispose();
   }
 
   void _armTimer() {
     _hideTimer?.cancel();
-    if (_isVisible &&
+    if (!_locked &&
+        _isVisible &&
         (!_focused ||
             FocusManager.instance.highlightMode == FocusHighlightMode.touch) &&
         _pointers.isEmpty &&
@@ -133,6 +238,7 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
     // A pointer can outlive the overlay when entering PiP or collapsing.
     if (!mounted) return;
     _pointers.remove(event.pointer);
+    if (event is PointerCancelEvent) _restoreSpeed();
     _armTimer();
   }
 
@@ -172,7 +278,7 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
     _armTimer();
   }
 
-  Widget _background(double width) {
+  Widget _background(double width, double height) {
     final inBurst = _feedback != 0;
     return Positioned.fill(
       child: Semantics(
@@ -183,6 +289,32 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
           // Accessibility taps have no meaningful left/right seek coordinate.
           excludeFromSemantics: true,
           behavior: HitTestBehavior.opaque,
+          onLongPressStart: widget.onSpeed == null
+              ? null
+              : (_) {
+                  if (!widget.isPlaying ||
+                      widget.isBuffering ||
+                      _previousSpeed != null) {
+                    return;
+                  }
+                  setState(() => _previousSpeed = widget.playbackRate);
+                  widget.onSpeed!(2);
+                },
+          onLongPressEnd: (_) => _restoreSpeed(),
+          onLongPressCancel: _restoreSpeed,
+          onVerticalDragStart: widget.isFullscreen
+              ? (d) => _startDrag(d.localPosition.dx < width / 2)
+              : null,
+          onVerticalDragUpdate: widget.isFullscreen
+              ? (d) {
+                  _delta -= d.delta.dy / (height * .75);
+                  _updateLevel();
+                }
+              : null,
+          onVerticalDragEnd: widget.isFullscreen
+              ? (_) => _dismissLater()
+              : null,
+          onVerticalDragCancel: widget.isFullscreen ? _dismissLater : null,
           // Commit only on recognised up, never on a cancelled second down.
           onDoubleTapDown: inBurst
               ? null
@@ -387,6 +519,44 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                                   onSeek: widget.onSeek,
                                 ),
                           ),
+                          if (widget.isFullscreen) ...[
+                            IconButton(
+                              tooltip: 'Khóa màn hình',
+                              icon: const Icon(Icons.lock_outline),
+                              onPressed: () {
+                                _restoreSpeed();
+                                _dragId++;
+                                _hudTimer?.cancel();
+                                setState(() {
+                                  _adjusting = null;
+                                  _toast = null;
+                                  _locked = true;
+                                  _isVisible = false;
+                                  _clearFeedback();
+                                });
+                              },
+                            ),
+                            if (widget.onToggleZoom != null)
+                              IconButton(
+                                tooltip: widget.zoomed
+                                    ? 'Khung hình gốc'
+                                    : 'Thu phóng lấp đầy',
+                                icon: Icon(
+                                  widget.zoomed
+                                      ? Icons.zoom_in_map
+                                      : Icons.zoom_out_map,
+                                ),
+                                onPressed: () {
+                                  setState(
+                                    () => _toast = widget.zoomed
+                                        ? 'Khung hình gốc'
+                                        : 'Thu phóng lấp đầy',
+                                  );
+                                  _dismissLater();
+                                  widget.onToggleZoom!();
+                                },
+                              ),
+                          ],
                           IconButton(
                             tooltip: widget.isFullscreen
                                 ? 'Thoát toàn màn hình'
@@ -415,6 +585,36 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
 
   @override
   Widget build(BuildContext context) {
+    if (_locked) {
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          setState(() => _toast = 'Đã khóa — Chạm để mở khóa');
+          _dismissLater();
+        },
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (widget.captionsBuilder != null)
+              IgnorePointer(child: widget.captionsBuilder!(false)),
+            if (_toast != null)
+              _pill(
+                GestureDetector(
+                  onTap: () {
+                    setState(() {
+                      _locked = false;
+                      _isVisible = true;
+                      _toast = null;
+                    });
+                    _armTimer();
+                  },
+                  child: Text(_toast!),
+                ),
+              ),
+          ],
+        ),
+      );
+    }
     if (widget.hasError) {
       final detail = widget.errorMessage?.trim();
       return Container(
@@ -551,7 +751,7 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
           return Stack(
             fit: StackFit.expand,
             children: [
-              _background(bounds.maxWidth),
+              _background(bounds.maxWidth, bounds.maxHeight),
               if (widget.captionsBuilder != null)
                 Padding(
                   padding: EdgeInsets.only(
@@ -579,6 +779,40 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                   ),
                 ),
               ),
+              if (widget.autoplayOverlay != null) widget.autoplayOverlay!,
+              if (_previousSpeed != null)
+                IgnorePointer(
+                  child: _pill(
+                    const Text('2x >>', semanticsLabel: 'Tốc độ 2x'),
+                  ),
+                )
+              else if (_toast != null)
+                IgnorePointer(child: _pill(Text(_toast!)))
+              else if (_adjusting != null && _initialLevel != null)
+                IgnorePointer(
+                  child: _pill(
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 8,
+                      children: [
+                        Icon(
+                          _adjusting == 'ScreenBrightness'
+                              ? Icons.brightness_6
+                              : Icons.volume_up,
+                          color: Colors.white,
+                        ),
+                        SizedBox(
+                          width: 90,
+                          child: LinearProgressIndicator(
+                            value: _level,
+                            color: Colors.white,
+                          ),
+                        ),
+                        Text('${(_level * 100).round()}%'),
+                      ],
+                    ),
+                  ),
+                ),
               if (_feedback != 0)
                 _SeekBurst(key: ValueKey(_feedback), seconds: _feedback),
             ],
