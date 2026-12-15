@@ -54,6 +54,13 @@ Map<String, dynamic> _decodeJsonMapSync(Uint8List bytes) {
 
 enum VideoRating { like, dislike, removelike }
 
+class InnertubeHttpException extends HttpException {
+  final int statusCode;
+
+  const InnertubeHttpException(String path, this.statusCode)
+    : super('InnerTube /$path HTTP $statusCode');
+}
+
 class InnertubeClient {
   static const String baseUrl = InnertubeContext.baseUrl;
   static const int maxManifestCacheSize = 50;
@@ -213,7 +220,7 @@ class InnertubeClient {
       throw const SessionExpired();
     }
     if (response.statusCode != 200) {
-      throw HttpException('InnerTube /$path HTTP ${response.statusCode}');
+      throw InnertubeHttpException(path, response.statusCode);
     }
     final json = await _decodeResponseJson(response.bodyBytes);
     if (authenticated && json['error']?['status'] == 'UNAUTHENTICATED' ||
@@ -326,30 +333,166 @@ class InnertubeClient {
   List<VideoItem> parseBrowseFeed(Json json) =>
       DiscoveryEndpoint.parse(json).videos;
 
+  static const _homeSearchPrefix = 'ktuber:home-search:';
+  static const _homeSeedPrefix = 'ktuber:home-seed:';
+  static const _homeTopicPrefix = 'ktuber:home-topic:';
+  static const _homeTopicNextPrefix = 'ktuber:home-topic-next:';
+  static const _trendingSearchPrefix = 'ktuber:trend-search:';
+
+  static const _homeDiscoverySeeds = [
+    'thịnh hành việt nam',
+    'nhạc trẻ việt nam mới nhất',
+    'giải trí hài hước việt nam',
+    'tin tức mới nhất hôm nay',
+    'game việt nam hot',
+    'công nghệ review mới nhất',
+    'thể thao bóng đá hôm nay',
+    'ẩm thực du lịch việt nam',
+  ];
+
+  static const _homeTopics = {
+    'music': (label: 'Âm nhạc', query: 'nhạc trẻ việt nam mới nhất'),
+    'gaming': (label: 'Trò chơi', query: 'game việt nam hot'),
+    'news': (label: 'Tin tức', query: 'tin tức mới nhất hôm nay'),
+    'sports': (label: 'Thể thao', query: 'thể thao bóng đá hôm nay'),
+    'entertainment': (label: 'Giải trí', query: 'giải trí hài hước việt nam'),
+    'movies': (label: 'Phim ảnh', query: 'phim việt nam trailer mới nhất'),
+    'technology': (label: 'Công nghệ', query: 'công nghệ review mới nhất'),
+    'learning': (label: 'Học tập', query: 'kiến thức học tập việt nam'),
+  };
+
   Future<HomePage> getHomeFeedPage({String? continuation}) async {
-    final page = DiscoveryEndpoint.parse(
-      await _browse('FEwhat_to_watch', continuation: continuation),
+    if (continuation != null) {
+      if (continuation.startsWith(_homeSearchPrefix)) {
+        final cursor = continuation.substring(_homeSearchPrefix.length);
+        final separator = cursor.indexOf(':');
+        if (separator < 0 || separator == cursor.length - 1) {
+          throw const FormatException('Invalid Home search continuation');
+        }
+        return _getHomeSeedPage(
+          int.tryParse(cursor.substring(0, separator)),
+          continuation: cursor.substring(separator + 1),
+        );
+      }
+      if (continuation.startsWith(_homeSeedPrefix)) {
+        return _getHomeSeedPage(
+          int.tryParse(continuation.substring(_homeSeedPrefix.length)),
+        );
+      }
+      if (continuation.startsWith(_homeTopicPrefix)) {
+        final topic =
+            _homeTopics[continuation.substring(_homeTopicPrefix.length)];
+        if (topic == null) throw const FormatException('Unknown Home topic');
+        return _getHomeTopicPage({'query': topic.query});
+      }
+      if (continuation.startsWith(_homeTopicNextPrefix)) {
+        return _getHomeTopicPage({
+          'continuation': continuation.substring(_homeTopicNextPrefix.length),
+        });
+      }
+    }
+
+    final response = await _browse(
+      'FEwhat_to_watch',
+      continuation: continuation,
     );
+    final page = DiscoveryEndpoint.parse(response);
     final videos = page.videos;
-    return HomePage(
-      items: videos.where((v) => !v.isShort).toList(),
-      shortsShelf: videos.where((v) => v.isShort).toList(),
-      continuationToken: page.continuationToken,
-      chips: page.chips,
+    if (continuation == null &&
+        videos.isEmpty &&
+        page.continuationToken == null &&
+        _isEmptyHomeNudge(response)) {
+      return _getHomeSeedPage(0);
+    }
+    return _homePage(videos, page.continuationToken, chips: page.chips);
+  }
+
+  bool _isEmptyHomeNudge(Json response) {
+    bool containsNudge(dynamic node) => switch (node) {
+      Map() =>
+        node.containsKey('feedNudgeRenderer') || node.values.any(containsNudge),
+      List() => node.any(containsNudge),
+      _ => false,
+    };
+
+    return (!isAuthenticated && DiscoveryEndpoint.tabs(response).isNotEmpty) ||
+        containsNudge(response);
+  }
+
+  Future<HomePage> _getHomeSeedPage(int? index, {String? continuation}) async {
+    if (index == null || index < 0 || index >= _homeDiscoverySeeds.length) {
+      throw const FormatException('Invalid Home discovery seed');
+    }
+    final page = DiscoveryEndpoint.parse(
+      await _web(
+        'search',
+        continuation == null
+            ? {'query': _homeDiscoverySeeds[index]}
+            : {'continuation': continuation},
+      ),
+    );
+    final token = page.continuationToken;
+    final nextSeed = index + 1;
+    return _homePage(
+      page.videos,
+      token != null
+          ? '$_homeSearchPrefix$index:$token'
+          : nextSeed < _homeDiscoverySeeds.length
+          ? '$_homeSeedPrefix$nextSeed'
+          : null,
+      chips: [
+        for (final entry in _homeTopics.entries)
+          (label: entry.value.label, token: '$_homeTopicPrefix${entry.key}'),
+      ],
     );
   }
+
+  Future<HomePage> _getHomeTopicPage(Json request) async {
+    final page = DiscoveryEndpoint.parse(await _web('search', request));
+    final token = page.continuationToken;
+    return _homePage(
+      page.videos,
+      token == null ? null : '$_homeTopicNextPrefix$token',
+    );
+  }
+
+  static HomePage _homePage(
+    List<VideoItem> videos,
+    String? continuation, {
+    List<BrowseChip> chips = const [],
+  }) => HomePage(
+    items: videos.where((v) => !v.isShort).toList(),
+    shortsShelf: videos.where((v) => v.isShort).toList(),
+    continuationToken: continuation,
+    chips: chips,
+  );
 
   Future<PagedResult<VideoItem>> getTrendingPage({
     String country = 'VN',
     TrendingTab tab = TrendingTab.now,
     String? continuation,
   }) async {
-    final response = await _browse(
-      'FEtrending',
-      params: tab.params,
-      continuation: continuation,
-      gl: country,
-    );
+    if (continuation != null &&
+        continuation.startsWith(_trendingSearchPrefix)) {
+      return _getTrendingSearchPage(
+        country,
+        tab,
+        continuation: continuation.substring(_trendingSearchPrefix.length),
+      );
+    }
+
+    final Json response;
+    try {
+      response = await _browse(
+        'FEtrending',
+        params: tab.params,
+        continuation: continuation,
+        gl: country,
+      );
+    } on InnertubeHttpException catch (e) {
+      if (e.statusCode != 400 || continuation != null) rethrow;
+      return _getTrendingSearchPage(country, tab);
+    }
     // A region can redirect an unsupported category back to the Now tab.
     final tabs = DiscoveryEndpoint.tabs(response);
     final requested = tabs.where((entry) {
@@ -381,6 +524,85 @@ class InnertubeClient {
       throw StateError('Không có bảng xếp hạng này tại $country.');
     }
     return page.videoPage();
+  }
+
+  static const _trendingSearch = {
+    'VN': (
+      language: 'vi',
+      queries: {
+        TrendingTab.now: 'video thịnh hành việt nam hôm nay',
+        TrendingTab.music: 'bảng xếp hạng âm nhạc việt nam mới nhất',
+        TrendingTab.gaming: 'game thịnh hành việt nam hôm nay',
+        TrendingTab.movies: 'trailer phim việt nam mới nhất',
+      },
+    ),
+    'US': (
+      language: 'en',
+      queries: {
+        TrendingTab.now: 'trending videos United States today',
+        TrendingTab.music: 'US top music videos this week',
+        TrendingTab.gaming: 'trending gaming videos United States',
+        TrendingTab.movies: 'latest US movie trailers',
+      },
+    ),
+    'KR': (
+      language: 'ko',
+      queries: {
+        TrendingTab.now: '오늘 한국 인기 동영상',
+        TrendingTab.music: '이번 주 한국 인기 음악 뮤직비디오',
+        TrendingTab.gaming: '한국 인기 게임 영상',
+        TrendingTab.movies: '최신 한국 영화 예고편',
+      },
+    ),
+    'JP': (
+      language: 'ja',
+      queries: {
+        TrendingTab.now: '今日の日本の急上昇動画',
+        TrendingTab.music: '今週の日本の人気ミュージックビデオ',
+        TrendingTab.gaming: '日本の人気ゲーム実況',
+        TrendingTab.movies: '最新の日本映画予告編',
+      },
+    ),
+    'GB': (
+      language: 'en',
+      queries: {
+        TrendingTab.now: 'trending videos United Kingdom today',
+        TrendingTab.music: 'UK top music videos this week',
+        TrendingTab.gaming: 'trending gaming videos United Kingdom',
+        TrendingTab.movies: 'latest UK film trailers',
+      },
+    ),
+  };
+
+  Future<PagedResult<VideoItem>> _getTrendingSearchPage(
+    String country,
+    TrendingTab tab, {
+    String? continuation,
+  }) async {
+    final regional = _trendingSearch[country.toUpperCase()];
+    final page = DiscoveryEndpoint.parse(
+      await _web(
+        'search',
+        continuation == null
+            ? {
+                'query':
+                    regional?.queries[tab] ??
+                    'trending ${tab.name} videos $country',
+              }
+            : {'continuation': continuation},
+        gl: country,
+        hl: regional?.language ?? 'en',
+      ),
+    );
+    final videos = page.videos;
+    if (continuation == null && videos.isEmpty) {
+      throw StateError('Không có bảng xếp hạng này tại $country.');
+    }
+    final token = page.continuationToken;
+    return PagedResult(
+      items: videos,
+      continuationToken: token == null ? null : '$_trendingSearchPrefix$token',
+    );
   }
 
   // Parses player response JSON from /player endpoint

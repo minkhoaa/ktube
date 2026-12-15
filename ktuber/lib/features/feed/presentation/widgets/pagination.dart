@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 class PageScroll extends StatelessWidget {
@@ -7,15 +9,25 @@ class PageScroll extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) =>
-      NotificationListener<ScrollUpdateNotification>(
+      NotificationListener<ScrollNotification>(
         onNotification: (n) {
           final m = n.metrics;
-          if (n.depth == 0 &&
-              m.axis == Axis.vertical &&
-              (n.scrollDelta ?? 0) > 0 &&
-              m.pixels >= .8 * m.maxScrollExtent) {
-            onMore?.call();
+          if (onMore == null ||
+              n.depth != 0 ||
+              m.axis != Axis.vertical ||
+              m.maxScrollExtent <= 0) {
+            return false;
           }
+          final threshold = math.min(1200.0, m.maxScrollExtent * 0.25);
+          final nearBottom = m.extentAfter <= threshold;
+          final shouldLoadMore = switch (n) {
+            ScrollUpdateNotification() =>
+              (n.scrollDelta ?? 0) > 0 || m.extentAfter <= 600.0,
+            OverscrollNotification() => n.overscroll > 0,
+            ScrollEndNotification() => true,
+            _ => false,
+          };
+          if (nearBottom && shouldLoadMore) onMore?.call();
           return false;
         },
         child: child,

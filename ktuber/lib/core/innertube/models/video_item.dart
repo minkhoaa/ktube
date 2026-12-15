@@ -94,15 +94,23 @@ class VideoItem {
   }
 
   factory VideoItem.fromRenderer(Map<String, dynamic> json) {
-    final videoId = json['videoId'] as String? ?? '';
+    final endpoint = json['navigationEndpoint'];
+    final videoId =
+        (json['videoId'] ??
+                endpoint?['watchEndpoint']?['videoId'] ??
+                endpoint?['reelWatchEndpoint']?['videoId'])
+            as String? ??
+        '';
     final title = _extractText(json['title']) ?? '';
 
-    String author = '';
     String channelId = '';
     final ownerOrByline =
-        json['ownerText'] ?? json['shortBylineText'] ?? json['longBylineText'];
+        json['ownerText'] ??
+        json['shortBylineText'] ??
+        json['longBylineText'] ??
+        json['bylineText'];
+    final author = _extractText(ownerOrByline) ?? '';
     if (ownerOrByline is Map) {
-      author = _extractText(ownerOrByline) ?? '';
       final runs = ownerOrByline['runs'];
       if (runs is List && runs.isNotEmpty && runs.first is Map) {
         final firstRun = runs.first as Map;
@@ -140,12 +148,13 @@ class VideoItem {
 
     final viewCount =
         _extractText(json['viewCountText']) ??
-        _extractText(json['shortViewCountText']);
+        _extractText(json['shortViewCountText']) ??
+        _extractText(json['metadataText']);
     final publishedTime = _extractText(json['publishedTimeText']);
 
     return VideoItem(
       id: videoId,
-      isShort: json['navigationEndpoint']?['reelWatchEndpoint'] != null,
+      isShort: endpoint?['reelWatchEndpoint'] != null,
       title: title,
       author: author,
       duration: duration,

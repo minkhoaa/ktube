@@ -82,8 +82,13 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
   int? _shelfIndex;
   static const _maxFeedWidth = 680.0;
 
+  BrowseChip _selectedTopic(FeedState feed) =>
+      feed.selectedChipToken == null && _topic != _live && _topic != _recent
+      ? _all
+      : _topic;
+
   void _selectTopic(BrowseChip topic) {
-    if (_topic == topic) return;
+    if (_selectedTopic(ref.read(feedProvider)) == topic) return;
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
     _cancelIdlePrefetch();
     _lastFeedSignature = null;
@@ -269,7 +274,8 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
 
     final feed = ref.watch(feedProvider);
     final notifier = ref.read(feedProvider.notifier);
-    final videos = switch (_topic) {
+    final selectedTopic = _selectedTopic(feed);
+    final videos = switch (selectedTopic) {
       _live => feed.items.where(VideoCard.isLive).toList(),
       _recent =>
         feed.items
@@ -281,7 +287,9 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     };
     _currentVideos = videos;
     final shelf =
-        feed.shortsShelf.isNotEmpty && _topic != _live && _topic != _recent;
+        feed.shortsShelf.isNotEmpty &&
+        selectedTopic != _live &&
+        selectedTopic != _recent;
     _shelfIndex = shelf ? (videos.isEmpty ? 0 : 1) : null;
     final rows = videos.length + (shelf ? 1 : 0);
     final Widget content;
@@ -321,7 +329,10 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
             return false;
           },
           child: PageScroll(
-            onMore: feed.continuationToken != null && feed.errorMessage == null
+            onMore:
+                feed.continuationToken != null &&
+                    feed.errorMessage == null &&
+                    !feed.isLoadingMore
                 ? notifier.loadMore
                 : null,
             child: ListView.builder(
@@ -455,7 +466,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                 _all,
                 if (feed.chips.isEmpty) ...[_live, _recent] else ...feed.chips,
               ],
-              selected: _topic,
+              selected: selectedTopic,
               onSelected: _selectTopic,
             );
             if (content is _FeedRetry && constraints.maxHeight < 155) {

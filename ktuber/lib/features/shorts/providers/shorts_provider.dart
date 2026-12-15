@@ -422,18 +422,48 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     }
   }
 
+  Future<PagedResult<ShortsItem>> _fetchShortsPage(
+    int generation, {
+    String? continuation,
+  }) async {
+    final loadingFeed = state.isLoading;
+    var token = continuation;
+    final requested = <String?>{token};
+    var requestsRemaining = 5;
+    // Mixed search pages can have a cursor without adding any playable Shorts.
+    // Keep the next cursor if the request budget runs out.
+    while (true) {
+      final page = await _client.fetchShortsFeed(continuation: token);
+      if (!mounted ||
+          generation != _feedGeneration ||
+          (loadingFeed && !state.isLoading)) {
+        return page;
+      }
+      token = page.continuationToken;
+      if (token == null) return page;
+      if (!requested.add(token)) return PagedResult(items: page.items);
+      if (--requestsRemaining == 0) return page;
+      final existing = loadingFeed
+          ? const <String>{}
+          : state.items.map((item) => item.videoId).toSet();
+      if (page.items.any((item) => !existing.contains(item.videoId))) {
+        return page;
+      }
+    }
+  }
+
   Future<void> loadMore() async {
     final token = state.continuationToken;
     if (token == null || state.loadingMore || state.isLoading) return;
     final generation = _feedGeneration;
     state = state.copyWith(loadingMore: true, pageFailed: false);
     try {
-      final page = await _client.fetchShortsFeed(continuation: token);
+      final page = await _fetchShortsPage(generation, continuation: token);
       if (!mounted || generation != _feedGeneration) return;
       final merged = PagedResult(
         items: state.items,
         continuationToken: token,
-      ).append(page, (i) => i.videoId);
+      ).append(page, (item) => item.videoId);
       state = state.copyWith(
         items: merged.items,
         loadingMore: false,
@@ -466,8 +496,9 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
 
   Future<void> loadFeed() async {
     if (state.isLoading) return;
+    final continuation = state.items.isEmpty ? state.continuationToken : null;
     _yieldPendingFeedToWatch = false;
-    ++_feedGeneration;
+    final generation = ++_feedGeneration;
     _enriched.clear();
     state = state.copyWith(
       isLoading: true,
@@ -482,12 +513,15 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
           _validTextureId(state.shortsTextureId) ??
           _validTextureId(_playerService.shortsTextureId);
       final pendingTexture = existing == null ? _initializeTexture() : null;
-      final page = await _client.fetchShortsFeed();
+      final page = await _fetchShortsPage(
+        generation,
+        continuation: continuation,
+      );
       final ids = <String>{};
       final shorts = page.items.where((item) => ids.add(item.videoId)).toList();
       final texId = existing ?? await pendingTexture;
       // A shared Short can supersede an outstanding feed request.
-      if (!mounted || !state.isLoading) return;
+      if (!mounted || generation != _feedGeneration || !state.isLoading) return;
       if (shorts.isEmpty && state.items.isNotEmpty) {
         state = state.copyWith(isLoading: false);
         return;
@@ -520,7 +554,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         await _playCurrentShort();
       }
     } catch (e) {
-      if (!mounted || !state.isLoading) return;
+      if (!mounted || generation != _feedGeneration || !state.isLoading) return;
       state = state.copyWith(isLoading: false, errorMessage: e.toString());
     }
   }

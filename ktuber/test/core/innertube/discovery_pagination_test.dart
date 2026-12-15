@@ -12,6 +12,10 @@ import '../player/player_service_test.dart' show FakeKtuberPlayerBackend;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:ktuber/core/innertube/endpoints/account_endpoint.dart'
+    show SessionExpired;
+import 'package:ktuber/core/innertube/endpoints/discovery_endpoint.dart'
+    show DiscoveryEndpoint;
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/innertube_context.dart';
 import 'package:ktuber/core/innertube/models/channel_detail.dart';
@@ -89,6 +93,25 @@ const reel = {
     'headline': {'simpleText': 'Clip'},
   },
 };
+Json shortsGrid(List<Json> items) => {
+  'gridShelfViewModel': {'contents': items},
+};
+
+const shortLockup = {
+  'shortsLockupViewModel': {
+    'entityId': 'shorts-shelf-item-new-short',
+    'overlayMetadata': {
+      'primaryText': {'content': 'Next Short'},
+    },
+  },
+};
+const homeNudge = {
+  'contents': {
+    'feedNudgeRenderer': {
+      'title': {'simpleText': 'Thử tìm kiếm để bắt đầu'},
+    },
+  },
+};
 const playlist = {
   'playlistRenderer': {
     'playlistId': 'PL1',
@@ -131,6 +154,486 @@ class _Store implements LocalSubscriptionsStore {
 Future<void> flush() => Future<void>.delayed(Duration.zero);
 
 void main() {
+  test(
+    'Discovery Home appends search pages and rolls over to the next seed',
+    () async {
+      final requests = <(String, Object?)>[];
+      final client = clientWith((path, body) {
+        final input = body['browseId'] ?? body['query'] ?? body['continuation'];
+        requests.add((path, input));
+        return switch (input) {
+          'FEwhat_to_watch' => homeNudge,
+          'thịnh hành việt nam' => append([
+            video('a'),
+            reel,
+            shortsGrid([shortLockup, cursor('shelf-only')]),
+            cursor('opaque%3D'),
+          ]),
+          'opaque%3D' => append([video('a'), reel, video('b')]),
+          'nhạc trẻ việt nam mới nhất' => append([
+            video('c'),
+            cursor('seed-1-page'),
+          ]),
+          _ => throw StateError('Unexpected request $input'),
+        };
+      });
+      final feed = FeedNotifier(client.getHomeFeedPage);
+      addTearDown(feed.dispose);
+      await flush();
+      expect(feed.state.items.map((item) => item.id), ['a']);
+      expect(feed.state.shortsShelf.map((item) => item.id), [
+        'reel',
+        'new-short',
+      ]);
+      expect(feed.state.chips, [
+        (label: 'Âm nhạc', token: 'ktuber:home-topic:music'),
+        (label: 'Trò chơi', token: 'ktuber:home-topic:gaming'),
+        (label: 'Tin tức', token: 'ktuber:home-topic:news'),
+        (label: 'Thể thao', token: 'ktuber:home-topic:sports'),
+        (label: 'Giải trí', token: 'ktuber:home-topic:entertainment'),
+        (label: 'Phim ảnh', token: 'ktuber:home-topic:movies'),
+        (label: 'Công nghệ', token: 'ktuber:home-topic:technology'),
+        (label: 'Học tập', token: 'ktuber:home-topic:learning'),
+      ]);
+      expect(feed.state.continuationToken, 'ktuber:home-search:0:opaque%3D');
+
+      await feed.loadMore();
+      expect(feed.state.items.map((item) => item.id), ['a', 'b']);
+      expect(feed.state.shortsShelf.map((item) => item.id), [
+        'reel',
+        'new-short',
+      ]);
+      expect(feed.state.continuationToken, 'ktuber:home-seed:1');
+
+      await feed.loadMore();
+      expect(feed.state.items.map((item) => item.id), ['a', 'b', 'c']);
+      expect(feed.state.continuationToken, 'ktuber:home-search:1:seed-1-page');
+      expect(requests, [
+        ('browse', 'FEwhat_to_watch'),
+        ('search', 'thịnh hành việt nam'),
+        ('search', 'opaque%3D'),
+        ('search', 'nhạc trẻ việt nam mới nhất'),
+      ]);
+    },
+  );
+
+  test('Discovery Home uses all eight seeds and stops at the end', () async {
+    final queries = <Object?>[];
+    final client = clientWith((path, body) {
+      if (path == 'browse') return homeNudge;
+      expect(path, 'search');
+      queries.add(body['query']);
+      return append([video('video-${queries.length}')]);
+    });
+    var page = await client.getHomeFeedPage();
+    for (var index = 1; index < 8; index++) {
+      expect(page.continuationToken, 'ktuber:home-seed:$index');
+      page = await client.getHomeFeedPage(continuation: page.continuationToken);
+    }
+    expect(page.continuationToken, isNull);
+    expect(queries, [
+      'thịnh hành việt nam',
+      'nhạc trẻ việt nam mới nhất',
+      'giải trí hài hước việt nam',
+      'tin tức mới nhất hôm nay',
+      'game việt nam hot',
+      'công nghệ review mới nhất',
+      'thể thao bóng đá hôm nay',
+      'ẩm thực du lịch việt nam',
+    ]);
+  });
+
+  test(
+    'Discovery Home chips search and follow their own continuations',
+    () async {
+      final client = clientWith((path, body) {
+        if (path == 'browse') return homeNudge;
+        expect(path, 'search');
+        if (body['query'] == 'thịnh hành việt nam') {
+          return append([video('home')]);
+        }
+        if (body['query'] == 'nhạc trẻ việt nam mới nhất') {
+          return append([video('song'), cursor('more-music')]);
+        }
+        expect(body.keys, unorderedEquals(['context', 'continuation']));
+        expect(body['continuation'], 'more-music');
+        return append([video('song-2')]);
+      });
+      final feed = FeedNotifier(client.getHomeFeedPage);
+      addTearDown(feed.dispose);
+      await flush();
+      final music = feed.state.chips.first;
+      await feed.selectChip(music.token);
+      expect(feed.state.selectedChipToken, music.token);
+      expect(feed.state.items.single.id, 'song');
+      expect(feed.state.continuationToken, 'ktuber:home-topic-next:more-music');
+      await feed.loadMore();
+      expect(feed.state.items.map((item) => item.id), ['song', 'song-2']);
+      expect(feed.state.continuationToken, isNull);
+      await feed.selectChip(null);
+      expect(feed.state.items.single.id, 'home');
+      expect(feed.state.continuationToken, 'ktuber:home-seed:1');
+    },
+  );
+
+  test(
+    'Logged-in Home keeps native videos, Shorts, chips and browse cursor',
+    () async {
+      final client = clientWith((path, body) {
+        expect(path, 'browse');
+        if (body['continuation'] == 'native') return append([video('next')]);
+        expect(body['browseId'], 'FEwhat_to_watch');
+        return {
+          ...browse([
+            tab(
+              'Home',
+              grid(
+                [video('personalized'), reel, cursor('native')],
+                chips: [chip('Music', 'native-music')],
+              ),
+            ),
+          ]),
+          'elsewhere': [homeNudge],
+        };
+      })..setAuthCredentials(cookie: 'SID=1', sapisid: 'key');
+      final first = await client.getHomeFeedPage();
+      expect(first.items.single.id, 'personalized');
+      expect(first.shortsShelf.single.id, 'reel');
+      expect(first.chips.single, (label: 'Music', token: 'native-music'));
+      expect(first.continuationToken, 'native');
+      final next = await client.getHomeFeedPage(
+        continuation: first.continuationToken,
+      );
+      expect(next.items.single.id, 'next');
+      expect(next.continuationToken, isNull);
+    },
+  );
+
+  test(
+    'An authenticated Home nudge can be nested outside the selected tab',
+    () async {
+      final paths = <String>[];
+      final client = clientWith((path, _) {
+        paths.add(path);
+        return path == 'browse'
+            ? {
+                'elsewhere': [homeNudge],
+              }
+            : append([video('discovery')]);
+      })..setAuthCredentials(cookie: 'SID=1', sapisid: 'key');
+      expect((await client.getHomeFeedPage()).items.single.id, 'discovery');
+      expect(paths, ['browse', 'search']);
+    },
+  );
+
+  test(
+    'Empty Home tabs without a nudge fall back for anonymous requests only',
+    () async {
+      final paths = <String>[];
+      final client = clientWith((path, _) {
+        paths.add(path);
+        return path == 'browse'
+            ? browse([tab('Home', grid([]))])
+            : append([video('discovery')]);
+      });
+      expect((await client.getHomeFeedPage()).items.single.id, 'discovery');
+      client.setAuthCredentials(cookie: 'SID=1', sapisid: 'key');
+      expect((await client.getHomeFeedPage()).items, isEmpty);
+      expect(paths, ['browse', 'search', 'browse']);
+    },
+  );
+
+  test(
+    'An empty native Home page with a continuation still uses browse',
+    () async {
+      final client = clientWith((path, body) {
+        expect(path, 'browse');
+        if (body['continuation'] == 'native-more') return homeNudge;
+        return {
+          ...append([cursor('native-more')]),
+          'other': homeNudge,
+        };
+      });
+      final first = await client.getHomeFeedPage();
+      expect(first.items, isEmpty);
+      expect(first.continuationToken, 'native-more');
+      expect(
+        (await client.getHomeFeedPage(
+          continuation: first.continuationToken,
+        )).items,
+        isEmpty,
+      );
+    },
+  );
+
+  test(
+    'Home keeps bare responses, auth expiry and HTTP/transport failures',
+    () async {
+      final paths = <String>[];
+      Object response = const {'contents': {}};
+      final client = clientWith((path, _) {
+        paths.add(path);
+        if (response is Exception) throw response;
+        return response;
+      });
+      expect((await client.getHomeFeedPage()).items, isEmpty);
+      expect(paths, ['browse']);
+      for (final status in [403, 500]) {
+        response = status;
+        await expectLater(
+          client.getHomeFeedPage(),
+          throwsA(
+            isA<InnertubeHttpException>().having(
+              (e) => e.statusCode,
+              'status',
+              status,
+            ),
+          ),
+        );
+      }
+      for (final failure in [
+        const SocketException('offline'),
+        TimeoutException('timeout'),
+      ]) {
+        response = failure;
+        await expectLater(client.getHomeFeedPage(), throwsA(same(failure)));
+      }
+      client.setAuthCredentials(cookie: 'SID=1', sapisid: 'key');
+      response = 403;
+      await expectLater(
+        client.getHomeFeedPage(),
+        throwsA(isA<SessionExpired>()),
+      );
+      expect(paths, List.filled(6, 'browse'));
+    },
+  );
+
+  test('Discovery parses Gaming video cards with byline and metadata text', () {
+    final cards = {
+      'horizontalCardListRenderer': {
+        'cards': [
+          {
+            'videoCardRenderer': {
+              'navigationEndpoint': {
+                'watchEndpoint': {'videoId': 'game'},
+              },
+              'title': {'simpleText': 'Gaming highlight'},
+              'bylineText': {
+                'runs': [
+                  {
+                    'text': 'Gamer',
+                    'navigationEndpoint': {
+                      'browseEndpoint': {'browseId': 'UCgame'},
+                    },
+                  },
+                ],
+              },
+              'metadataText': {'simpleText': '12 N lượt xem'},
+            },
+          },
+          cursor('shelf-only'),
+        ],
+      },
+    };
+    final page = DiscoveryEndpoint.parse(
+      browse([
+        tab('Gaming', grid([cards])),
+      ]),
+    );
+    final card = page.videos.single;
+    expect(card.id, 'game');
+    expect(card.title, 'Gaming highlight');
+    expect(card.author, 'Gamer');
+    expect(card.channelId, 'UCgame');
+    expect(card.viewCount, '12 N lượt xem');
+    expect(page.continuationToken, isNull);
+  });
+
+  test('A reel navigation endpoint supplies an absent renderer video ID', () {
+    final page = DiscoveryEndpoint.parse(
+      append([
+        {
+          'videoRenderer': {
+            'navigationEndpoint': {
+              'reelWatchEndpoint': {'videoId': 'reel-without-id'},
+            },
+          },
+        },
+      ]),
+    );
+    expect(page.videos.single.id, 'reel-without-id');
+    expect(page.videos.single.isShort, isTrue);
+  });
+
+  test(
+    'Retired Trending falls back to localized searches for all tabs and regions',
+    () async {
+      const regions = {
+        'VN': (language: 'vi', name: 'việt nam'),
+        'US': (language: 'en', name: 'United States'),
+        'KR': (language: 'ko', name: '한국'),
+        'JP': (language: 'ja', name: '日本'),
+        'GB': (language: 'en', name: 'United Kingdom'),
+      };
+      late String country;
+      late TrendingTab tab;
+      final queries = <Object?>{};
+      final paths = <String>[];
+      final client = clientWith((path, body) {
+        paths.add(path);
+        final context = body['context']['client'];
+        expect(context['gl'], country);
+        if (path == 'browse') {
+          expect(body['browseId'], 'FEtrending');
+          expect(body['params'], tab.params);
+          return 400;
+        }
+        expect(path, 'search');
+        expect(context['hl'], regions[country]!.language);
+        final query = body['query'];
+        if (query != null) {
+          expect(query, isNotEmpty);
+          if (tab == TrendingTab.now) {
+            expect(query, contains(regions[country]!.name));
+          }
+          expect(queries.add(query), isTrue);
+          return append([video('first'), cursor('regional%3D')]);
+        }
+        expect(body.keys, unorderedEquals(['context', 'continuation']));
+        expect(body['continuation'], 'regional%3D');
+        return append([video('next')]);
+      });
+
+      for (final region in regions.keys) {
+        country = region;
+        for (final category in TrendingTab.values) {
+          tab = category;
+          paths.clear();
+          final first = await client.getTrendingPage(
+            country: country,
+            tab: tab,
+          );
+          expect(first.items.single.id, 'first');
+          expect(first.continuationToken, 'ktuber:trend-search:regional%3D');
+          final next = await client.getTrendingPage(
+            country: country,
+            tab: tab,
+            continuation: first.continuationToken,
+          );
+          expect(next.items.single.id, 'next');
+          expect(next.continuationToken, isNull);
+          expect(paths, ['browse', 'search', 'search']);
+        }
+      }
+      expect(queries, hasLength(20));
+    },
+  );
+
+  test(
+    'Trending only substitutes HTTP 400 on an initial browse request',
+    () async {
+      final requests = <(String, Object?)>[];
+      Object response = 403;
+      final client = clientWith((path, body) {
+        requests.add((path, body['continuation']));
+        if (response is Exception) throw response;
+        return path == 'browse' ? response : const {'contents': {}};
+      });
+      await expectLater(
+        client.getTrendingPage(),
+        throwsA(
+          isA<InnertubeHttpException>().having(
+            (e) => e.statusCode,
+            'status',
+            403,
+          ),
+        ),
+      );
+      response = const SocketException('offline');
+      await expectLater(client.getTrendingPage(), throwsA(same(response)));
+      response = 400;
+      await expectLater(
+        client.getTrendingPage(continuation: 'native'),
+        throwsA(
+          isA<InnertubeHttpException>().having(
+            (e) => e.statusCode,
+            'status',
+            400,
+          ),
+        ),
+      );
+      await expectLater(
+        client.getTrendingPage(country: 'JP'),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            'Không có bảng xếp hạng này tại JP.',
+          ),
+        ),
+      );
+      expect(requests, [
+        ('browse', null),
+        ('browse', null),
+        ('browse', 'native'),
+        ('browse', null),
+        ('search', null),
+      ]);
+    },
+  );
+
+  test(
+    '#shorts search follows the main cursor and parses continuation items',
+    () async {
+      final client = clientWith((path, body) {
+        expect(path, 'search');
+        if (body['query'] == '#shorts') {
+          return {
+            'contents': {
+              'twoColumnSearchResultsRenderer': {
+                'primaryContents': {
+                  'sectionListRenderer': {
+                    'contents': [
+                      {
+                        'itemSectionRenderer': {
+                          'contents': [
+                            video('regular'),
+                            shortsGrid([reel]),
+                          ],
+                        },
+                      },
+                      cursor('next-shorts'),
+                    ],
+                  },
+                },
+              },
+            },
+          };
+        }
+        expect(body.keys, unorderedEquals(['context', 'continuation']));
+        expect(body['continuation'], 'next-shorts');
+        return append([
+          {
+            'itemSectionRenderer': {
+              'contents': [
+                shortsGrid([reel, shortLockup, reel, cursor('shelf-only')]),
+              ],
+            },
+          },
+          cursor('following-shorts'),
+        ], 'onResponseReceivedCommands');
+      });
+      final first = await client.fetchShortsFeed();
+      expect(first.items.single.videoId, 'reel');
+      expect(first.continuationToken, 'next-shorts');
+      final second = await client.fetchShortsFeed(
+        continuation: first.continuationToken,
+      );
+      expect(second.items.map((item) => item.videoId), ['reel', 'new-short']);
+      expect(second.continuationToken, 'following-shorts');
+    },
+  );
+
   test(
     'Home separates both Shorts shelf formats and ignores shelf cursors, retries once without overlap',
     () async {

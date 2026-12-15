@@ -10,6 +10,7 @@ import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
 import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
+import 'package:ktuber/features/feed/providers/feed_provider.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
 import 'package:ktuber/main.dart';
@@ -113,6 +114,51 @@ Future<void> _select(WidgetTester t, String label) async {
 }
 
 void main() {
+  testWidgets(
+    'A recreated Home feed selects All and lets the prior chip be selected again',
+    (t) async {
+      final (client, _) = await _start(t);
+      client.requests['Home']!.single.complete([_a]);
+      await t.pumpAndSettle();
+      await _select(t, 'Âm nhạc');
+      client.requests['Âm nhạc']!.single.complete([_b]);
+      await t.pumpAndSettle();
+
+      bool selected(String label) => t
+          .widget<Semantics>(
+            find
+                .ancestor(
+                  of: find.text(label),
+                  matching: find.byWidgetPredicate(
+                    (widget) =>
+                        widget is Semantics &&
+                        widget.properties.selected != null,
+                  ),
+                )
+                .first,
+          )
+          .properties
+          .selected!;
+
+      expect(selected('Âm nhạc'), isTrue);
+      ProviderScope.containerOf(
+        t.element(find.byType(FeedScreen)),
+      ).refresh(feedProvider.notifier);
+      expect(client.requests['Home'], hasLength(2));
+      client.requests['Home']!.last.complete([_a]);
+      await t.pumpAndSettle();
+      expect(selected('Tất cả'), isTrue);
+      expect(selected('Âm nhạc'), isFalse);
+
+      await _select(t, 'Âm nhạc');
+      expect(client.requests['Âm nhạc'], hasLength(2));
+      client.requests['Âm nhạc']!.last.complete([_b]);
+      await t.pumpAndSettle();
+      expect(selected('Âm nhạc'), isTrue);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('Near end loads once and retries a failed page in place', (
     t,
   ) async {

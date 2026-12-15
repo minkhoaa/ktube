@@ -194,6 +194,85 @@ void main() {
       expect(state.items.last.videoId, 'e');
     });
 
+    test('Shorts skip empty and duplicate-only pages while paging', () async {
+      feed.pages[null] = PagedResult(
+        items: [_s('a'), _s('b'), _s('c'), _s('d')],
+        continuationToken: 'duplicates',
+      );
+      feed.pages['duplicates'] = PagedResult(
+        items: [_s('d')],
+        continuationToken: 'empty',
+      );
+      feed.pages['empty'] = const PagedResult(
+        items: [],
+        continuationToken: 'new',
+      );
+      feed.pages['new'] = PagedResult(items: [_s('d'), _s('e'), _s('e')]);
+      await shorts.activateAndLoad(isActive: true);
+      shorts.setIndex(3);
+      await tick();
+      expect(feed.requests, [null, 'duplicates', 'empty', 'new']);
+      expect(state.items.map((item) => item.videoId), [
+        'a',
+        'b',
+        'c',
+        'd',
+        'e',
+      ]);
+      expect(state.continuationToken, isNull);
+      expect(state.loadingMore, isFalse);
+    });
+
+    test(
+      'Shorts continue past an empty first page and stop on a cursor cycle',
+      () async {
+        feed.pages[null] = const PagedResult(
+          items: [],
+          continuationToken: 'second',
+        );
+        feed.pages['second'] = PagedResult(
+          items: [_s('a'), _s('b'), _s('c'), _s('d')],
+          continuationToken: 'duplicate-a',
+        );
+        feed.pages['duplicate-a'] = PagedResult(
+          items: [_s('a')],
+          continuationToken: 'duplicate-b',
+        );
+        feed.pages['duplicate-b'] = PagedResult(
+          items: [_s('b')],
+          continuationToken: 'duplicate-a',
+        );
+        await shorts.activateAndLoad(isActive: true);
+        expect(feed.requests, [null, 'second']);
+        await shorts.loadMore();
+        expect(feed.requests, [null, 'second', 'duplicate-a', 'duplicate-b']);
+        expect(state.items.map((item) => item.videoId), ['a', 'b', 'c', 'd']);
+        expect(state.continuationToken, isNull);
+        expect(state.loadingMore, isFalse);
+      },
+    );
+
+    test('Shorts stop after five empty pages and keep the next cursor', () async {
+      for (var page = 0; page < 5; page++) {
+        feed.pages[page == 0 ? null : 'p$page'] = PagedResult(
+          items: [],
+          continuationToken: 'p${page + 1}',
+        );
+      }
+      feed.pages['p5'] = PagedResult(
+        items: [_s('a'), _s('b'), _s('c'), _s('d')],
+      );
+
+      await shorts.activateAndLoad(isActive: true);
+      expect(feed.requests, [null, 'p1', 'p2', 'p3', 'p4']);
+      expect(state.items, isEmpty);
+      expect(state.continuationToken, 'p5');
+      await shorts.loadFeed();
+      expect(feed.requests.last, 'p5');
+      expect(state.items, hasLength(4));
+      expect(state.continuationToken, isNull);
+    });
+
     test('mute toggles the Shorts player volume and the visible state', () async {
       feed.pages[null] = PagedResult(items: [_s('a')]);
       await shorts.activateAndLoad(isActive: true);

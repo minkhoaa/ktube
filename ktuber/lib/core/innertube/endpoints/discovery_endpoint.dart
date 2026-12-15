@@ -209,7 +209,8 @@ class DiscoveryEndpoint {
       final renderer =
           node['videoRenderer'] ??
           node['gridVideoRenderer'] ??
-          node['compactVideoRenderer'];
+          node['compactVideoRenderer'] ??
+          node['videoCardRenderer'];
       if (renderer is Map || lockup is Map) {
         final type = lockup?['contentType'];
         if (type == 'LOCKUP_CONTENT_TYPE_CHANNEL' ||
@@ -237,7 +238,9 @@ class DiscoveryEndpoint {
         final child = entry.value;
         if (key == 'richShelfRenderer' ||
             key == 'reelShelfRenderer' ||
-            key == 'shelfRenderer') {
+            key == 'shelfRenderer' ||
+            key == 'horizontalCardListRenderer' ||
+            key == 'gridShelfViewModel') {
           visit(
             child,
             shelf: true,
@@ -274,6 +277,7 @@ class DiscoveryEndpoint {
     'contents',
     'content',
     'items',
+    'cards',
     'results',
     'header',
     'chips',
