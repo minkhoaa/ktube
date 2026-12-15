@@ -1,31 +1,16 @@
-enum SearchContentType {
-  all,
-  video,
-  channel,
-  playlist,
-}
+import 'dart:convert';
 
-enum SearchUploadDate {
-  all,
-  lastHour,
-  today,
-  thisWeek,
-  thisMonth,
-  thisYear,
-}
+enum SearchContentType { all, video, channel, playlist, shorts }
 
-enum SearchSortBy {
-  relevance,
-  uploadDate,
-  viewCount,
-  rating,
-}
+enum SearchUploadDate { all, lastHour, today, thisWeek, thisMonth, thisYear }
+
+enum SearchSortBy { relevance, uploadDate, viewCount, rating }
 
 enum SearchDuration {
   any,
-  short,   // < 4 mins
-  medium,  // 4 - 20 mins
-  long,    // > 20 mins
+  short, // < 4 mins
+  medium, // 4 - 20 mins
+  long, // > 20 mins
 }
 
 class SearchFilter {
@@ -61,26 +46,42 @@ class SearchFilter {
     );
   }
 
-  /// Encodes filter into InnerTube protobuf param string or search token
   String toParamString() {
-    if (!hasActiveFilters) return '';
-    final buffer = StringBuffer();
-    // InnerTube standard param mapping
-    if (sortBy == SearchSortBy.uploadDate) {
-      buffer.write('CAI%253D');
-    } else if (sortBy == SearchSortBy.viewCount) {
-      buffer.write('CAM%253D');
-    } else if (sortBy == SearchSortBy.rating) {
-      buffer.write('CAE%253D');
-    } else if (type == SearchContentType.video) {
-      buffer.write('EgIQAQ%253D%253D');
-    } else if (type == SearchContentType.channel) {
-      buffer.write('EgIQAg%253D%253D');
-    } else if (type == SearchContentType.playlist) {
-      buffer.write('EgIQAw%253D%253D');
-    } else {
-      buffer.write('CAASAhAB');
+    final bytes = <int>[];
+    final filters = <int>[];
+    void varint(List<int> out, int value) {
+      while (value >= 128) {
+        out.add(128 | (value & 127));
+        value >>= 7;
+      }
+      out.add(value);
     }
-    return buffer.toString();
+
+    void field(List<int> out, int number, int value) {
+      if (value == 0) return;
+      varint(out, number << 3);
+      varint(out, value);
+    }
+
+    field(bytes, 1, switch (sortBy) {
+      SearchSortBy.relevance => 0,
+      SearchSortBy.rating => 1,
+      SearchSortBy.uploadDate => 2,
+      SearchSortBy.viewCount => 3,
+    });
+    field(filters, 1, uploadDate.index);
+    field(filters, 2, type == SearchContentType.shorts ? 9 : type.index);
+    field(filters, 3, switch (duration) {
+      SearchDuration.any => 0,
+      SearchDuration.short => 1,
+      SearchDuration.long => 2,
+      SearchDuration.medium => 3,
+    });
+    if (filters.isNotEmpty) {
+      varint(bytes, (2 << 3) | 2);
+      varint(bytes, filters.length);
+      bytes.addAll(filters);
+    }
+    return base64Encode(bytes);
   }
 }

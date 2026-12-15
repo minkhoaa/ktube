@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
+import 'package:ktuber/core/innertube/models/search_result_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -20,15 +22,15 @@ class _Client extends InnertubeClient {
     'flutter tutorial',
   ];
   @override
-  Future<List<VideoItem>> search(
+  Future<PagedResult<SearchResultItem>> searchPage(
     String query, {
     String? continuation,
     SearchFilter? filter,
   }) async {
     calls.add(filter!);
-    if (query == 'loading') return pending.future;
+    if (query == 'loading') await pending.future;
     if (query == 'error') throw StateError('Không kết nối được');
-    return [];
+    return const PagedResult(items: []);
   }
 }
 
@@ -122,46 +124,41 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
-  testWidgets(
-    'results-only presets call real provider and never invent Shorts',
-    (t) async {
-      await open(t);
-      expect(find.text('Tất cả'), findsNothing);
-      await search(t, 'test');
+  testWidgets('results-only presets call real provider including Shorts', (
+    t,
+  ) async {
+    await open(t);
+    expect(find.text('Tất cả'), findsNothing);
+    await search(t, 'test');
+    await t.pumpAndSettle();
+    for (final label in ['Video', 'Shorts', 'Kênh', 'Mới nhất', 'Tất cả']) {
+      await t.ensureVisible(find.text(label));
       await t.pumpAndSettle();
-      for (final label in ['Video', 'Shorts', 'Kênh', 'Mới nhất', 'Tất cả']) {
-        await t.ensureVisible(find.text(label));
-        await t.pumpAndSettle();
-        await t.tap(find.text(label));
-        await t.pumpAndSettle();
-        switch (label) {
-          case 'Video':
-            expect(client.calls.last.type, SearchContentType.video);
-          case 'Shorts':
-            expect(client.calls, hasLength(2));
-            expect(
-              find.text('Tìm kiếm chưa hỗ trợ lọc riêng Shorts.'),
-              findsOneWidget,
-            );
-          case 'Kênh':
-            expect(client.calls.last.type, SearchContentType.channel);
-          case 'Mới nhất':
-            expect(client.calls.last.sortBy, SearchSortBy.uploadDate);
-          case 'Tất cả':
-            expect(client.calls.last.hasActiveFilters, isFalse);
-        }
+      await t.tap(find.text(label));
+      await t.pumpAndSettle();
+      switch (label) {
+        case 'Video':
+          expect(client.calls.last.type, SearchContentType.video);
+        case 'Shorts':
+          expect(client.calls.last.type, SearchContentType.shorts);
+        case 'Kênh':
+          expect(client.calls.last.type, SearchContentType.channel);
+        case 'Mới nhất':
+          expect(client.calls.last.sortBy, SearchSortBy.uploadDate);
+        case 'Tất cả':
+          expect(client.calls.last.hasActiveFilters, isFalse);
       }
-      expect(client.calls, hasLength(5));
-      expect(
-        find.byKey(const ValueKey('search_filter_active_dot')),
-        findsNothing,
-      );
-      await t.tap(find.byType(TextField));
-      await t.pump();
-      expect(find.text('Video'), findsNothing);
-      await t.pump(const Duration(milliseconds: 230));
-    },
-  );
+    }
+    expect(client.calls, hasLength(6));
+    expect(
+      find.byKey(const ValueKey('search_filter_active_dot')),
+      findsNothing,
+    );
+    await t.tap(find.byType(TextField));
+    await t.pump();
+    expect(find.text('Video'), findsNothing);
+    await t.pump(const Duration(milliseconds: 230));
+  });
   testWidgets('filter sheet fits 320dp × 1.6 and supports reset then apply', (
     t,
   ) async {

@@ -11,6 +11,11 @@ import '../providers/channel_provider.dart';
 import 'tabs/channel_home_tab.dart';
 import 'tabs/channel_videos_tab.dart';
 import 'tabs/channel_about_tab.dart';
+import '../../feed/presentation/widgets/discovery_tabs.dart';
+import '../../feed/presentation/widgets/pagination.dart';
+import '../../player/presentation/widgets/related_videos_list.dart';
+import '../../search/presentation/widgets/discovery_result_card.dart';
+import '../../../core/innertube/models/search_result_item.dart';
 
 class ChannelScreen extends ConsumerStatefulWidget {
   final String? channelId;
@@ -38,12 +43,14 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
     tabs: [
       Tab(text: 'Trang chủ'),
       Tab(text: 'Video'),
+      Tab(text: 'Shorts'),
+      Tab(text: 'Danh sách phát'),
       Tab(text: 'Giới thiệu'),
     ],
   );
 
   void _showAbout(BuildContext context) {
-    DefaultTabController.of(context).animateTo(2);
+    DefaultTabController.of(context).animateTo(ChannelTab.about.index);
     // In landscape the header can fill the entire viewport. In that case
     // selecting a tab alone leaves the About content off screen.
     final header = Scrollable.of(context).position;
@@ -67,6 +74,114 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
     }
   }
 
+  Widget _tab(ChannelTab tab, ChannelDetail channel, ChannelState? source) {
+    final active = source?.tab == tab;
+    final page = channel.pages[tab];
+    final notifier = source == null
+        ? null
+        : ref.read(channelProvider(widget.channelId!).notifier);
+    final error = active ? source?.errorMessage : null;
+    final loading = active && source?.isLoadingMore == true;
+    final more = page?.continuationToken != null && active
+        ? notifier?.loadMore
+        : null;
+    final sort = tab == ChannelTab.videos && channel.sorts.isNotEmpty
+        ? SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final value in ChannelSort.values)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text(value.label),
+                      selected: source?.sort == value,
+                      onSelected: (_) => notifier?.sortVideos(value),
+                    ),
+                  ),
+              ],
+            ),
+          )
+        : null;
+    if (active && source?.isLoading == true) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (error != null && source?.paginationError != true) {
+      return Center(
+        child: SingleChildScrollView(
+          child: Column(
+            children: [
+              ?sort,
+              const Text('Không thể tải nội dung kênh.'),
+              TextButton(
+                onPressed: notifier?.retry,
+                child: const Text('Thử lại'),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (tab == ChannelTab.about) {
+      return ChannelAboutTab(
+        description: channel.description,
+        subscriberCountText: channel.subscriberCountText,
+        videosCountText: channel.videosCountText,
+      );
+    }
+    if (tab == ChannelTab.playlists) {
+      final items =
+          page?.items
+              .where((r) => r.type == SearchResultType.playlist)
+              .toList() ??
+          [];
+      if (items.isEmpty && more == null) {
+        return const Center(child: Text('Chưa có danh sách phát'));
+      }
+      return PageScroll(
+        onMore: error == null ? more : null,
+        child: ListView.builder(
+          itemCount: items.length + (more == null ? 0 : 1),
+          itemBuilder: (_, i) => i == items.length
+              ? PageFooter(loading: loading, error: error, onMore: more!)
+              : DiscoveryResultCard(item: items[i]),
+        ),
+      );
+    }
+    void warm(VideoItem v) =>
+        ref.read(playerProvider.notifier).prefetchPointerDown(v.id);
+    void play(VideoItem v) => _openVideo(context, v);
+    if (tab == ChannelTab.home &&
+        (page == null || channel.homeVideos.isEmpty && more == null)) {
+      return ChannelHomeTab(
+        videos: channel.homeVideos,
+        onVideoTap: play,
+        onVideoPointerDown: warm,
+      );
+    }
+    final videos = switch (tab) {
+      ChannelTab.home => channel.homeVideos,
+      ChannelTab.shorts => channel.shortsVideos,
+      _ => channel.uploadVideos,
+    };
+    if (page == null || videos.isEmpty && more == null && sort == null) {
+      return ChannelVideosTab(
+        videos: videos,
+        onVideoTap: play,
+        onVideoPointerDown: warm,
+      );
+    }
+    return RelatedVideosList(
+      videos: videos,
+      onVideoTap: play,
+      onVideoPointerDown: warm,
+      header: sort,
+      onMore: more,
+      loading: loading,
+      error: error,
+    );
+  }
+
   void _openVideo(BuildContext context, VideoItem video) {
     openWatch(context, ref, video);
   }
@@ -88,11 +203,18 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
               ? const Text('Không tìm thấy kênh')
               : source.isLoading
               ? const CircularProgressIndicator(color: Color(0xFFFF0033))
-              : TextButton(
-                  onPressed: () => ref
-                      .read(channelProvider(widget.channelId!).notifier)
-                      .loadChannel(widget.channelId!),
-                  child: const Text('Tải lại kênh'),
+              : SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      const Text('Không thể tải thông tin kênh.'),
+                      TextButton(
+                        onPressed: () => ref
+                            .read(channelProvider(widget.channelId!).notifier)
+                            .loadChannel(widget.channelId!),
+                        child: const Text('Thử lại'),
+                      ),
+                    ],
+                  ),
                 ),
         ),
       );
@@ -106,7 +228,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
         );
 
     return DefaultTabController(
-      length: 3,
+      length: ChannelTab.values.length,
       child: Scaffold(
         backgroundColor: const Color(0xFF0F0F0F),
         appBar: AppBar(
@@ -286,14 +408,16 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                                             remoteHint:
                                                 effectiveChannel.isSubscribed,
                                           );
-                                    } catch (_) {
+                                    } catch (e) {
                                       if (context.mounted) {
                                         ScaffoldMessenger.of(
                                           context,
                                         ).showSnackBar(
-                                          const SnackBar(
+                                          SnackBar(
                                             content: Text(
-                                              'Không thể cập nhật đăng ký.',
+                                              e is SubscriptionSyncException
+                                                  ? e.toString()
+                                                  : 'Không thể cập nhật đăng ký.',
                                             ),
                                           ),
                                         );
@@ -353,29 +477,19 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
             // once for every page, including the empty and About states.
             body: Padding(
               padding: EdgeInsets.only(top: _tabs.preferredSize.height),
-              child: TabBarView(
+              child: DiscoveryTabs(
+                onSelected: (i) {
+                  if (source != null &&
+                      (effectiveChannel.endpoints.isNotEmpty ||
+                          effectiveChannel.pages.isNotEmpty)) {
+                    ref
+                        .read(channelProvider(widget.channelId!).notifier)
+                        .selectTab(ChannelTab.values[i]);
+                  }
+                },
                 children: [
-                  ChannelHomeTab(
-                    videos: effectiveChannel.homeVideos.isNotEmpty
-                        ? effectiveChannel.homeVideos
-                        : effectiveChannel.uploadVideos,
-                    onVideoPointerDown: (v) => ref
-                        .read(playerProvider.notifier)
-                        .prefetchPointerDown(v.id),
-                    onVideoTap: (v) => _openVideo(context, v),
-                  ),
-                  ChannelVideosTab(
-                    videos: effectiveChannel.uploadVideos,
-                    onVideoPointerDown: (v) => ref
-                        .read(playerProvider.notifier)
-                        .prefetchPointerDown(v.id),
-                    onVideoTap: (v) => _openVideo(context, v),
-                  ),
-                  ChannelAboutTab(
-                    description: effectiveChannel.description,
-                    subscriberCountText: effectiveChannel.subscriberCountText,
-                    videosCountText: effectiveChannel.videosCountText,
-                  ),
+                  for (final tab in ChannelTab.values)
+                    _tab(tab, effectiveChannel, source),
                 ],
               ),
             ),

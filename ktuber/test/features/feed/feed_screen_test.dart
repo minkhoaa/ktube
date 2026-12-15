@@ -1,3 +1,4 @@
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,7 +16,7 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
-          feedProvider.overrideWith((ref) => testVideos),
+          feedProvider.overrideWith((ref) => FeedNotifier(({continuation}) async => const HomePage(items: testVideos))),
         ],
         child: const MaterialApp(home: Scaffold(body: FeedScreen())),
       ),

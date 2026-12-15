@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -62,7 +63,10 @@ Future<_Recorder> _mount(
   await tester.pumpWidget(
     ProviderScope(
       overrides: [
-        feedProvider.overrideWith((ref) => videos),
+        feedProvider.overrideWith(
+          (ref) =>
+              FeedNotifier(({continuation}) async => HomePage(items: videos)),
+        ),
         playerServiceProvider.overrideWithValue(player),
       ],
       child: MaterialApp(
@@ -183,7 +187,11 @@ void main() {
       ProviderScope(
         overrides: [
           feedProvider.overrideWith(
-            (_) => ++loads == 1 ? const [first] : pending.future,
+            (_) => FeedNotifier(
+              ({continuation}) async => HomePage(
+                items: ++loads == 1 ? const [first] : await pending.future,
+              ),
+            ),
           ),
           playerServiceProvider.overrideWithValue(player),
         ],

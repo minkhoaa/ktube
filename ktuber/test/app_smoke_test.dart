@@ -1,3 +1,4 @@
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -15,7 +16,13 @@ void main() {
     (tester) async {
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [feedProvider.overrideWith((ref) => [])],
+          overrides: [
+            feedProvider.overrideWith(
+              (ref) => FeedNotifier(
+                ({continuation}) async => const HomePage(items: []),
+              ),
+            ),
+          ],
           child: const KTuberApp(),
         ),
       );
@@ -41,7 +48,13 @@ void main() {
   ) async {
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [feedProvider.overrideWith((ref) => [])],
+        overrides: [
+          feedProvider.overrideWith(
+            (ref) => FeedNotifier(
+              ({continuation}) async => const HomePage(items: []),
+            ),
+          ),
+        ],
         child: const KTuberApp(),
       ),
     );

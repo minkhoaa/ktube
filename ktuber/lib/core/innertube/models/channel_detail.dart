@@ -1,4 +1,10 @@
 import 'video_item.dart';
+import 'paged_result.dart';
+import 'search_result_item.dart';
+
+enum ChannelTab { home, videos, shorts, playlists, about }
+
+typedef TabEndpoint = ({String browseId, String? params});
 
 class ChannelDetail {
   final String channelId;
@@ -12,6 +18,9 @@ class ChannelDetail {
   final List<VideoItem> uploadVideos;
   final List<VideoItem> shortsVideos;
   final bool isSubscribed;
+  final Map<ChannelTab, TabEndpoint> endpoints;
+  final Map<ChannelTab, PagedResult<SearchResultItem>> pages;
+  final List<BrowseChip> sorts;
 
   const ChannelDetail({
     required this.channelId,
@@ -25,6 +34,9 @@ class ChannelDetail {
     this.uploadVideos = const [],
     this.shortsVideos = const [],
     this.isSubscribed = false,
+    this.endpoints = const {},
+    this.pages = const {},
+    this.sorts = const [],
   });
 
   ChannelDetail copyWith({
@@ -39,6 +51,9 @@ class ChannelDetail {
     List<VideoItem>? uploadVideos,
     List<VideoItem>? shortsVideos,
     bool? isSubscribed,
+    Map<ChannelTab, TabEndpoint>? endpoints,
+    Map<ChannelTab, PagedResult<SearchResultItem>>? pages,
+    List<BrowseChip>? sorts,
   }) {
     return ChannelDetail(
       channelId: channelId ?? this.channelId,
@@ -52,6 +67,9 @@ class ChannelDetail {
       uploadVideos: uploadVideos ?? this.uploadVideos,
       shortsVideos: shortsVideos ?? this.shortsVideos,
       isSubscribed: isSubscribed ?? this.isSubscribed,
+      endpoints: endpoints ?? this.endpoints,
+      pages: pages ?? this.pages,
+      sorts: sorts ?? this.sorts,
     );
   }
 }

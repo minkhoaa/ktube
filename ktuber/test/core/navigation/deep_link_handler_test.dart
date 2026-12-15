@@ -84,7 +84,9 @@ void main() {
           final body = jsonDecode(request.body);
           requests.add(body['url'] ?? body['browseId']);
           return http.Response(
-            '{"endpoint":{"browseEndpoint":{"browseId":"UC123"}}}',
+            body['url'] != null
+                ? '{"endpoint":{"browseEndpoint":{"browseId":"UC123"}}}'
+                : '{"metadata":{"channelMetadataRenderer":{"title":"Channel"}}}',
             200,
           );
         }),

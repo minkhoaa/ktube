@@ -1,3 +1,4 @@
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ktuber/core/player/android_media3_backend.dart';
@@ -13,7 +14,7 @@ import 'package:ktuber/features/settings/providers/settings_provider.dart';
 
 void main() {
   testWidgets('light and system preferences reach MaterialApp', (t) async {
-    final scope = ProviderContainer(overrides: [feedProvider.overrideWith((_) => [])]);
+    final scope = ProviderContainer(overrides: [feedProvider.overrideWith((_) => FeedNotifier(({continuation}) async => const HomePage(items: [])))]);
     addTearDown(scope.dispose);
     await t.pumpWidget(UncontrolledProviderScope(container: scope, child: const KTuberApp()));
     final settings = scope.read(settingsProvider.notifier);

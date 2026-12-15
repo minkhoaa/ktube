@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
-import 'package:ktuber/core/innertube/models/search_filter.dart';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/stream_manifest.dart';
 import 'package:ktuber/core/innertube/models/user_playlist.dart';
@@ -53,11 +53,15 @@ class _TopicClient extends InnertubeClient {
   final responses = <String, Completer<List<VideoItem>>>{};
 
   @override
-  Future<List<VideoItem>> search(
-    String query, {
-    String? continuation,
-    SearchFilter? filter,
-  }) => (responses[query] = Completer<List<VideoItem>>()).future;
+  Future<HomePage> getHomeFeedPage({String? continuation}) async => HomePage(
+    items: continuation == null
+        ? const [_recorded, _stream]
+        : await (responses[continuation] = Completer<List<VideoItem>>()).future,
+    chips: const [
+      (label: 'Âm nhạc', token: 'Âm nhạc'),
+      (label: 'Tin tức', token: 'Tin tức'),
+    ],
+  );
 }
 
 Widget _home({
@@ -67,7 +71,14 @@ Widget _home({
   bool reduceMotion = false,
 }) => ProviderScope(
   overrides: [
-    feedProvider.overrideWith((ref) => loading ?? const [_recorded, _stream]),
+    if (client == null)
+      feedProvider.overrideWith(
+        (ref) => FeedNotifier(
+          ({continuation}) async => HomePage(
+            items: loading == null ? const [_recorded, _stream] : await loading,
+          ),
+        ),
+      ),
     if (client != null) innertubeClientProvider.overrideWithValue(client),
     localPlaylistsStoreProvider.overrideWithValue(_Playlists()),
   ],
@@ -117,8 +128,8 @@ void main() {
         );
         expect(chip.height, greaterThanOrEqualTo(44.0));
         expect(find.byTooltip('Tìm kiếm'), findsOneWidget);
-        expect(find.byTooltip('Thông báo'), findsOneWidget);
-        expect(find.byTooltip('Truyền'), findsOneWidget);
+        expect(find.byTooltip('Cài đặt'), findsOneWidget);
+        expect(find.byTooltip('Thịnh hành'), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
       });
     }
@@ -167,22 +178,18 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets(
-    'Cast and notifications explain availability instead of doing nothing',
-    (tester) async {
-      await tester.pumpWidget(_home());
-      await tester.pump();
-      for (final icon in [Icons.cast, Icons.notifications_outlined]) {
-        await tester.tap(find.byIcon(icon));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
-        expect(find.textContaining('chưa được hỗ trợ.'), findsOneWidget);
-        await tester.pump(const Duration(seconds: 5));
-        await tester.pump(const Duration(milliseconds: 300));
-      }
-      await tester.pumpWidget(const SizedBox());
-    },
-  );
+  testWidgets('Home replaces placeholder actions with working shortcuts', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_home());
+    await tester.pump();
+    expect(find.byIcon(Icons.cast), findsNothing);
+    expect(find.byIcon(Icons.notifications_outlined), findsNothing);
+    await tester.tap(find.byTooltip('Cài đặt'));
+    await tester.pumpAndSettle();
+    expect(find.byType(FeedScreen), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets(
     'Video menu routes the selected ID to playlist and muxed/audio picker',

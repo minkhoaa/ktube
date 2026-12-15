@@ -5,6 +5,8 @@ import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/audio_track.dart';
 import '../../../core/innertube/models/caption_track.dart';
 import '../../../core/innertube/models/video_item.dart';
+import '../../../core/innertube/models/paged_result.dart';
+import '../../../core/innertube/models/watch_next_response.dart';
 import '../../../core/player/ktuber_player_service.dart';
 import '../../../core/player/pip_controller.dart';
 import '../../../core/player/playback_queue.dart';
@@ -957,8 +959,31 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       }
       state = state.copyWith(watchNextData: watchNext);
       _maybePrefetchAutoNext();
-    } catch (_) {
-      // Non-fatal: playback continues even if /next metadata fails.
+    } catch (e) {
+      if (!mounted || generation != _playGeneration || state.currentVideo?.id != videoId) return;
+      state = state.copyWith(watchNextData: WatchNextResponse(videoId: videoId, title: '', description: '',
+        channelId: '', channelTitle: '', relatedError: e.toString()));
+    }
+  }
+
+  Future<void> loadMoreRelated() async {
+    final current = state.watchNextData;
+    if (current == null || current.loadingRelated || state.currentVideo?.id != current.videoId) return;
+    final token = current.relatedContinuationToken;
+    if (token == null && current.relatedError == null) return;
+    final generation = _playGeneration;
+    state = state.copyWith(watchNextData: current.withRelated(loading: true));
+    if (token == null) return _loadWatchNextInBackground(current.videoId, generation);
+    try {
+      final next = await _innertubeClient.getRelatedVideosPage(current.videoId, continuation: token);
+      if (!mounted || generation != _playGeneration || state.currentVideo?.id != current.videoId) return;
+      final page = PagedResult(items: current.relatedVideos, continuationToken: token).append(next, (v) => v.id);
+      state = state.copyWith(watchNextData: current.withRelated(page: page));
+      _maybePrefetchAutoNext();
+    } catch (e) {
+      if (mounted && generation == _playGeneration && state.currentVideo?.id == current.videoId) {
+        state = state.copyWith(watchNextData: current.withRelated(error: e.toString()));
+      }
     }
   }
 

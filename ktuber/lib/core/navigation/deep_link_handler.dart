@@ -23,7 +23,11 @@ class DeepLinkHandler {
   void receive(Object? raw) {
     if (raw is! String || _links.isClosed) return;
     final link = parseYouTubeUrl(raw);
-    if (link != null) _links.add(link);
+    if (link != null) open(link);
+  }
+
+  void open(YouTubeLink link) {
+    if (!_links.isClosed) _links.add(link);
   }
 
   void dispose() => _links.close();

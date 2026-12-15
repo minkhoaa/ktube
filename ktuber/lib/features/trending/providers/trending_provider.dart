@@ -1,70 +1,105 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/innertube_client.dart';
+import '../../../core/innertube/models/paged_result.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../player/providers/player_provider.dart';
 
 class TrendingState {
-  final List<VideoItem> trendingVideos;
-  final List<VideoItem> musicChartsVideos;
+  final Map<TrendingTab, PagedResult<VideoItem>> pages;
+  final TrendingTab tab;
   final String currentCountry;
   final bool isLoading;
+  final bool isLoadingMore;
   final String? errorMessage;
 
   const TrendingState({
-    this.trendingVideos = const [],
-    this.musicChartsVideos = const [],
+    this.pages = const {},
+    this.tab = TrendingTab.now,
     this.currentCountry = 'VN',
     this.isLoading = false,
+    this.isLoadingMore = false,
     this.errorMessage,
   });
 
-  TrendingState copyWith({
-    List<VideoItem>? trendingVideos,
-    List<VideoItem>? musicChartsVideos,
-    String? currentCountry,
-    bool? isLoading,
-    String? errorMessage,
-  }) {
-    return TrendingState(
-      trendingVideos: trendingVideos ?? this.trendingVideos,
-      musicChartsVideos: musicChartsVideos ?? this.musicChartsVideos,
-      currentCountry: currentCountry ?? this.currentCountry,
-      isLoading: isLoading ?? this.isLoading,
-      errorMessage: errorMessage ?? this.errorMessage,
-    );
-  }
+  List<VideoItem> get trendingVideos => pages[TrendingTab.now]?.items ?? [];
+  List<VideoItem> get musicChartsVideos =>
+      pages[TrendingTab.music]?.items ?? [];
 }
 
 class TrendingNotifier extends StateNotifier<TrendingState> {
   final InnertubeClient _client;
-
+  int _generation = 0;
   TrendingNotifier({required InnertubeClient client})
-      : _client = client,
-        super(const TrendingState()) {
+    : _client = client,
+      super(const TrendingState()) {
     loadTrending();
   }
 
-  Future<void> loadTrending({String? country}) async {
-    final targetCountry = country ?? state.currentCountry;
-    state = state.copyWith(isLoading: true, currentCountry: targetCountry);
+  Future<void> loadTrending({
+    String? country,
+    TrendingTab? tab,
+    bool more = false,
+  }) async {
+    final region = country ?? state.currentCountry;
+    final category = tab ?? state.tab;
+    final pages = region == state.currentCountry
+        ? state.pages
+        : <TrendingTab, PagedResult<VideoItem>>{};
+    final previous = pages[category];
+    if (more &&
+        (previous?.continuationToken == null ||
+            state.isLoadingMore ||
+            state.isLoading)) {
+      return;
+    }
+    final generation = ++_generation;
+    if (tab != null && previous != null && !more) {
+      state = TrendingState(
+        currentCountry: region,
+        tab: category,
+        pages: pages,
+      );
+      return;
+    }
+    state = TrendingState(
+      currentCountry: region,
+      tab: category,
+      pages: pages,
+      isLoading: !more,
+      isLoadingMore: more,
+    );
     try {
-      final videos = await _client.getHomeFeed();
-      state = state.copyWith(
-        trendingVideos: videos,
-        musicChartsVideos: videos.reversed.toList(),
-        isLoading: false,
+      final page = await _client.getTrendingPage(
+        country: region,
+        tab: category,
+        continuation: more ? previous!.continuationToken : null,
+      );
+      if (!mounted || generation != _generation) return;
+      state = TrendingState(
+        currentCountry: region,
+        tab: category,
+        pages: {
+          ...pages,
+          category: more ? previous!.append(page, (v) => v.id) : page,
+        },
       );
     } catch (e) {
-      state = state.copyWith(isLoading: false, errorMessage: e.toString());
+      if (mounted && generation == _generation) {
+        state = TrendingState(
+          currentCountry: region,
+          tab: category,
+          pages: pages,
+          errorMessage: e.toString(),
+        );
+      }
     }
   }
 
-  void setCountry(String country) {
-    loadTrending(country: country);
-  }
+  void setCountry(String country) => loadTrending(country: country);
+  Future<void> loadMore() => loadTrending(more: true);
 }
 
-final trendingProvider = StateNotifierProvider<TrendingNotifier, TrendingState>((ref) {
-  final client = ref.watch(innertubeClientProvider);
-  return TrendingNotifier(client: client);
-});
+final trendingProvider =
+    StateNotifierProvider.autoDispose<TrendingNotifier, TrendingState>(
+      (ref) => TrendingNotifier(client: ref.watch(innertubeClientProvider)),
+    );

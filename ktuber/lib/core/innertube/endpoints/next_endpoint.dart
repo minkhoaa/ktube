@@ -1,4 +1,4 @@
-import '../models/video_item.dart';
+import 'discovery_endpoint.dart';
 import '../models/watch_next_response.dart';
 import '../models/comment_thread.dart';
 
@@ -18,8 +18,9 @@ class NextEndpoint {
     String? commentContinuationToken;
     int? commentCount;
     bool commentsDisabled = false;
-    final List<VideoItem> relatedVideos = [];
-    final Set<String> seenRelatedIds = {};
+    final related = DiscoveryEndpoint.parse(
+      json['contents']?['twoColumnWatchNextResults']?['secondaryResults']?['secondaryResults']?['results'],
+    );
 
     try {
       final results =
@@ -102,7 +103,9 @@ class NextEndpoint {
                   final msg = _extractText(subItem['messageRenderer']?['text']);
                   if (msg != null &&
                       (msg.toLowerCase().contains('comments are turned off') ||
-                          msg.toLowerCase().contains('tắt tính năng bình luận'))) {
+                          msg.toLowerCase().contains(
+                            'tắt tính năng bình luận',
+                          ))) {
                     commentsDisabled = true;
                   }
                 }
@@ -115,7 +118,8 @@ class NextEndpoint {
                 continuations.isNotEmpty &&
                 continuations.first is Map) {
               commentContinuationToken ??=
-                  (continuations.first as Map)['nextContinuationData']?['continuation']
+                  (continuations.first
+                          as Map)['nextContinuationData']?['continuation']
                       as String?;
             }
             if (commentContinuationToken == null && contents != null) {
@@ -167,7 +171,8 @@ class NextEndpoint {
                     sec['itemSectionRenderer']?['contents'] as List?;
                 if (secContents == null) continue;
                 for (final sub in secContents) {
-                  if (sub is Map && sub.containsKey('continuationItemRenderer')) {
+                  if (sub is Map &&
+                      sub.containsKey('continuationItemRenderer')) {
                     commentContinuationToken =
                         sub['continuationItemRenderer']?['continuationEndpoint']?['continuationCommand']?['token']
                             as String?;
@@ -179,14 +184,6 @@ class NextEndpoint {
             }
           }
         }
-      }
-
-      // Related Videos: supports both legacy compactVideoRenderer AND YouTube 2026 lockupViewModel
-      final secondaryResults =
-          json['contents']?['twoColumnWatchNextResults']?['secondaryResults']?['secondaryResults']?['results']
-              as List?;
-      if (secondaryResults != null) {
-        _extractRelatedItems(secondaryResults, relatedVideos, seenRelatedIds);
       }
     } catch (_) {}
 
@@ -248,7 +245,8 @@ class NextEndpoint {
       subscriberCountText: subscriberCountText,
       viewCount: viewCount,
       publishDateText: publishDateText,
-      relatedVideos: relatedVideos,
+      relatedVideos: related.videos,
+      relatedContinuationToken: related.continuationToken,
       commentContinuationToken: commentContinuationToken,
       commentCount: commentCount,
       commentsDisabled: commentsDisabled,
@@ -292,80 +290,6 @@ class NextEndpoint {
       chapters.add(VideoChapter(title: match[2]!.trim(), start: start));
     }
     return chapters.length >= 2 ? chapters : const [];
-  }
-
-  static void _extractRelatedItems(
-    List items,
-    List<VideoItem> out,
-    Set<String> seenIds,
-  ) {
-    for (final raw in items) {
-      if (raw is! Map) continue;
-
-      if (raw.containsKey('compactVideoRenderer') &&
-          raw['compactVideoRenderer'] is Map) {
-        final renderer = Map<String, dynamic>.from(
-          raw['compactVideoRenderer'] as Map,
-        );
-        final id = renderer['videoId'] as String? ?? '';
-        if (id.isNotEmpty && seenIds.add(id)) {
-          final relTitle = _extractText(renderer['title']) ?? '';
-          final relAuthor =
-              _extractText(renderer['shortBylineText']) ??
-              _extractText(renderer['longBylineText']) ??
-              '';
-          final relDuration = _extractText(renderer['lengthText']) ?? '';
-          String relThumb = '';
-          final thumbs = renderer['thumbnail']?['thumbnails'] as List?;
-          if (thumbs != null && thumbs.isNotEmpty && thumbs.last is Map) {
-            relThumb = (thumbs.last as Map)['url'] as String? ?? '';
-          }
-          final relViews =
-              _extractText(renderer['viewCountText']) ??
-              _extractText(renderer['shortViewCountText']);
-          final relPublished = _extractText(renderer['publishedTimeText']);
-          String? relChannelId;
-          final bylineRuns =
-              (renderer['shortBylineText']?['runs'] ??
-                      renderer['longBylineText']?['runs'])
-                  as List?;
-          if (bylineRuns != null &&
-              bylineRuns.isNotEmpty &&
-              bylineRuns.first is Map) {
-            relChannelId =
-                (bylineRuns.first as Map)['navigationEndpoint']?['browseEndpoint']?['browseId']
-                    as String?;
-          }
-          out.add(
-            VideoItem(
-              id: id,
-              title: relTitle,
-              author: relAuthor,
-              duration: relDuration,
-              thumbnailUrl: relThumb,
-              viewCount: relViews,
-              publishedTime: relPublished,
-              channelId: relChannelId,
-            ),
-          );
-        }
-      } else if (raw.containsKey('lockupViewModel') &&
-          raw['lockupViewModel'] is Map) {
-        final video = VideoItem.tryFromLockupViewModel(
-          Map<String, dynamic>.from(raw['lockupViewModel'] as Map),
-        );
-        if (video != null && video.id.isNotEmpty && seenIds.add(video.id)) {
-          out.add(video);
-        }
-      } else if (raw.containsKey('itemSectionRenderer') &&
-          raw['itemSectionRenderer'] is Map) {
-        final nested =
-            (raw['itemSectionRenderer'] as Map)['contents'] as List?;
-        if (nested != null) {
-          _extractRelatedItems(nested, out, seenIds);
-        }
-      }
-    }
   }
 
   static List<CommentThread> parseCommentsJson(Map<String, dynamic> json) {
@@ -473,7 +397,8 @@ class NextEndpoint {
           }
 
           // New WEB commentViewModel + entityBatchUpdate
-          final commentVm = thread['commentViewModel']?['commentViewModel'] as Map?;
+          final commentVm =
+              thread['commentViewModel']?['commentViewModel'] as Map?;
           final commentKey = commentVm?['commentKey'] as String?;
           if (commentKey != null && entityByKey.containsKey(commentKey)) {
             final entity = entityByKey[commentKey]!;
@@ -531,7 +456,10 @@ class NextEndpoint {
       if (obj['runs'] is List) {
         final runs = obj['runs'] as List;
         return runs
-            .map((r) => (r is Map && r['text'] != null) ? r['text'].toString() : '')
+            .map(
+              (r) =>
+                  (r is Map && r['text'] != null) ? r['text'].toString() : '',
+            )
             .join();
       }
     }

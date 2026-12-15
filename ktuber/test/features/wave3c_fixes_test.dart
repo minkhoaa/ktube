@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -876,7 +877,7 @@ void main() {
         (ref) => _StaticTrendingNotifier(
           const TrendingState(
             currentCountry: 'VN',
-            trendingVideos: [
+            pages: {TrendingTab.now: PagedResult(items: [
               VideoItem(
                 id: 'tr_vid_1',
                 title: 'Trending Clip #1',
@@ -884,8 +885,8 @@ void main() {
                 duration: '6:00',
                 thumbnailUrl: '',
               ),
-            ],
-            musicChartsVideos: [
+            ]),
+            TrendingTab.music: PagedResult(items: [
               VideoItem(
                 id: 'mc_vid_1',
                 title: 'Music Chart #1',
@@ -893,7 +894,7 @@ void main() {
                 duration: '3:30',
                 thumbnailUrl: '',
               ),
-            ],
+            ])},
           ),
         ),
       );
@@ -1244,6 +1245,8 @@ class _StaticHistoryNotifier extends StateNotifier<HistoryState>
 class _StaticTrendingNotifier extends StateNotifier<TrendingState>
     implements TrendingNotifier {
   _StaticTrendingNotifier(super.state);
+  @override
+  Future<void> loadTrending({String? country, TrendingTab? tab, bool more = false}) async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

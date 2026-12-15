@@ -5,6 +5,9 @@ import '../../player/presentation/widgets/related_videos_list.dart';
 import '../../player/presentation/watch_navigation.dart';
 import '../../player/providers/player_provider.dart';
 import '../providers/trending_provider.dart';
+import '../../../core/innertube/models/paged_result.dart';
+import '../../feed/presentation/widgets/discovery_tabs.dart';
+import '../../feed/presentation/widgets/pagination.dart';
 
 class TrendingScreen extends ConsumerWidget {
   const TrendingScreen({super.key});
@@ -115,94 +118,106 @@ class TrendingScreen extends ConsumerWidget {
         ),
         body: SafeArea(
           top: false,
-          child: TabBarView(
+          child: DiscoveryTabs(
+            onSelected: (i) => ref
+                .read(trendingProvider.notifier)
+                .loadTrending(tab: TrendingTab.values[i]),
             children: [
-              for (final entry in [
-                trendingState.trendingVideos,
-                trendingState.musicChartsVideos,
-              ])
-                if (trendingState.isLoading)
-                  const Center(
-                    child: CircularProgressIndicator(color: Color(0xffff0033)),
-                  )
-                else if (entry.isEmpty)
-                  Center(
-                    child: Text(
-                      trendingState.errorMessage == null
-                          ? 'Chưa có video'
-                          : 'Không thể tải video.',
-                      style: const TextStyle(color: Color(0xffaaaaaa)),
-                    ),
-                  )
-                else
-                  ListView.separated(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 8, 28),
-                    itemCount: entry.length + 1,
-                    separatorBuilder: (_, _) => const SizedBox(height: 14),
-                    itemBuilder: (context, i) {
-                      // The provider only supplies home feed order and its reverse.
-                      if (i == 0) {
-                        return const Text(
-                          'Thứ tự gợi ý từ Trang chủ, không phải bảng xếp hạng theo quốc gia.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: Color(0xffaaaaaa),
-                          ),
-                        );
+              for (final tab in TrendingTab.values)
+                Builder(
+                  builder: (context) {
+                    final page = trendingState.pages[tab];
+                    final active = tab == trendingState.tab;
+                    final error = active ? trendingState.errorMessage : null;
+                    if (page == null) {
+                      if (error == null) {
+                        return const Center(child: CircularProgressIndicator());
                       }
-                      final item = entry[i - 1];
-                      return Stack(
-                        children: [
-                          RelatedVideoTile(
-                            item: item,
-                            onTap: () => _openVideo(context, ref, item),
-                            onPointerDown: () => ref
-                                .read(playerProvider.notifier)
-                                .prefetchPointerDown(item.id),
+                      return Center(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            children: [
+                              Text(
+                                'Không thể tải bảng xếp hạng tại ${trendingState.currentCountry}.',
+                              ),
+                              TextButton(
+                                onPressed: () => ref
+                                    .read(trendingProvider.notifier)
+                                    .loadTrending(),
+                                child: const Text('Thử lại'),
+                              ),
+                            ],
                           ),
-                          Positioned(
-                            top: 4,
-                            left: 4,
-                            child: IgnorePointer(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: i <= 3
-                                      ? const Color(0xffcc0000)
-                                      : const Color(0xd1000000),
-                                  borderRadius: BorderRadius.circular(5),
-                                ),
-                                child: Text(
-                                  '#$i',
-                                  style: const TextStyle(
-                                    fontFeatures: [
-                                      FontFeature.tabularFigures(),
-                                    ],
-                                    color: Colors.white,
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 12,
+                        ),
+                      );
+                    }
+                    final more = active && page.continuationToken != null
+                        ? ref.read(trendingProvider.notifier).loadMore
+                        : null;
+                    return PageScroll(
+                      onMore: error == null ? more : null,
+                      child: ListView.separated(
+                        key: PageStorageKey((
+                          tab,
+                          trendingState.currentCountry,
+                        )),
+                        padding: const EdgeInsets.fromLTRB(12, 12, 8, 28),
+                        itemCount: page.items.length + (more == null ? 0 : 1),
+                        separatorBuilder: (_, _) => const SizedBox(height: 14),
+                        itemBuilder: (context, index) {
+                          if (index == page.items.length) {
+                            return PageFooter(
+                              loading: trendingState.isLoadingMore,
+                              error: error,
+                              onMore: more!,
+                            );
+                          }
+                          final i = index + 1;
+                          final item = page.items[index];
+                          return Stack(
+                            children: [
+                              RelatedVideoTile(
+                                item: item,
+                                onTap: () => _openVideo(context, ref, item),
+                                onPointerDown: () => ref
+                                    .read(playerProvider.notifier)
+                                    .prefetchPointerDown(item.id),
+                              ),
+                              Positioned(
+                                top: 4,
+                                left: 4,
+                                child: IgnorePointer(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 6,
+                                      vertical: 3,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: i <= 3
+                                          ? const Color(0xffcc0000)
+                                          : const Color(0xd1000000),
+                                      borderRadius: BorderRadius.circular(5),
+                                    ),
+                                    child: Text(
+                                      '#$i',
+                                      style: const TextStyle(
+                                        fontFeatures: [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                        color: Colors.white,
+                                        fontWeight: FontWeight.w600,
+                                        fontSize: 12,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-              for (final category in ['Trò chơi', 'Phim ảnh'])
-                Center(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      'Chưa có nguồn dữ liệu riêng cho $category.',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(color: Color(0xffaaaaaa)),
-                    ),
-                  ),
+                            ],
+                          );
+                        },
+                      ),
+                    );
+                  },
                 ),
             ],
           ),

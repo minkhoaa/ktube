@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/download/ktuber_downloader_service.dart';
 import '../../../../core/innertube/models/subscribed_channel.dart';
 import '../../../../core/innertube/models/video_item.dart';
+import '../../feed/presentation/widgets/pagination.dart';
 import '../../../../core/player/pip_controller.dart';
 import '../../../../core/player/system_player.dart';
 import '../../../../core/innertube/models/caption_track.dart';
@@ -789,7 +790,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
           children: [
             if (video != null)
               Expanded(
-                child: CustomScrollView(
+                child: PageScroll(onMore: watchNext?.relatedContinuationToken != null && watchNext?.relatedError == null
+                    ? () => ref.read(playerProvider.notifier).loadMoreRelated() : null,
+                  child: CustomScrollView(
                   key: PageStorageKey('watch-${video.id}'),
                   controller: _scrollController,
                   slivers: [
@@ -861,7 +864,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                             ),
                           );
                         },
-                        onSubscribe: () {
+                        onSubscribe: () async {
                           if (resolvedChannelId == null ||
                               resolvedChannelId.isEmpty) {
                             return;
@@ -872,15 +875,17 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                               : (video.author.isNotEmpty
                                     ? video.author
                                     : 'Kênh YouTube');
-                          ref
-                              .read(localSubscribedIdsProvider.notifier)
-                              .toggleSubscribe(
+                          try {
+                            await ref.read(localSubscribedIdsProvider.notifier).toggleSubscribe(
                                 SubscribedChannel(
                                   channelId: resolvedChannelId,
                                   title: channelTitle,
                                   avatarUrl: watchNext?.channelAvatarUrl,
                                 ),
                               );
+                          } catch (e) {
+                            if (context.mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e is SubscriptionSyncException ? e.toString() : 'Không thể cập nhật đăng ký.')));
+                          }
                         },
                         onBackgroundPlay: () async {
                           final player = ref.read(playerProvider.notifier);
@@ -1030,8 +1035,11 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                         },
                       ),
                     ],
+                    if (watchNext != null && (watchNext.relatedContinuationToken != null || watchNext.loadingRelated || watchNext.relatedError != null))
+                      SliverToBoxAdapter(child: PageFooter(loading: watchNext.loadingRelated,
+                        error: watchNext.relatedError, onMore: () => ref.read(playerProvider.notifier).loadMoreRelated())),
                   ],
-                ),
+                )),
               ),
           ],
         ),

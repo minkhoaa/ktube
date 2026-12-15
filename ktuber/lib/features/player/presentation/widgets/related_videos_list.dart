@@ -5,6 +5,7 @@ import '../../../../core/innertube/models/video_item.dart';
 import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
 import 'queue_bottom_sheet.dart';
+import '../../../feed/presentation/widgets/pagination.dart';
 
 enum _VideoAction { save, copyLink, next, queue }
 
@@ -276,7 +277,15 @@ class RelatedVideosList extends StatelessWidget {
   final ValueChanged<VideoItem>? onVideoPointerDown;
   final EdgeInsetsGeometry padding;
 
+  final VoidCallback? onMore;
+  final bool loading;
+  final String? error;
+  final Widget? header;
   const RelatedVideosList({
+    this.onMore,
+    this.loading = false,
+    this.error,
+    this.header,
     super.key,
     required this.videos,
     required this.onVideoTap,
@@ -286,24 +295,34 @@ class RelatedVideosList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (videos.isEmpty) {
+    if (videos.isEmpty && onMore == null && header == null) {
       return const SizedBox.shrink();
     }
-
-    return ListView.separated(
-      padding: padding,
-      itemCount: videos.length,
-      separatorBuilder: (context, index) => const SizedBox(height: 12),
-      itemBuilder: (context, index) {
-        final item = videos[index];
-        return RelatedVideoTile(
-          item: item,
-          onTap: () => onVideoTap(item),
-          onPointerDown: onVideoPointerDown == null
-              ? null
-              : () => onVideoPointerDown!(item),
-        );
-      },
+    return PageScroll(
+      onMore: error == null ? onMore : null,
+      child: ListView.separated(
+        padding: padding,
+        itemCount:
+            videos.length + (header == null ? 0 : 1) + (onMore == null ? 0 : 1),
+        separatorBuilder: (context, index) => const SizedBox(height: 12),
+        itemBuilder: (context, index) {
+          if (header != null) {
+            if (index == 0) return header!;
+            index--;
+          }
+          if (index == videos.length) {
+            return PageFooter(loading: loading, error: error, onMore: onMore!);
+          }
+          final item = videos[index];
+          return RelatedVideoTile(
+            item: item,
+            onTap: () => onVideoTap(item),
+            onPointerDown: onVideoPointerDown == null
+                ? null
+                : () => onVideoPointerDown!(item),
+          );
+        },
+      ),
     );
   }
 }

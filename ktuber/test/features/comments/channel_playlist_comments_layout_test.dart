@@ -107,6 +107,9 @@ void main() {
         height: 240,
         scale: 1.6,
       );
+      expect(find.text('Shorts', skipOffstage: false), findsOneWidget);
+      expect(find.text('Danh sách phát', skipOffstage: false), findsOneWidget);
+      expect(find.text(video.title), findsNothing);
       await t.tap(find.text('Mô tả đầy đủ'));
       await t.pumpAndSettle();
       expect(find.text('Mô tả đầy đủ').hitTestable(), findsOneWidget);

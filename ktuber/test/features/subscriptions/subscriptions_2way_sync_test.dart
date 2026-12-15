@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/subscribed_channel.dart';
-import 'package:ktuber/core/innertube/models/video_item.dart';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
+import 'package:ktuber/core/innertube/endpoints/discovery_endpoint.dart';
+import 'package:ktuber/core/innertube/models/channel_detail.dart';
 import 'package:ktuber/core/storage/local_subscriptions_store.dart';
 import 'package:ktuber/features/subscriptions/providers/subscriptions_provider.dart';
 
@@ -103,10 +105,20 @@ class _FakeClient extends InnertubeClient {
   bool get isAuthenticated => authenticated;
 
   @override
-  Future<List<VideoItem>> getHomeFeed({String? continuation}) async => [];
+  Future<DiscoveryPage> getChannelTabPage(
+    String channelId, {
+    ChannelTab tab = ChannelTab.videos,
+    String? params,
+    String? continuation,
+  }) async => const DiscoveryPage(items: []);
 
   @override
-  Future<List<SubscribedChannel>> fetchSubscribedChannels() async => const [
-    SubscribedChannel(channelId: 'UC_remote', title: 'Remote Channel'),
-  ];
+  Future<SubscriptionsPage> getSubscriptionsFeedPage({
+    String? continuation,
+  }) async => const SubscriptionsPage(
+    items: [],
+    channels: [
+      SubscribedChannel(channelId: 'UC_remote', title: 'Remote Channel'),
+    ],
+  );
 }

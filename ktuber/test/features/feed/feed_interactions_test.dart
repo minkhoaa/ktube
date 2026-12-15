@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
-import 'package:ktuber/core/innertube/models/search_filter.dart';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
@@ -13,6 +13,8 @@ import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
 import 'package:ktuber/main.dart';
+import 'package:ktuber/core/innertube/models/channel_detail.dart';
+import 'package:ktuber/features/channel/presentation/channel_screen.dart';
 
 const _a = VideoItem(
   id: 'a',
@@ -30,6 +32,11 @@ const _b = VideoItem(
 );
 
 class _Client extends InnertubeClient {
+  String? next;
+  bool showMusic = true;
+  @override
+  Future<ChannelDetail> fetchChannel(String channelId) async =>
+      ChannelDetail(channelId: channelId, title: 'Creator');
   final requests = <String, List<Completer<List<VideoItem>>>>{};
   Future<List<VideoItem>> _enqueue(String label) {
     final pending = Completer<List<VideoItem>>();
@@ -38,14 +45,16 @@ class _Client extends InnertubeClient {
   }
 
   @override
-  Future<List<VideoItem>> getHomeFeed({String? continuation}) =>
-      _enqueue('Home');
-  @override
-  Future<List<VideoItem>> search(
-    String query, {
-    String? continuation,
-    SearchFilter? filter,
-  }) => _enqueue(query);
+  Future<HomePage> getHomeFeedPage({String? continuation}) async {
+    final items = await _enqueue(continuation ?? 'Home');
+    return HomePage(
+      items: items,
+      continuationToken: next,
+      chips: showMusic
+          ? const [(label: 'Âm nhạc', token: 'Âm nhạc')]
+          : const [],
+    );
+  }
 }
 
 class _Spy extends StateNotifier<KtuberPlayerState> implements PlayerNotifier {
@@ -108,6 +117,85 @@ Future<void> _select(WidgetTester t, String label) async {
 }
 
 void main() {
+  testWidgets('Near end loads once and retries a failed page in place', (
+    t,
+  ) async {
+    final (client, _) = await _start(t);
+    client.next = 'page-two';
+    client.requests['Home']!.single.complete(
+      List.generate(
+        6,
+        (i) => VideoItem(
+          id: 'row$i',
+          title: 'Row $i',
+          author: '',
+          duration: '',
+          thumbnailUrl: '',
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    final position = t
+        .widget<ListView>(find.byType(ListView))
+        .controller!
+        .position;
+    position.jumpTo(position.maxScrollExtent * .85);
+    await t.pump();
+    position.jumpTo(position.maxScrollExtent);
+    await t.pump();
+    expect(client.requests['page-two'], hasLength(1));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    client.requests['page-two']!.single.completeError(StateError('offline'));
+    await t.pumpAndSettle();
+    expect(find.text('Row 5'), findsOneWidget);
+    await t.tap(find.text('Thử lại'));
+    client.next = null;
+    client.requests['page-two']!.last.complete([_b]);
+    await t.pumpAndSettle();
+    expect(find.text(_b.title), findsOneWidget);
+    expect(client.requests['Home'], hasLength(1));
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'Avatar and author open the channel; Not interested supports undo',
+    (t) async {
+      final (client, spy) = await _start(t);
+      const creator = VideoItem(
+        id: 'c',
+        title: 'Clip',
+        author: 'Author',
+        channelId: 'UC1',
+        duration: '',
+        thumbnailUrl: '',
+      );
+      client.requests['Home']!.single.complete([creator]);
+      await t.pumpAndSettle();
+      for (final target in ['A', 'Author']) {
+        await t.tap(find.text(target));
+        await t.pumpAndSettle();
+        expect(
+          t.widget<ChannelScreen>(find.byType(ChannelScreen)).channelId,
+          'UC1',
+        );
+        await t.pageBack();
+        await t.pumpAndSettle();
+      }
+      await t.tap(find.byIcon(Icons.more_vert));
+      await t.pumpAndSettle();
+      expect(find.text('Đi tới kênh'), findsOneWidget);
+      await t.tap(find.text('Không quan tâm'));
+      await t.pumpAndSettle();
+      expect(find.text(creator.title), findsNothing);
+      await t.tap(find.text('Hoàn tác'));
+      await t.pumpAndSettle();
+      expect(find.text(creator.title), findsOneWidget);
+      expect(spy.played, isEmpty);
+      expect(spy.down, isEmpty);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('Home offline Retry stays above the miniplayer in landscape', (
     t,
   ) async {
@@ -132,6 +220,7 @@ void main() {
     );
     client.requests['Home']!.single.completeError(StateError('offline'));
     await t.pumpAndSettle();
+    expect(find.text('Xem video đã tải xuống'), findsOneWidget);
     final retry = find.widgetWithText(FilledButton, 'Thử lại');
     final scroll = find
         .ancestor(of: retry, matching: find.byType(SingleChildScrollView))
@@ -155,6 +244,7 @@ void main() {
   for (final label in ['Home', 'Âm nhạc', 'Trực tiếp']) {
     testWidgets('Empty $label allows reloading the current topic', (t) async {
       final (client, player) = await _start(t);
+      client.showMusic = label == 'Âm nhạc';
       client.requests['Home']!.single.complete(label == 'Home' ? [] : [_a]);
       await t.pumpAndSettle();
       if (label != 'Home') await _select(t, label);
@@ -431,6 +521,7 @@ void main() {
     'Live filter keeps a shared Home refresh and its loading feedback',
     (t) async {
       final (client, _) = await _start(t);
+      client.showMusic = false;
       client.requests['Home']!.single.complete([_a, _b]);
       await t.pumpAndSettle();
       await _refresh(t);

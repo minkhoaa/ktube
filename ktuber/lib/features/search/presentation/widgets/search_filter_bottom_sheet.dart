@@ -18,7 +18,6 @@ class SearchFilterBottomSheet extends StatefulWidget {
 
 class _SearchFilterBottomSheetState extends State<SearchFilterBottomSheet> {
   static const _primary = Color(0xFFF1F1F1);
-  static const _secondary = Color(0xFFAAAAAA);
   late SearchFilter _filter = widget.currentFilter;
 
   @override
@@ -67,13 +66,9 @@ class _SearchFilterBottomSheetState extends State<SearchFilterBottomSheet> {
                           SearchContentType.video: 'Video',
                           SearchContentType.channel: 'Kênh',
                           SearchContentType.playlist: 'Danh sách phát',
+                          SearchContentType.shorts: 'Shorts',
                         },
-                        (value) => _filter = _filter.copyWith(
-                          type: value,
-                          sortBy: value == SearchContentType.all
-                              ? null
-                              : SearchSortBy.relevance,
-                        ),
+                        (value) => _filter = _filter.copyWith(type: value),
                       ),
                       _choices(
                         'Sắp xếp theo',
@@ -84,43 +79,32 @@ class _SearchFilterBottomSheetState extends State<SearchFilterBottomSheet> {
                           SearchSortBy.viewCount: 'Số lượt xem',
                           SearchSortBy.rating: 'Điểm đánh giá',
                         },
-                        (value) => _filter = _filter.copyWith(
-                          sortBy: value,
-                          type: value == SearchSortBy.relevance
-                              ? null
-                              : SearchContentType.all,
-                        ),
+                        (value) => _filter = _filter.copyWith(sortBy: value),
                       ),
-                      // The existing encoder only emits sort OR type, never date or duration.
-                      const Text(
-                        'Chỉ có thể chọn loại nội dung hoặc cách sắp xếp.',
-                        style: TextStyle(color: _secondary, fontSize: 13),
+                      _choices(
+                        'Thời gian đăng',
+                        _filter.uploadDate,
+                        const {
+                          SearchUploadDate.all: 'Mọi lúc',
+                          SearchUploadDate.lastHour: 'Giờ qua',
+                          SearchUploadDate.today: 'Hôm nay',
+                          SearchUploadDate.thisWeek: 'Tuần này',
+                          SearchUploadDate.thisMonth: 'Tháng này',
+                          SearchUploadDate.thisYear: 'Năm nay',
+                        },
+                        (value) =>
+                            _filter = _filter.copyWith(uploadDate: value),
                       ),
-                      const Divider(color: Color(0x14FFFFFF), height: 24),
-                      const Wrap(
-                        spacing: 16,
-                        runSpacing: 8,
-                        children: [
-                          Text(
-                            'Thời gian đăng',
-                            style: TextStyle(
-                              color: _primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          Text(
-                            'Thời lượng',
-                            style: TextStyle(
-                              color: _primary,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Tìm kiếm chưa hỗ trợ lọc theo ngày hoặc độ dài video.',
-                        style: TextStyle(color: _secondary, fontSize: 13),
+                      _choices(
+                        'Thời lượng',
+                        _filter.duration,
+                        const {
+                          SearchDuration.any: 'Bất kỳ',
+                          SearchDuration.short: 'Dưới 4 phút',
+                          SearchDuration.medium: '4–20 phút',
+                          SearchDuration.long: 'Trên 20 phút',
+                        },
+                        (value) => _filter = _filter.copyWith(duration: value),
                       ),
                       const SizedBox(height: 16),
                     ],

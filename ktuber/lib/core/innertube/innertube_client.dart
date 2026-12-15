@@ -9,6 +9,9 @@ import 'package:http/http.dart' as http;
 import '../cipher/cipher_engine.dart';
 import 'innertube_context.dart';
 import 'models/video_item.dart';
+import 'models/paged_result.dart';
+import 'models/search_result_item.dart';
+import 'endpoints/discovery_endpoint.dart';
 import 'models/subscribed_channel.dart';
 import 'models/stream_manifest.dart';
 import 'models/caption_track.dart';
@@ -91,8 +94,9 @@ class InnertubeClient {
     if (bodyBytes.isEmpty) return const <String, dynamic>{};
     final isGzip =
         bodyBytes.length >= 2 && bodyBytes[0] == 0x1f && bodyBytes[1] == 0x8b;
-    final threshold =
-        isGzip ? isolateGzipDecodeThresholdBytes : isolateDecodeThresholdBytes;
+    final threshold = isGzip
+        ? isolateGzipDecodeThresholdBytes
+        : isolateDecodeThresholdBytes;
     if (bodyBytes.length > threshold) {
       return Isolate.run(() => _decodeJsonMapSync(bodyBytes));
     }
@@ -155,23 +159,81 @@ class InnertubeClient {
   Future<bool> unsubscribeChannel(String channelId) =>
       _setChannelSubscription('unsubscribe', channelId);
 
-  Future<List<SubscribedChannel>> fetchSubscribedChannels() async {
-    if (!isAuthenticated) return [];
-    final payload = InnertubeContext.buildWebPayload(
-      additional: {'browseId': 'FEsubscriptions'},
-      visitorData: _visitorData,
-    );
-    final response = await _httpClient.post(
-      InnertubeContext.endpointUri('browse'),
-      headers: _getHeaders(InnertubeClientType.web),
-      body: jsonEncode(payload),
-    );
+  static const _timeout = Duration(seconds: 20);
+
+  Future<Json> _web(
+    String path,
+    Json data, {
+    String gl = 'VN',
+    String hl = 'vi',
+  }) async {
+    final response = await _httpClient
+        .post(
+          InnertubeContext.endpointUri(path),
+          headers: _getHeaders(InnertubeClientType.web),
+          body: jsonEncode(
+            InnertubeContext.buildWebPayload(
+              additional: data,
+              visitorData: _visitorData,
+              gl: gl,
+              hl: hl,
+            ),
+          ),
+        )
+        .timeout(_timeout);
     if (response.statusCode != 200) {
-      throw Exception('Failed to load subscribed channels');
+      throw HttpException('InnerTube /$path HTTP ${response.statusCode}');
     }
     final json = await _decodeResponseJson(response.bodyBytes);
+    if (json['alerts'] case List alerts) {
+      for (final alert in alerts.whereType<Map>()) {
+        final renderer =
+            alert['alertRenderer'] ?? alert['alertWithButtonRenderer'];
+        if (renderer?['type'] == 'ERROR') {
+          throw StateError(
+            'InnerTube /$path: ${DiscoveryEndpoint.label(renderer['text'])}',
+          );
+        }
+      }
+    }
+    if (json['error'] != null || json.isEmpty) {
+      throw FormatException(
+        'InnerTube /$path: ${json['error']?['message'] ?? 'invalid response'}',
+      );
+    }
     _captureVisitorData(json);
-    return _parseSubscribedChannels(json);
+    return json;
+  }
+
+  Future<Json> _browse(
+    String id, {
+    String? params,
+    String? continuation,
+    String gl = 'VN',
+  }) => _web(
+    'browse',
+    continuation?.isNotEmpty == true
+        ? {'continuation': continuation}
+        : {'browseId': id, 'params': ?params},
+    gl: gl,
+  );
+
+  Future<List<SubscribedChannel>> fetchSubscribedChannels() async =>
+      isAuthenticated ? (await getSubscriptionsFeedPage()).channels : [];
+
+  Future<SubscriptionsPage> getSubscriptionsFeedPage({
+    String? continuation,
+  }) async {
+    final response = await _browse(
+      'FEsubscriptions',
+      continuation: continuation,
+    );
+    final page = DiscoveryEndpoint.parse(response);
+    return SubscriptionsPage(
+      items: page.videos,
+      continuationToken: page.continuationToken,
+      channels: _parseSubscribedChannels(response),
+    );
   }
 
   List<SubscribedChannel> _parseSubscribedChannels(Map<String, dynamic> json) {
@@ -186,10 +248,7 @@ class InnertubeClient {
         if (channelRenderer is Map) {
           final channelId = channelRenderer['channelId'] as String?;
           if (channelId != null && channelId.isNotEmpty) {
-            final titleData = channelRenderer['title'];
-            final title = titleData is Map
-                ? (titleData['simpleText'] as String? ?? '')
-                : '';
+            final title = DiscoveryEndpoint.label(channelRenderer['title']);
             final thumbnails =
                 channelRenderer['thumbnail']?['thumbnails'] as List?;
             final avatarUrl = thumbnails != null && thumbnails.isNotEmpty
@@ -217,166 +276,74 @@ class InnertubeClient {
       },
       visitorData: _visitorData,
     );
-    final response = await _httpClient.post(
-      InnertubeContext.endpointUri('subscription/$action'),
-      headers: _getHeaders(InnertubeClientType.web),
-      body: jsonEncode(payload),
-    );
+    final response = await _httpClient
+        .post(
+          InnertubeContext.endpointUri('subscription/$action'),
+          headers: _getHeaders(InnertubeClientType.web),
+          body: jsonEncode(payload),
+        )
+        .timeout(_timeout);
     return response.statusCode >= 200 && response.statusCode < 300;
   }
 
-  // Parses browse JSON from /browse endpoint (supports both videoRenderer & lockupViewModel)
-  List<VideoItem> parseBrowseFeed(Map<String, dynamic> json) {
-    final List<VideoItem> items = [];
-    final Set<String> seenIds = {};
-    try {
-      final contents = json['contents'];
-      if (contents is Map) {
-        if (contents.containsKey('twoColumnBrowseResultsRenderer')) {
-          final tabs =
-              contents['twoColumnBrowseResultsRenderer']?['tabs'] as List?;
-          if (tabs != null) {
-            for (final tab in tabs) {
-              if (tab is! Map) continue;
-              final tabRenderer = tab['tabRenderer'];
-              if (tabRenderer is Map && tabRenderer['content'] is Map) {
-                _extractFromContainer(
-                  Map<String, dynamic>.from(tabRenderer['content'] as Map),
-                  items,
-                  seenIds,
-                );
-              }
-            }
-          }
-        }
+  List<VideoItem> parseBrowseFeed(Json json) =>
+      DiscoveryEndpoint.parse(json).videos;
 
-        if (contents.containsKey('singleColumnBrowseResultsRenderer')) {
-          final tabs =
-              contents['singleColumnBrowseResultsRenderer']?['tabs'] as List?;
-          if (tabs != null) {
-            for (final tab in tabs) {
-              if (tab is! Map) continue;
-              final tabRenderer = tab['tabRenderer'];
-              if (tabRenderer is Map && tabRenderer['content'] is Map) {
-                _extractFromContainer(
-                  Map<String, dynamic>.from(tabRenderer['content'] as Map),
-                  items,
-                  seenIds,
-                );
-              }
-            }
-          }
-        }
-      }
-
-      // Continuation append actions for /browse pagination
-      final actions = json['onResponseReceivedActions'] as List?;
-      if (actions != null) {
-        for (final action in actions) {
-          if (action is! Map) continue;
-          final contItems =
-              action['appendContinuationItemsAction']?['continuationItems']
-                  as List?;
-          if (contItems != null) {
-            _extractFromRichGridItems(contItems, items, seenIds);
-          }
-        }
-      }
-    } catch (_) {}
-    return items;
+  Future<HomePage> getHomeFeedPage({String? continuation}) async {
+    final page = DiscoveryEndpoint.parse(
+      await _browse('FEwhat_to_watch', continuation: continuation),
+    );
+    final videos = page.videos;
+    return HomePage(
+      items: videos.where((v) => !v.isShort).toList(),
+      shortsShelf: videos.where((v) => v.isShort).toList(),
+      continuationToken: page.continuationToken,
+      chips: page.chips,
+    );
   }
 
-  void _extractFromContainer(
-    Map<String, dynamic> container,
-    List<VideoItem> items,
-    Set<String> seenIds,
-  ) {
-    if (container.containsKey('richGridRenderer')) {
-      final contents = container['richGridRenderer']?['contents'] as List?;
-      if (contents != null) {
-        _extractFromRichGridItems(contents, items, seenIds);
-      }
-    } else if (container.containsKey('sectionListRenderer')) {
-      final contents = container['sectionListRenderer']?['contents'] as List?;
-      if (contents != null) {
-        for (final section in contents) {
-          if (section is Map && section['itemSectionRenderer'] is Map) {
-            final subContents =
-                (section['itemSectionRenderer'] as Map)['contents'] as List?;
-            if (subContents != null) {
-              for (final subItem in subContents) {
-                _tryAddVideoFromContent(subItem, items, seenIds);
-              }
-            }
-          }
-        }
-      }
+  Future<PagedResult<VideoItem>> getTrendingPage({
+    String country = 'VN',
+    TrendingTab tab = TrendingTab.now,
+    String? continuation,
+  }) async {
+    final response = await _browse(
+      'FEtrending',
+      params: tab.params,
+      continuation: continuation,
+      gl: country,
+    );
+    // A region can redirect an unsupported category back to the Now tab.
+    final tabs = DiscoveryEndpoint.tabs(response);
+    final requested = tabs.where((entry) {
+      final params = entry['endpoint']?['browseEndpoint']?['params'];
+      if (params != null && params == tab.params) return true;
+      final name = DiscoveryEndpoint.label(entry['title']).toLowerCase();
+      return switch (tab) {
+        TrendingTab.now => ['now', 'mới nhất', 'hiện tại'].contains(name),
+        TrendingTab.music => ['music', 'âm nhạc'].contains(name),
+        TrendingTab.gaming => ['gaming', 'trò chơi'].contains(name),
+        TrendingTab.movies => [
+          'movies',
+          'phim',
+          'phim ảnh',
+          'trailers',
+        ].contains(name),
+      };
+    }).firstOrNull;
+    if (continuation == null &&
+        tabs.length > 1 &&
+        requested == null &&
+        tab != TrendingTab.now) {
+      throw StateError('Không có bảng xếp hạng này tại $country.');
     }
-  }
-
-  void _extractFromRichGridItems(
-    List<dynamic> contents,
-    List<VideoItem> items,
-    Set<String> seenIds,
-  ) {
-    for (final item in contents) {
-      if (item is! Map) continue;
-      if (item['richItemRenderer'] is Map) {
-        final content = (item['richItemRenderer'] as Map)['content'];
-        _tryAddVideoFromContent(content, items, seenIds);
-      } else if (item['richSectionRenderer'] is Map) {
-        final shelfContents =
-            (item['richSectionRenderer'] as Map)['content']?['richShelfRenderer']?['contents']
-                as List?;
-        if (shelfContents != null) {
-          _extractFromRichGridItems(shelfContents, items, seenIds);
-        }
-      } else {
-        _tryAddVideoFromContent(item, items, seenIds);
-      }
+    final page = DiscoveryEndpoint.parse(
+      requested == null ? response : requested['content'],
+    );
+    if (continuation == null && page.videos.isEmpty) {
+      throw StateError('Không có bảng xếp hạng này tại $country.');
     }
-  }
-
-  void _tryAddVideoFromContent(
-    dynamic node,
-    List<VideoItem> items,
-    Set<String> seenIds,
-  ) {
-    if (node is! Map) return;
-    if (node['videoRenderer'] is Map) {
-      final video = VideoItem.fromRenderer(
-        Map<String, dynamic>.from(node['videoRenderer'] as Map),
-      );
-      if (video.id.isNotEmpty && seenIds.add(video.id)) {
-        items.add(video);
-      }
-    } else if (node['gridVideoRenderer'] is Map) {
-      final video = VideoItem.fromRenderer(
-        Map<String, dynamic>.from(node['gridVideoRenderer'] as Map),
-      );
-      if (video.id.isNotEmpty && seenIds.add(video.id)) {
-        items.add(video);
-      }
-    } else if (node['lockupViewModel'] is Map) {
-      final video = VideoItem.tryFromLockupViewModel(
-        Map<String, dynamic>.from(node['lockupViewModel'] as Map),
-      );
-      if (video != null && video.id.isNotEmpty && seenIds.add(video.id)) {
-        items.add(video);
-      }
-    } else if (node['shelfRenderer'] is Map) {
-      final shelfContent = (node['shelfRenderer'] as Map)['content'] as Map?;
-      final list =
-          (shelfContent?['horizontalListRenderer']?['items'] ??
-                  shelfContent?['expandedShelfContentsRenderer']?['items'] ??
-                  shelfContent?['gridRenderer']?['items'])
-              as List?;
-      if (list != null) {
-        for (final entry in list) {
-          _tryAddVideoFromContent(entry, items, seenIds);
-        }
-      }
-    }
+    return page.videoPage();
   }
 
   // Parses player response JSON from /player endpoint
@@ -429,7 +396,8 @@ class InnertubeClient {
     // Video metadata (title, duration, live flag)
     final videoDetails = json['videoDetails'] as Map?;
     final title = videoDetails?['title'] as String?;
-    final isLive = videoDetails?['isLiveContent'] == true &&
+    final isLive =
+        videoDetails?['isLiveContent'] == true &&
         (videoDetails?['isLive'] == true ||
             (hlsManifestUrl != null && videoStreams.isEmpty));
     int? approxDurationMs;
@@ -441,7 +409,11 @@ class InnertubeClient {
       }
     }
     if (approxDurationMs == null) {
-      for (final f in [...videoStreams, ...audioStreams, ...progressiveStreams]) {
+      for (final f in [
+        ...videoStreams,
+        ...audioStreams,
+        ...progressiveStreams,
+      ]) {
         if (f.approxDurationMs != null && f.approxDurationMs! > 0) {
           approxDurationMs = f.approxDurationMs;
           break;
@@ -492,31 +464,8 @@ class InnertubeClient {
     );
   }
 
-  // Fetch Home Feed using matching WEB payload + WEB headers
-  Future<List<VideoItem>> getHomeFeed({String? continuation}) async {
-    try {
-      final hasContinuation = continuation != null && continuation.isNotEmpty;
-      final payload = InnertubeContext.buildWebPayload(
-        additional:
-            hasContinuation
-                ? {'continuation': continuation}
-                : {'browseId': 'FEwhat_to_watch'},
-        visitorData: _visitorData,
-      );
-      final res = await _httpClient.post(
-        InnertubeContext.endpointUri('browse'),
-        headers: _getHeaders(InnertubeClientType.web),
-        body: jsonEncode(payload),
-      );
-      if (res.statusCode == 200) {
-        final json = await _decodeResponseJson(res.bodyBytes);
-        _captureVisitorData(json);
-        final items = parseBrowseFeed(json);
-        if (items.isNotEmpty) return items;
-      }
-    } catch (_) {}
-    return search('thịnh hành việt nam', continuation: continuation);
-  }
+  Future<List<VideoItem>> getHomeFeed({String? continuation}) async =>
+      (await getHomeFeedPage(continuation: continuation)).items;
 
   /// Fetch Player Manifest via direct `/player?prettyPrint=false` waterfall:
   /// `IOS 20.10.4` -> `ANDROID 20.10.38` -> `ANDROID_VR 1.65.10`.
@@ -548,15 +497,13 @@ class InnertubeClient {
     }
 
     final epoch = _cacheEpoch;
-    final future = _fetchPlayerManifestWaterfall(
-      cleanedId,
-      isShort: isShort,
-    ).then((manifest) {
-      if (epoch == _cacheEpoch) {
-        _putCachedManifest(cacheKey, manifest);
-      }
-      return manifest;
-    });
+    final future = _fetchPlayerManifestWaterfall(cleanedId, isShort: isShort)
+        .then((manifest) {
+          if (epoch == _cacheEpoch) {
+            _putCachedManifest(cacheKey, manifest);
+          }
+          return manifest;
+        });
 
     _inFlightManifests[cacheKey] = future;
     try {
@@ -619,11 +566,13 @@ class InnertubeClient {
           visitorData: _visitorData,
         );
 
-        final res = await _httpClient.post(
-          InnertubeContext.endpointUri('player'),
-          headers: _getHeaders(clientType),
-          body: jsonEncode(payload),
-        );
+        final res = await _httpClient
+            .post(
+              InnertubeContext.endpointUri('player'),
+              headers: _getHeaders(clientType),
+              body: jsonEncode(payload),
+            )
+            .timeout(_timeout);
 
         if (res.statusCode != 200) {
           lastError = Exception(
@@ -737,10 +686,9 @@ class InnertubeClient {
   }
 
   Future<List<CaptionLine>> fetchCaptionLines(String url) async {
-    final response = await _httpClient.get(
-      Uri.parse(url),
-      headers: _getHeaders(InnertubeClientType.web),
-    );
+    final response = await _httpClient
+        .get(Uri.parse(url), headers: _getHeaders(InnertubeClientType.web))
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception('Failed to load captions');
     }
@@ -767,161 +715,97 @@ class InnertubeClient {
     return watchNext.relatedVideos;
   }
 
-  // Search videos via direct WEB /search?prettyPrint=false
-  Future<List<VideoItem>> search(
+  Future<PagedResult<SearchResultItem>> searchPage(
     String query, {
     String? continuation,
     SearchFilter? filter,
   }) async {
-    if (query.trim().isEmpty) return [];
-    final paramStr = filter?.toParamString();
-
-    final payload = InnertubeContext.buildWebPayload(
-      additional: {
-        'query': query,
-        if (paramStr != null && paramStr.isNotEmpty) 'params': paramStr,
-        'continuation': ?continuation,
-      },
-      visitorData: _visitorData,
-    );
-
-    final res = await _httpClient.post(
-      InnertubeContext.endpointUri('search'),
-      headers: _getHeaders(InnertubeClientType.web),
-      body: jsonEncode(payload),
-    );
-
-    if (res.statusCode == 200) {
-      final json = await _decodeResponseJson(res.bodyBytes);
-      _captureVisitorData(json);
-      return _parseSearchResults(json);
+    if (query.trim().isEmpty && continuation == null) {
+      return const PagedResult(items: []);
     }
-    return [];
+    final params = filter?.toParamString() ?? '';
+    final json = await _web(
+      'search',
+      continuation?.isNotEmpty == true
+          ? {'continuation': continuation}
+          : {
+              'query': query,
+              if (params.isNotEmpty) 'params': Uri.encodeComponent(params),
+            },
+    );
+    return DiscoveryEndpoint.parse(
+      json,
+      shorts: filter?.type == SearchContentType.shorts,
+    );
   }
 
-  List<VideoItem> _parseSearchResults(Map<String, dynamic> json) {
-    final List<VideoItem> items = [];
-    final Set<String> seenIds = {};
-    try {
-      List? sections;
-      final rootContents = json['contents'];
-      if (rootContents is Map) {
-        if (rootContents.containsKey('twoColumnSearchResultsRenderer')) {
-          sections =
-              rootContents['twoColumnSearchResultsRenderer']?['primaryContents']?['sectionListRenderer']?['contents']
-                  as List?;
-        } else if (rootContents.containsKey('sectionListRenderer')) {
-          sections =
-              rootContents['sectionListRenderer']?['contents'] as List?;
-        }
-      }
-
-      if (sections != null) {
-        for (final section in sections) {
-          if (section is! Map) continue;
-          final itemSection =
-              section['itemSectionRenderer']?['contents'] as List?;
-          if (itemSection != null) {
-            for (final item in itemSection) {
-              _tryAddVideoFromContent(item, items, seenIds);
-            }
-          }
-        }
-      }
-
-      // Continuation append actions
-      final commands = json['onResponseReceivedCommands'] as List?;
-      if (commands != null) {
-        for (final cmd in commands) {
-          if (cmd is! Map) continue;
-          final contItems =
-              cmd['appendContinuationItemsAction']?['continuationItems']
-                  as List?;
-          if (contItems != null) {
-            for (final section in contItems) {
-              if (section is! Map) continue;
-              final itemSection =
-                  section['itemSectionRenderer']?['contents'] as List?;
-              if (itemSection != null) {
-                for (final item in itemSection) {
-                  _tryAddVideoFromContent(item, items, seenIds);
-                }
-              }
-            }
-          }
-        }
-      }
-    } catch (_) {}
-    return items;
-  }
+  Future<List<VideoItem>> search(
+    String query, {
+    String? continuation,
+    SearchFilter? filter,
+  }) async => (await searchPage(
+    query,
+    continuation: continuation,
+    filter: filter,
+  )).items.map((r) => r.video).whereType<VideoItem>().toList();
 
   // Live search suggestions (explicit UTF-8 output + gzip & charset handling)
   Future<List<String>> getSearchSuggestions(String query) async {
     if (query.trim().isEmpty) return [];
-    try {
-      final url = Uri.parse(
-        'https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&hl=vi&gl=VN&ie=utf-8&oe=utf-8&q=${Uri.encodeComponent(query)}&ds=yt',
-      );
-      final res = await _httpClient.get(
-        url,
-        headers: const {'Accept-Encoding': 'gzip'},
-      );
-      if (res.statusCode == 200) {
-        final rawBytes = res.bodyBytes;
-        final decodedBytes =
-            (rawBytes.length >= 2 && rawBytes[0] == 0x1f && rawBytes[1] == 0x8b)
-                ? gzip.decode(rawBytes)
-                : rawBytes;
-        final contentType = (res.headers['content-type'] ?? '').toLowerCase();
-        final body =
-            (contentType.contains('iso-8859-1') || contentType.contains('latin1'))
-                ? latin1.decode(decodedBytes)
-                : utf8.decode(decodedBytes, allowMalformed: true);
-        final start = body.indexOf('[');
-        final end = body.lastIndexOf(']');
-        if (start != -1 && end != -1 && end > start) {
-          final jsonArr = jsonDecode(body.substring(start, end + 1)) as List;
-          if (jsonArr.length > 1 && jsonArr[1] is List) {
-            return (jsonArr[1] as List)
-                .whereType<List>()
-                .where((e) => e.isNotEmpty)
-                .map((e) => e[0].toString())
-                .toList();
-          }
-        }
+    final url = Uri.parse(
+      'https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&hl=vi&gl=VN&ie=utf-8&oe=utf-8&q=${Uri.encodeComponent(query)}&ds=yt',
+    );
+    final res = await _httpClient
+        .get(url, headers: const {'Accept-Encoding': 'gzip'})
+        .timeout(_timeout);
+    if (res.statusCode != 200) {
+      throw HttpException('Suggestions HTTP ${res.statusCode}');
+    }
+    final rawBytes = res.bodyBytes;
+    final decodedBytes =
+        (rawBytes.length >= 2 && rawBytes[0] == 0x1f && rawBytes[1] == 0x8b)
+        ? gzip.decode(rawBytes)
+        : rawBytes;
+    final contentType = (res.headers['content-type'] ?? '').toLowerCase();
+    final body =
+        (contentType.contains('iso-8859-1') || contentType.contains('latin1'))
+        ? latin1.decode(decodedBytes)
+        : utf8.decode(decodedBytes, allowMalformed: true);
+    final start = body.indexOf('[');
+    final end = body.lastIndexOf(']');
+    if (start != -1 && end != -1 && end > start) {
+      final jsonArr = jsonDecode(body.substring(start, end + 1)) as List;
+      if (jsonArr.length > 1 && jsonArr[1] is List) {
+        return (jsonArr[1] as List)
+            .whereType<List>()
+            .where((e) => e.isNotEmpty)
+            .map((e) => e[0].toString())
+            .toList();
       }
-    } catch (_) {}
+    }
     return [];
   }
 
-  // Fetch Watch Next details via WEB client (~476 KB vs 12.6 MB Android!)
-  Future<WatchNextResponse> fetchWatchNext(String videoId) async {
-    final payload = InnertubeContext.buildWebPayload(
-      additional: {'videoId': videoId},
-      visitorData: _visitorData,
-    );
-
-    try {
-      final res = await _httpClient.post(
-        InnertubeContext.endpointUri('next'),
-        headers: _getHeaders(InnertubeClientType.web),
-        body: jsonEncode(payload),
+  Future<WatchNextResponse> fetchWatchNext(String videoId) async =>
+      NextEndpoint.parseWatchNextJson(
+        await _web('next', {'videoId': videoId}),
+        videoId,
       );
 
-      if (res.statusCode == 200) {
-        final json = await _decodeResponseJson(res.bodyBytes);
-        _captureVisitorData(json);
-        return NextEndpoint.parseWatchNextJson(json, videoId);
-      }
-    } catch (_) {}
-
-    return WatchNextResponse(
-      videoId: videoId,
-      title: '',
-      description: '',
-      channelId: '',
-      channelTitle: '',
-    );
+  Future<PagedResult<VideoItem>> getRelatedVideosPage(
+    String videoId, {
+    String? continuation,
+  }) async {
+    if (continuation == null) {
+      final watch = await fetchWatchNext(videoId);
+      return PagedResult(
+        items: watch.relatedVideos,
+        continuationToken: watch.relatedContinuationToken,
+      );
+    }
+    return DiscoveryEndpoint.parse(
+      await _web('next', {'continuation': continuation}),
+    ).videoPage();
   }
 
   // Fetch Comments using WEB continuation token
@@ -932,11 +816,13 @@ class InnertubeClient {
     );
 
     try {
-      final res = await _httpClient.post(
-        InnertubeContext.endpointUri('next'),
-        headers: _getHeaders(InnertubeClientType.web),
-        body: jsonEncode(payload),
-      );
+      final res = await _httpClient
+          .post(
+            InnertubeContext.endpointUri('next'),
+            headers: _getHeaders(InnertubeClientType.web),
+            body: jsonEncode(payload),
+          )
+          .timeout(_timeout);
 
       if (res.statusCode == 200) {
         final json = await _decodeResponseJson(res.bodyBytes);
@@ -949,15 +835,9 @@ class InnertubeClient {
   }
 
   Future<String> _resolveHandle(String handle) async {
-    final response = await _httpClient.post(
-      InnertubeContext.endpointUri('navigation/resolve_url'),
-      headers: _getHeaders(InnertubeClientType.web),
-      body: jsonEncode(InnertubeContext.buildWebPayload(
-        additional: {'url': 'https://www.youtube.com/$handle'},
-        visitorData: _visitorData,
-      )),
-    );
-    final json = await _decodeResponseJson(response.bodyBytes);
+    final json = await _web('navigation/resolve_url', {
+      'url': 'https://www.youtube.com/$handle',
+    });
     final id = json['endpoint']?['browseEndpoint']?['browseId'];
     if (id is! String || !id.startsWith('UC')) {
       throw const FormatException('Unknown channel handle');
@@ -965,31 +845,44 @@ class InnertubeClient {
     return id;
   }
 
-  // Fetch Channel Details via WEB /browse
   Future<ChannelDetail> fetchChannel(String channelId) async {
     if (channelId.startsWith('@')) channelId = await _resolveHandle(channelId);
-    final payload = InnertubeContext.buildWebPayload(
-      additional: {'browseId': channelId},
-      visitorData: _visitorData,
+    final channel = ChannelEndpoint.parseChannel(
+      await _browse(channelId),
+      channelId,
     );
+    if (channel.title.isEmpty &&
+        channel.pages.isEmpty &&
+        channel.endpoints.isEmpty) {
+      throw const FormatException('Không thể tải thông tin kênh');
+    }
+    return channel;
+  }
 
-    try {
-      final res = await _httpClient.post(
-        InnertubeContext.endpointUri('browse'),
-        headers: _getHeaders(InnertubeClientType.web),
-        body: jsonEncode(payload),
-      );
-
-      if (res.statusCode == 200) {
-        final json = await _decodeResponseJson(res.bodyBytes);
-        _captureVisitorData(json);
-        final header = ChannelEndpoint.parseChannelHeader(json);
-        final videos = ChannelEndpoint.parseChannelVideos(json);
-        return header.copyWith(uploadVideos: videos);
-      }
-    } catch (_) {}
-
-    return ChannelDetail(channelId: channelId, title: '');
+  Future<DiscoveryPage> getChannelTabPage(
+    String channelId, {
+    ChannelTab tab = ChannelTab.videos,
+    String? params,
+    String? continuation,
+  }) async {
+    final response = await _browse(
+      channelId,
+      continuation: continuation,
+      params:
+          params ?? (tab == ChannelTab.videos ? 'EgZ2aWRlb3PyBgQKAjoA' : null),
+    );
+    final tabs = DiscoveryEndpoint.tabs(response);
+    final match = tabs
+        .where((t) => ChannelEndpoint.tabType(t) == tab)
+        .firstOrNull;
+    if (match != null && match['content'] == null ||
+        match == null && tabs.any((t) => ChannelEndpoint.tabType(t) != null)) {
+      throw StateError('Không có thẻ này trên kênh.');
+    }
+    return DiscoveryEndpoint.parse(
+      match?['content'] ?? response,
+      shorts: tab == ChannelTab.shorts,
+    );
   }
 
   // Fetch Playlist Details via WEB /browse
@@ -1001,11 +894,13 @@ class InnertubeClient {
     );
 
     try {
-      final res = await _httpClient.post(
-        InnertubeContext.endpointUri('browse'),
-        headers: _getHeaders(InnertubeClientType.web),
-        body: jsonEncode(payload),
-      );
+      final res = await _httpClient
+          .post(
+            InnertubeContext.endpointUri('browse'),
+            headers: _getHeaders(InnertubeClientType.web),
+            body: jsonEncode(payload),
+          )
+          .timeout(_timeout);
 
       if (res.statusCode == 200) {
         final json = await _decodeResponseJson(res.bodyBytes);
@@ -1023,17 +918,18 @@ class InnertubeClient {
     try {
       final hasContinuation = continuation != null && continuation.isNotEmpty;
       final searchPayload = InnertubeContext.buildWebPayload(
-        additional:
-            hasContinuation
-                ? {'continuation': continuation}
-                : {'query': '#shorts'},
+        additional: hasContinuation
+            ? {'continuation': continuation}
+            : {'query': '#shorts'},
         visitorData: _visitorData,
       );
-      final sRes = await _httpClient.post(
-        InnertubeContext.endpointUri('search'),
-        headers: _getHeaders(InnertubeClientType.web),
-        body: jsonEncode(searchPayload),
-      );
+      final sRes = await _httpClient
+          .post(
+            InnertubeContext.endpointUri('search'),
+            headers: _getHeaders(InnertubeClientType.web),
+            body: jsonEncode(searchPayload),
+          )
+          .timeout(_timeout);
       if (sRes.statusCode == 200) {
         final json = await _decodeResponseJson(sRes.bodyBytes);
         _captureVisitorData(json);

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
+import 'package:ktuber/core/innertube/models/search_result_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -31,7 +33,7 @@ class _Results extends InnertubeClient {
   Future<List<String>> getSearchSuggestions(String query) async => const [];
 
   @override
-  Future<List<VideoItem>> search(
+  Future<PagedResult<SearchResultItem>> searchPage(
     String query, {
     String? continuation,
     SearchFilter? filter,
@@ -43,17 +45,21 @@ class _Results extends InnertubeClient {
     if (query == 'retry' ||
         query == 'pending' ||
         (query == 'filters' && filter?.type == SearchContentType.video)) {
-      return slow.future;
+      return PagedResult(
+        items: (await slow.future).map(SearchResultItem.fromVideo).toList(),
+      );
     }
-    return List.generate(
-      20,
-      (i) => VideoItem(
-        id: '$query-$i',
-        title: '$query $i',
-        author: 'KT',
-        duration: '0:21',
-        thumbnailUrl: '',
-      ),
+    return PagedResult(
+      items: List.generate(
+        20,
+        (i) => VideoItem(
+          id: '$query-$i',
+          title: '$query $i',
+          author: 'KT',
+          duration: '0:21',
+          thumbnailUrl: '',
+        ),
+      ).map(SearchResultItem.fromVideo).toList(),
     );
   }
 }
@@ -100,7 +106,9 @@ void main() {
           ),
         ],
         child: const MaterialApp(
-          home: PersistentShell(tabs: [Text('home'), SizedBox(), SizedBox(), SizedBox()]),
+          home: PersistentShell(
+            tabs: [Text('home'), SizedBox(), SizedBox(), SizedBox()],
+          ),
         ),
       ),
     );

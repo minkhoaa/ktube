@@ -123,11 +123,20 @@ void main() {
       await tester.tap(find.text('Video'));
       await tester.pumpAndSettle();
 
+      for (final label in ['Ngày tải lên', 'Hôm nay', '4–20 phút']) {
+        await tester.ensureVisible(find.text(label));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
       // Tap 'Áp dụng'
       await tester.tap(find.text('Áp dụng'));
       await tester.pumpAndSettle();
 
       expect(selectedFilter.type, SearchContentType.video);
+      expect(selectedFilter.sortBy, SearchSortBy.uploadDate);
+      expect(selectedFilter.uploadDate, SearchUploadDate.today);
+      expect(selectedFilter.duration, SearchDuration.medium);
     });
   });
 }

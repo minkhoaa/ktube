@@ -1,4 +1,10 @@
 import 'dart:async';
+import 'widgets/shorts_shelf.dart';
+import '../../../core/innertube/models/paged_result.dart';
+import '../../library/presentation/downloads_screen.dart';
+import '../../settings/presentation/settings_screen.dart';
+import '../../trending/presentation/trending_screen.dart';
+import 'widgets/pagination.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,24 +18,9 @@ import '../../search/presentation/search_screen.dart';
 import 'widgets/feed_skeleton.dart';
 import 'widgets/video_card.dart';
 
-enum _Topic {
-  all('Tất cả'),
-  music('Âm nhạc'),
-  games('Trò chơi'),
-  news('Tin tức'),
-  live('Trực tiếp'),
-  podcast('Podcast'),
-  recent('Mới tải lên');
-
-  const _Topic(this.label);
-  final String label;
-}
-
-// Keep topic requests out of Search's history, drafts and filter state.
-// Watch only the current query, so a late result cannot replace another tab.
-final _topicVideos = FutureProvider.autoDispose.family<List<VideoItem>, _Topic>(
-  (ref, topic) => ref.watch(innertubeClientProvider).search(topic.label),
-);
+const _all = (label: 'Tất cả', token: '');
+const _live = (label: 'Trực tiếp', token: 'local:live');
+const _recent = (label: 'Mới tải lên', token: 'local:recent');
 
 // Home has localized publication text, not a timestamp. Match recent, explicit
 // relative ages only, never infer the age from the title or the feed order.
@@ -87,48 +78,29 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
   List<VideoItem> _currentVideos = const <VideoItem>[];
   String? _lastFeedSignature;
   bool _isSearchOpen = false;
-  _Topic _topic = _Topic.all;
+  BrowseChip _topic = _all;
+  int? _shelfIndex;
   static const _maxFeedWidth = 680.0;
 
-  bool get _usesHome =>
-      _topic == _Topic.all || _topic == _Topic.live || _topic == _Topic.recent;
-
-  void _selectTopic(_Topic topic) {
+  void _selectTopic(BrowseChip topic) {
     if (_topic == topic) return;
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
     _cancelIdlePrefetch();
-    _currentVideos = const [];
     _lastFeedSignature = null;
     setState(() => _topic = topic);
+    ref
+        .read(feedProvider.notifier)
+        .selectChip(
+          topic == _all || topic == _live || topic == _recent
+              ? null
+              : topic.token,
+        );
   }
 
-  Future<void> _reload() async {
-    // A second tap can arrive before the retry button is replaced.
-    final loading = _usesHome
-        ? ref.read(feedProvider).isLoading
-        : ref.read(_topicVideos(_topic)).isLoading;
-    if (loading) return;
+  Future<void> _reload() {
     _cancelIdlePrefetch();
     _lastFeedSignature = null;
-    try {
-      final pending = _usesHome
-          ? ref.refresh(feedProvider.future)
-          : ref.refresh(_topicVideos(_topic).future);
-      await pending;
-    } catch (_) {
-      // The watched AsyncValue renders the error with a retry action.
-    }
-  }
-
-  Widget _retryContent({required bool loading, bool error = false}) {
-    if (loading) return const FeedSkeleton();
-    return _FeedRetry(error: error, onRetry: _reload);
-  }
-
-  void _unavailable(String feature) {
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('$feature chưa được hỗ trợ.')));
+    return ref.read(feedProvider.notifier).reload();
   }
 
   @override
@@ -215,7 +187,11 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       final top = sliver.childMainAxisPosition(row);
       if (top >= height) break;
       if (top + row.size.height <= 0) continue;
-      final index = sliver.indexOf(row);
+      var index = sliver.indexOf(row);
+      if (_shelfIndex != null) {
+        if (index == _shelfIndex) continue;
+        if (index > _shelfIndex!) index--;
+      }
       if (index >= _currentVideos.length) continue;
       final id = _currentVideos[index].id.trim();
       if (id.isNotEmpty) {
@@ -285,64 +261,80 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       }
     });
 
-    final feedAsync = _usesHome
-        ? ref.watch(feedProvider)
-        : ref.watch(_topicVideos(_topic));
-
-    final content = feedAsync.when(
-      data: (items) {
-        final videos = switch (_topic) {
-          _Topic.live => items.where(VideoCard.isLive).toList(),
-          _Topic.recent =>
-            items
-                .where(
-                  (item) =>
-                      _recentAge.hasMatch(item.publishedTime?.trim() ?? ''),
-                )
-                .toList(),
-          _ => items,
-        };
-        _currentVideos = videos;
-        if (videos.isEmpty) {
-          _feedSliver = null;
-          _lastFeedSignature = null;
-          _cancelIdlePrefetch();
-          return _retryContent(loading: feedAsync.isLoading);
-        }
-        final signature =
-            '${videos.length}:${Object.hashAll(videos.map((v) => v.id))}';
-        if (signature != _lastFeedSignature) {
-          _lastFeedSignature = signature;
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && _currentVideos.isNotEmpty) {
+    final feed = ref.watch(feedProvider);
+    final notifier = ref.read(feedProvider.notifier);
+    final videos = switch (_topic) {
+      _live => feed.items.where(VideoCard.isLive).toList(),
+      _recent =>
+        feed.items
+            .where(
+              (item) => _recentAge.hasMatch(item.publishedTime?.trim() ?? ''),
+            )
+            .toList(),
+      _ => feed.items,
+    };
+    _currentVideos = videos;
+    final shelf =
+        feed.shortsShelf.isNotEmpty && _topic != _live && _topic != _recent;
+    _shelfIndex = shelf ? (videos.isEmpty ? 0 : 1) : null;
+    final rows = videos.length + (shelf ? 1 : 0);
+    final Widget content;
+    if (rows == 0 && feed.continuationToken == null) {
+      _feedSliver = null;
+      _lastFeedSignature = null;
+      _cancelIdlePrefetch();
+      content = feed.isLoading
+          ? const FeedSkeleton()
+          : _FeedRetry(error: feed.errorMessage != null, onRetry: _reload);
+    } else {
+      final signature =
+          '${videos.length}:${Object.hashAll(videos.map((v) => v.id))}';
+      if (signature != _lastFeedSignature) {
+        _lastFeedSignature = signature;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _currentVideos.isNotEmpty) {
+            _scheduleIdlePrefetch(_currentVideos);
+          }
+        });
+      }
+      content = RefreshIndicator(
+        key: ValueKey(feed.selectedChipToken),
+        color: const Color(0xFFFF0033),
+        backgroundColor: const Color(0xFF212121),
+        onRefresh: _reload,
+        child: NotificationListener<Notification>(
+          onNotification: (notification) {
+            if (notification is ScrollNotification) {
+              return _handleScrollNotification(notification);
+            }
+            if (notification is ScrollMetricsNotification &&
+                notification.depth == 0 &&
+                notification.metrics.axis == Axis.vertical) {
               _scheduleIdlePrefetch(_currentVideos);
             }
-          });
-        }
-        return RefreshIndicator(
-          // Scope a pending pull to its source. Live/Recent share Home data.
-          key: ValueKey(_usesHome ? _Topic.all : _topic),
-          color: const Color(0xFFFF0033),
-          backgroundColor: const Color(0xFF212121),
-          onRefresh: _reload,
-          child: NotificationListener<Notification>(
-            onNotification: (notification) {
-              if (notification is ScrollNotification) {
-                return _handleScrollNotification(notification);
-              }
-              if (notification is ScrollMetricsNotification &&
-                  notification.depth == 0 &&
-                  notification.metrics.axis == Axis.vertical) {
-                _scheduleIdlePrefetch(_currentVideos);
-              }
-              return false;
-            },
+            return false;
+          },
+          child: PageScroll(
+            onMore: feed.continuationToken != null && feed.errorMessage == null
+                ? notifier.loadMore
+                : null,
             child: ListView.builder(
               physics: const AlwaysScrollableScrollPhysics(),
               controller: _scrollController,
               padding: const EdgeInsets.only(bottom: 80),
-              itemCount: videos.length,
+              itemCount: rows + (feed.continuationToken == null ? 0 : 1),
               itemBuilder: (context, index) {
+                if (index == rows) {
+                  return PageFooter(
+                    loading: feed.isLoadingMore,
+                    error: feed.errorMessage,
+                    onMore: notifier.loadMore,
+                  );
+                }
+                if (index == _shelfIndex) {
+                  return ShortsShelf(videos: feed.shortsShelf);
+                }
+                if (shelf && index > _shelfIndex!) index--;
                 // The ListView builder's context belongs to its lazy sliver.
                 // Keep a single render handle, never a per-video GlobalKey.
                 _feedSliver = context is SliverMultiBoxAdaptorElement
@@ -359,7 +351,13 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                   onMore: () {
                     if (!_canInteractWithFeed) return;
                     // The menu may outlive a card removed during refresh.
-                    unawaited(VideoCard.showActions(this.context, video));
+                    unawaited(
+                      VideoCard.showActions(
+                        this.context,
+                        video,
+                        onHide: () => notifier.hide(video),
+                      ),
+                    );
                   },
                   onPointerDown: () {
                     if (!_canInteractWithFeed) return;
@@ -376,23 +374,9 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
               },
             ),
           ),
-        );
-      },
-      loading: () {
-        _feedSliver = null;
-        _currentVideos = const <VideoItem>[];
-        _lastFeedSignature = null;
-        _cancelIdlePrefetch();
-        return const FeedSkeleton();
-      },
-      error: (err, stack) {
-        _feedSliver = null;
-        _currentVideos = const <VideoItem>[];
-        _lastFeedSignature = null;
-        _cancelIdlePrefetch();
-        return _retryContent(loading: feedAsync.isLoading, error: true);
-      },
-    );
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(
         elevation: 0,
@@ -433,14 +417,20 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.cast),
-            tooltip: 'Truyền',
-            onPressed: () => _unavailable('Truyền đến thiết bị khác'),
+            icon: const Icon(Icons.local_fire_department_outlined),
+            tooltip: 'Thịnh hành',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(builder: (_) => const TrendingScreen()),
+            ),
           ),
           IconButton(
-            icon: const Icon(Icons.notifications_outlined),
-            tooltip: 'Thông báo',
-            onPressed: () => _unavailable('Thông báo'),
+            icon: const Icon(Icons.settings_outlined),
+            tooltip: 'Cài đặt',
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+            ),
           ),
           IconButton(
             icon: const Icon(Icons.search),
@@ -455,6 +445,10 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         child: LayoutBuilder(
           builder: (context, constraints) {
             final topics = _TopicStrip(
+              topics: [
+                _all,
+                if (feed.chips.isEmpty) ...[_live, _recent] else ...feed.chips,
+              ],
               selected: _topic,
               onSelected: _selectTopic,
             );
@@ -521,7 +515,9 @@ class _FeedRetry extends StatelessWidget {
                       : 'Không có video nào',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: error ? Theme.of(context).colorScheme.onSurface : Theme.of(context).colorScheme.onSurfaceVariant,
+                    color: error
+                        ? Theme.of(context).colorScheme.onSurface
+                        : Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 12),
@@ -533,6 +529,19 @@ class _FeedRetry extends StatelessWidget {
                   onPressed: onRetry,
                   child: const Text('Thử lại'),
                 ),
+                if (error)
+                  TextButton(
+                    onPressed: () => Navigator.push(
+                      context,
+                      MaterialPageRoute<void>(
+                        builder: (_) => const DownloadsScreen(),
+                      ),
+                    ),
+                    child: const Text(
+                      'Xem video đã tải xuống',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
               ],
             ),
           ),
@@ -543,10 +552,14 @@ class _FeedRetry extends StatelessWidget {
 }
 
 class _TopicStrip extends StatelessWidget {
-  const _TopicStrip({required this.selected, required this.onSelected});
-
-  final _Topic selected;
-  final ValueChanged<_Topic> onSelected;
+  const _TopicStrip({
+    required this.topics,
+    required this.selected,
+    required this.onSelected,
+  });
+  final List<BrowseChip> topics;
+  final BrowseChip selected;
+  final ValueChanged<BrowseChip> onSelected;
 
   @override
   Widget build(BuildContext context) {
@@ -555,7 +568,7 @@ class _TopicStrip extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Row(
         children: [
-          for (final topic in _Topic.values)
+          for (final topic in topics)
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 8),
               child: Semantics(

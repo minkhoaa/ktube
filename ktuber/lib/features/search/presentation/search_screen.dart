@@ -1,4 +1,7 @@
 import 'package:flutter/material.dart';
+import '../../../core/innertube/models/search_result_item.dart';
+import '../../feed/presentation/widgets/pagination.dart';
+import 'widgets/discovery_result_card.dart';
 import '../../history/presentation/confirm_clear_history.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/models/search_filter.dart';
@@ -206,7 +209,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       );
     }
 
-    if (searchState.results.isEmpty) {
+    if (searchState.results.isEmpty && searchState.continuationToken == null) {
       return Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -254,42 +257,63 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       );
     }
 
-    return RefreshIndicator(
-      color: const Color(0xFFFF0033),
-      backgroundColor: const Color(0xFF212121),
-      onRefresh: () async {
-        final error = await ref.read(searchProvider.notifier).refreshSearch();
-        if (error != null && context.mounted) {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(
-              SnackBar(
-                content: Text('Không thể làm mới kết quả: $error'),
-                behavior: SnackBarBehavior.floating,
-              ),
-            );
-        }
-      },
-      child: ListView.separated(
-        key: const PageStorageKey<String>('search-results'),
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.only(bottom: 80),
-        itemCount: searchState.results.length,
-        separatorBuilder: (context, index) =>
-            const Divider(color: Color(0xFF0F0F0F), height: 8, thickness: 8),
-        itemBuilder: (context, index) {
-          final video = searchState.results[index];
-          return VideoCard(
-            video: video,
-            onPointerDown: () {
-              ref.read(playerProvider.notifier).prefetchPointerDown(video.id);
-            },
-            onTap: () {
-              FocusScope.of(context).unfocus();
-              openWatch(context, ref, video);
-            },
-          );
+    final notifier = ref.read(searchProvider.notifier);
+    return PageScroll(
+      onMore: searchState.continuationToken != null && searchState.error == null
+          ? notifier.loadMore
+          : null,
+      child: RefreshIndicator(
+        color: const Color(0xFFFF0033),
+        backgroundColor: const Color(0xFF212121),
+        onRefresh: () async {
+          final error = await ref.read(searchProvider.notifier).refreshSearch();
+          if (error != null && context.mounted) {
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(
+                SnackBar(
+                  content: Text('Không thể làm mới kết quả: $error'),
+                  behavior: SnackBarBehavior.floating,
+                ),
+              );
+          }
         },
+        child: ListView.separated(
+          key: const PageStorageKey<String>('search-results'),
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 80),
+          itemCount:
+              searchState.results.length +
+              (searchState.continuationToken == null ? 0 : 1),
+          separatorBuilder: (context, index) =>
+              const Divider(color: Color(0xFF0F0F0F), height: 8, thickness: 8),
+          itemBuilder: (context, index) {
+            if (index == searchState.results.length) {
+              return PageFooter(
+                loading: searchState.isLoadingMore,
+                error: searchState.error,
+                onMore: notifier.loadMore,
+              );
+            }
+            final result = searchState.results[index];
+            if (result.type != SearchResultType.video) {
+              return DiscoveryResultCard(item: result);
+            }
+            final video = result.video!;
+            return VideoCard(
+              key: ValueKey(result.key),
+              onHide: () => notifier.hide(result),
+              video: video,
+              onPointerDown: () {
+                ref.read(playerProvider.notifier).prefetchPointerDown(video.id);
+              },
+              onTap: () {
+                FocusScope.of(context).unfocus();
+                openWatch(context, ref, video);
+              },
+            );
+          },
+        ),
       ),
     );
   }
@@ -472,14 +496,12 @@ class _QuickFilters extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const presets = <String, SearchFilter?>{
-      'Tất cả': SearchFilter(),
-      'Video': SearchFilter(type: SearchContentType.video),
-      // There is no Shorts filter or isShort discriminator on VideoItem:
-      // SearchDuration.short (<4min) would also match ordinary videos.
-      'Shorts': null,
-      'Kênh': SearchFilter(type: SearchContentType.channel),
-      'Mới nhất': SearchFilter(sortBy: SearchSortBy.uploadDate),
+    final presets = {
+      'Tất cả': const SearchFilter(),
+      'Video': current.copyWith(type: SearchContentType.video),
+      'Shorts': current.copyWith(type: SearchContentType.shorts),
+      'Kênh': current.copyWith(type: SearchContentType.channel),
+      'Mới nhất': current.copyWith(sortBy: SearchSortBy.uploadDate),
     };
 
     return SingleChildScrollView(
@@ -497,38 +519,22 @@ class _QuickFilters extends StatelessWidget {
     );
   }
 
-  Widget _chip(BuildContext context, String label, SearchFilter? preset) {
-    final selected = preset != null && current.matchesFilter(preset);
+  Widget _chip(BuildContext context, String label, SearchFilter preset) {
+    final selected = current.matchesFilter(preset);
     return ChoiceChip(
       selected: selected,
       label: Text(label),
       labelStyle: TextStyle(
         fontSize: 14,
         fontWeight: FontWeight.w500,
-        color: selected
-            ? const Color(0xFF0F0F0F)
-            : preset == null
-            ? const Color(0xFFAAAAAA)
-            : const Color(0xFFF1F1F1),
+        color: selected ? const Color(0xFF0F0F0F) : const Color(0xFFF1F1F1),
       ),
       showCheckmark: false,
       side: BorderSide.none,
       selectedColor: const Color(0xFFF1F1F1),
       backgroundColor: const Color(0xFF272727),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-      onSelected: (_) {
-        if (preset == null) {
-          ScaffoldMessenger.of(context)
-            ..hideCurrentSnackBar()
-            ..showSnackBar(
-              const SnackBar(
-                content: Text('Tìm kiếm chưa hỗ trợ lọc riêng Shorts.'),
-              ),
-            );
-        } else {
-          onChanged(preset);
-        }
-      },
+      onSelected: (_) => onChanged(preset),
     );
   }
 }

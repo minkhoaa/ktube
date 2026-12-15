@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -515,7 +516,7 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
-              feedProvider.overrideWith((ref) => feedVideos),
+              feedProvider.overrideWith((ref) => FeedNotifier(({continuation}) async => HomePage(items: feedVideos))),
               playerServiceProvider.overrideWithValue(service),
               innertubeClientProvider.overrideWithValue(
                 _Wave4BFakeClient(shorts: shortItems),
@@ -591,7 +592,7 @@ void main() {
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
-              feedProvider.overrideWith((ref) => feedVideos),
+              feedProvider.overrideWith((ref) => FeedNotifier(({continuation}) async => HomePage(items: feedVideos))),
               playerServiceProvider.overrideWithValue(service),
             ],
             child: const MaterialApp(home: FeedScreen()),
@@ -627,13 +628,13 @@ void main() {
           ProviderScope(
             overrides: [
               isInPipModeProvider.overrideWith((ref) => ref.watch(pipState)),
-              feedProvider.overrideWith((ref) async {
+              feedProvider.overrideWith((ref) {
                 final asyncVal = ref.watch(feedState);
-                return asyncVal.when(
-                  data: (d) => d,
+                return FeedNotifier(({continuation}) async => HomePage(items: await asyncVal.when<Future<List<VideoItem>>> (
+                  data: (d) async => d,
                   loading: () => Completer<List<VideoItem>>().future,
                   error: (e, st) => Future<List<VideoItem>>.error(e, st),
-                );
+                )));
               }),
               playerServiceProvider.overrideWithValue(service),
             ],

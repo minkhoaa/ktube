@@ -1,3 +1,4 @@
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,7 +23,7 @@ void main() {
       ProviderScope(
         overrides: [
           trendingProvider.overrideWith((ref) => MockTrendingNotifier(
-            TrendingState(trendingVideos: mockTrending, currentCountry: 'VN'),
+            TrendingState(pages: {TrendingTab.now: PagedResult(items: mockTrending)}),
           )),
         ],
         child: const MaterialApp(

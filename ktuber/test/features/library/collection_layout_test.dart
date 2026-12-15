@@ -1,3 +1,4 @@
+import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -127,7 +128,7 @@ class _Subs extends StateNotifier<SubscriptionsState>
 }
 
 class _Trends extends StateNotifier<TrendingState> implements TrendingNotifier {
-  _Trends() : super(const TrendingState(trendingVideos: [video]));
+  _Trends() : super(const TrendingState(pages: {TrendingTab.now: PagedResult(items: [video])}));
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -217,12 +218,14 @@ void main() {
             1050,
           );
         } else {
+          await t.ensureVisible(find.text(tab));
+          await t.pumpAndSettle();
           await t.tap(find.text(tab));
         }
         await t.pumpAndSettle();
         expect(
           DefaultTabController.of(t.element(find.byType(TabBar))).index,
-          tab == 'Giới thiệu' ? 2 : 1,
+          tab == 'Giới thiệu' ? 4 : 1,
         );
         final first = find.text(
           tab != 'Giới thiệu' ? video.title : 'Mô tả kênh',
@@ -350,7 +353,7 @@ void main() {
     expect(find.text('Kênh tin tức'), findsWidgets);
   });
   testWidgets(
-    'Trending labels the feed positions, separates unsupported categories',
+    'Trending labels the feed positions, separates categories',
     (t) async {
       await mount(t, const TrendingScreen(), width: 360);
       expect(find.text('#1'), findsOneWidget);

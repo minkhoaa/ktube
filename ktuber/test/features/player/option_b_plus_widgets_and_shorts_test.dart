@@ -7,6 +7,9 @@ import 'package:ktuber/core/innertube/models/channel_detail.dart';
 import 'package:ktuber/core/innertube/models/shorts_item.dart';
 import 'package:ktuber/core/innertube/models/subscribed_channel.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
+import 'package:ktuber/core/innertube/endpoints/discovery_endpoint.dart';
+import 'package:ktuber/core/innertube/models/search_result_item.dart';
 import 'package:ktuber/core/player/ktuber_player_backend.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
 import 'package:ktuber/core/player/player_state.dart';
@@ -852,6 +855,8 @@ void main() {
         );
         container.read(subscriptionsProvider);
         await tester.pumpAndSettle();
+        expect(container.read(subscriptionsProvider).isLoading, isFalse);
+        expect(container.read(subscriptionsProvider).errorMessage, isNull);
         expect(
           container
               .read(subscriptionsProvider)
@@ -1269,9 +1274,13 @@ class _ShellFakeInnertubeClient extends InnertubeClient {
   });
 
   @override
-  Future<List<VideoItem>> getHomeFeed({String? continuation}) async {
+  Future<DiscoveryPage> getChannelTabPage(String channelId, {ChannelTab tab = ChannelTab.videos, String? params, String? continuation}) async =>
+      DiscoveryPage(items: homeVideos.map(SearchResultItem.fromVideo).toList());
+
+  @override
+  Future<HomePage> getHomeFeedPage({String? continuation}) async {
     getHomeFeedCalls++;
-    return homeVideos;
+    return HomePage(items: homeVideos);
   }
 
   @override

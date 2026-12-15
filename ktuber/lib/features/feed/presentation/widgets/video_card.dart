@@ -11,15 +11,17 @@ import '../../../player/providers/player_provider.dart';
 import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
 import '../../../history/providers/history_provider.dart';
+import '../../../channel/presentation/channel_screen.dart';
 import '../../../player/presentation/widgets/queue_bottom_sheet.dart';
 
-enum _Action { save, download, share, next, queue }
+enum _Action { save, download, share, next, queue, channel, hide }
 
 class VideoCard extends StatelessWidget {
   final VideoItem video;
   final VoidCallback onTap;
   final VoidCallback? onPointerDown;
   final VoidCallback? onMore;
+  final VoidCallback Function()? onHide;
 
   const VideoCard({
     super.key,
@@ -27,11 +29,24 @@ class VideoCard extends StatelessWidget {
     required this.onTap,
     this.onPointerDown,
     this.onMore,
+    this.onHide,
   });
 
   static bool isLive(VideoItem video) => video.isLive;
 
-  static Future<void> showActions(BuildContext context, VideoItem video) async {
+  static void _openChannel(BuildContext context, VideoItem video) =>
+      Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => ChannelScreen(channelId: video.channelId),
+        ),
+      );
+
+  static Future<void> showActions(
+    BuildContext context,
+    VideoItem video, {
+    VoidCallback Function()? onHide,
+  }) async {
     final action = await showModalBottomSheet<_Action>(
       context: context,
       useRootNavigator: true,
@@ -56,12 +71,20 @@ class VideoCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
-              for (final (option, icon, label) in const [
+              for (final (option, icon, label) in [
                 (_Action.save, Icons.playlist_add, 'Lưu vào danh sách phát'),
                 (_Action.download, Icons.download_outlined, 'Tải xuống'),
                 (_Action.share, Icons.share_outlined, 'Chia sẻ'),
                 (_Action.next, Icons.playlist_play, 'Phát tiếp theo'),
                 (_Action.queue, Icons.queue_music, 'Thêm vào danh sách chờ'),
+                if (video.channelId?.isNotEmpty == true)
+                  (
+                    _Action.channel,
+                    Icons.account_circle_outlined,
+                    'Đi tới kênh',
+                  ),
+                if (onHide != null)
+                  (_Action.hide, Icons.not_interested, 'Không quan tâm'),
               ])
                 ListTile(
                   textColor: const Color(0xFFF1F1F1),
@@ -77,6 +100,19 @@ class VideoCard extends StatelessWidget {
     );
     if (action == null || !context.mounted) return;
     switch (action) {
+      case _Action.channel:
+        _openChannel(context, video);
+      case _Action.hide:
+        final messenger = ScaffoldMessenger.of(context);
+        final undo = onHide!();
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text('Đã ẩn video'),
+              action: SnackBarAction(label: 'Hoàn tác', onPressed: undo),
+            ),
+          );
       case _Action.next:
       case _Action.queue:
         enqueueVideo(context, video, next: action == _Action.next);
@@ -125,6 +161,9 @@ class VideoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final channelTap = video.channelId?.isNotEmpty == true
+        ? () => _openChannel(context, video)
+        : null;
     final largeText = MediaQuery.textScalerOf(context).scale(12.5) > 12.5;
     // Keep short age labels together on a wrapped metadata line.
     final age = video.publishedTime?.trim();
@@ -140,41 +179,46 @@ class VideoCard extends StatelessWidget {
             .map((value) => value.trim())
             .where((value) => value.isNotEmpty)
             .join(largeText ? ' ·\u00a0' : ' · ');
-    // The overflow button is a *sibling* on top of the pointer listener.
-    // It must not warm a stream or start playback while opening the menu.
+    // Only a playback target should start warming the stream.
+    Widget warm(Widget child) => Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) {
+        if (Scrollable.maybeOf(context)?.position.isScrollingNotifier.value !=
+            true) {
+          onPointerDown?.call();
+        }
+      },
+      child: child,
+    );
     return LayoutBuilder(
       builder: (context, constraints) => Stack(
         children: [
-          Listener(
-            behavior: HitTestBehavior.translucent,
-            onPointerDown: onPointerDown == null
-                ? null
-                : (_) {
-                    final scrollable = Scrollable.maybeOf(context);
-                    if (scrollable?.position.isScrollingNotifier.value ==
-                        true) {
-                      return;
-                    }
-                    onPointerDown!();
-                  },
-            child: InkWell(
-              onTap: onTap,
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _Thumbnail(video: video),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 12, 16, 12),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        _Avatar(video: video),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
+          InkWell(
+            onTap: onTap,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                warm(_Thumbnail(video: video)),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 16, 12),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Semantics(
+                        label: channelTap == null ? null : video.author,
+                        button: channelTap != null,
+                        child: InkWell(
+                          onTap: channelTap,
+                          child: _Avatar(video: video),
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            warm(
                               Text(
                                 video.title,
                                 maxLines: 2,
@@ -185,27 +229,32 @@ class VideoCard extends StatelessWidget {
                                   height: 1.28,
                                 ),
                               ),
-                              if (metadata.isNotEmpty) ...[
-                                const SizedBox(height: 4),
-                                Text(
+                            ),
+                            if (metadata.isNotEmpty) ...[
+                              const SizedBox(height: 4),
+                              InkWell(
+                                onTap: channelTap,
+                                child: Text(
                                   metadata,
                                   maxLines: largeText ? 2 : 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                                    color: Theme.of(
+                                      context,
+                                    ).colorScheme.onSurfaceVariant,
                                     fontSize: 12.5,
                                   ),
                                 ),
-                              ],
+                              ),
                             ],
-                          ),
+                          ],
                         ),
-                        const SizedBox(width: 36),
-                      ],
-                    ),
+                      ),
+                      const SizedBox(width: 36),
+                    ],
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
           Positioned(
@@ -213,12 +262,10 @@ class VideoCard extends StatelessWidget {
             top: constraints.maxWidth * 9 / 16 + 4,
             child: IconButton(
               constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-              icon: const Icon(
-                Icons.more_vert,
-                size: 20,
-              ),
+              icon: const Icon(Icons.more_vert, size: 20),
               tooltip: 'Thao tác khác',
-              onPressed: onMore ?? () => showActions(context, video),
+              onPressed:
+                  onMore ?? () => showActions(context, video, onHide: onHide),
             ),
           ),
         ],

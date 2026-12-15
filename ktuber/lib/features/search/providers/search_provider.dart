@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/models/search_filter.dart';
-import '../../../core/innertube/models/video_item.dart';
+import '../../../core/innertube/models/paged_result.dart';
+import '../../../core/innertube/models/search_result_item.dart';
 import '../../../core/storage/search_history_store.dart';
 import '../../player/providers/player_provider.dart';
 
@@ -18,7 +19,10 @@ class SearchState {
   final String submittedQuery;
   final List<String> suggestions;
   final List<String> history;
-  final List<VideoItem> results;
+  final PagedResult<SearchResultItem> page;
+  List<SearchResultItem> get results => page.items;
+  String? get continuationToken => page.continuationToken;
+  final bool isLoadingMore;
   final SearchFilter filter;
   final bool isLoading;
   final bool showSuggestions;
@@ -30,7 +34,8 @@ class SearchState {
     this.submittedQuery = '',
     this.suggestions = const [],
     this.history = const [],
-    this.results = const [],
+    this.page = const PagedResult(items: []),
+    this.isLoadingMore = false,
     this.filter = const SearchFilter(),
     this.isLoading = false,
     this.showSuggestions = true,
@@ -67,7 +72,8 @@ class SearchState {
     String? submittedQuery,
     List<String>? suggestions,
     List<String>? history,
-    List<VideoItem>? results,
+    PagedResult<SearchResultItem>? page,
+    bool? isLoadingMore,
     SearchFilter? filter,
     bool? isLoading,
     bool? showSuggestions,
@@ -80,7 +86,8 @@ class SearchState {
       submittedQuery: submittedQuery ?? this.submittedQuery,
       suggestions: suggestions ?? this.suggestions,
       history: history ?? this.history,
-      results: results ?? this.results,
+      page: page ?? this.page,
+      isLoadingMore: isLoadingMore ?? this.isLoadingMore,
       filter: filter ?? this.filter,
       isLoading: isLoading ?? this.isLoading,
       showSuggestions: showSuggestions ?? this.showSuggestions,
@@ -156,16 +163,15 @@ class SearchNotifier extends StateNotifier<SearchState> {
     final retainedSuggestions = trimmed.isEmpty
         ? const <String>[]
         : state.suggestions
-            .where((s) => s.toLowerCase().contains(trimmed.toLowerCase()))
-            .toList(growable: false);
+              .where((s) => s.toLowerCase().contains(trimmed.toLowerCase()))
+              .toList(growable: false);
 
     state = state.copyWith(
       query: query,
       showSuggestions: true,
       isLoading: false,
-      // A draft temporarily hides the submitted search. Back must still
-      // restore its Retry state, not turn a failure into empty results.
-      clearError: !state.hasSearched || state.results.isNotEmpty,
+      isLoadingMore: false,
+      clearError: !state.hasSearched,
       suggestions: retainedSuggestions,
     );
     _scheduleSuggestionsFetch(query);
@@ -180,11 +186,12 @@ class SearchNotifier extends StateNotifier<SearchState> {
     final retainedSuggestions = trimmed.isEmpty
         ? const <String>[]
         : state.suggestions
-            .where((s) => s.toLowerCase().contains(trimmed.toLowerCase()))
-            .toList(growable: false);
+              .where((s) => s.toLowerCase().contains(trimmed.toLowerCase()))
+              .toList(growable: false);
 
     state = state.copyWith(
       query: effectiveQuery,
+      isLoadingMore: false,
       showSuggestions: true,
       isLoading: false,
       suggestions: retainedSuggestions,
@@ -224,10 +231,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
         filter ?? (isNewQuery ? const SearchFilter() : state.filter);
     final shouldRecordHistory = recordHistory && !isRefresh;
     final optimisticHistory = shouldRecordHistory
-        ? <String>[
-            clean,
-            ...state.history.where((item) => item != clean),
-          ]
+        ? <String>[clean, ...state.history.where((item) => item != clean)]
         : state.history;
 
     state = state.copyWith(
@@ -235,7 +239,8 @@ class SearchNotifier extends StateNotifier<SearchState> {
       submittedQuery: clean,
       filter: effectiveFilter,
       history: optimisticHistory,
-      results: isRefresh ? state.results : const [],
+      page: isRefresh ? state.page : const PagedResult(items: []),
+      isLoadingMore: isRefresh,
       isLoading: !isRefresh,
       showSuggestions: false,
       hasSearched: isRefresh ? state.hasSearched : false,
@@ -249,10 +254,11 @@ class SearchNotifier extends StateNotifier<SearchState> {
 
     try {
       final client = _ref.read(innertubeClientProvider);
-      final results = await client.search(clean, filter: effectiveFilter);
+      final results = await client.searchPage(clean, filter: effectiveFilter);
       if (!mounted || generation != _searchGeneration) return;
       state = state.copyWith(
-        results: results,
+        page: results,
+        isLoadingMore: false,
         isLoading: false,
         showSuggestions: false,
         hasSearched: true,
@@ -261,7 +267,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
     } catch (e) {
       if (!mounted || generation != _searchGeneration) return;
       state = state.copyWith(
-        results: isRefresh ? state.results : const [],
+        isLoadingMore: false,
         isLoading: false,
         showSuggestions: false,
         hasSearched: true,
@@ -272,6 +278,62 @@ class SearchNotifier extends StateNotifier<SearchState> {
       // but publish results (including errors) without waiting for disk I/O.
       if (historyFuture != null) await historyFuture;
     }
+  }
+
+  Future<void> loadMore() async {
+    final token = state.continuationToken;
+    if (token == null ||
+        state.showSuggestions ||
+        state.isLoading ||
+        state.isLoadingMore) {
+      return;
+    }
+    final generation = _searchGeneration;
+    state = state.copyWith(isLoadingMore: true, clearError: true);
+    try {
+      final next = await _ref
+          .read(innertubeClientProvider)
+          .searchPage(
+            state.submittedQuery,
+            filter: state.filter,
+            continuation: token,
+          );
+      if (!mounted || generation != _searchGeneration) return;
+      state = state.copyWith(
+        page: state.page.append(next, (item) => item.key),
+        isLoadingMore: false,
+      );
+    } catch (e) {
+      if (mounted && generation == _searchGeneration) {
+        state = state.copyWith(isLoadingMore: false, error: e.toString());
+      }
+    }
+  }
+
+  void Function() hide(SearchResultItem item) {
+    final generation = _searchGeneration;
+    final index = state.results.indexOf(item);
+    void replace(List<SearchResultItem> items) {
+      state = state.copyWith(
+        page: PagedResult(
+          items: items,
+          continuationToken: state.continuationToken,
+        ),
+      );
+    }
+
+    replace([...state.results]..remove(item));
+    return () {
+      if (mounted &&
+          generation == _searchGeneration &&
+          index >= 0 &&
+          !state.results.contains(item)) {
+        replace(
+          [...state.results]
+            ..insert(index.clamp(0, state.results.length), item),
+        );
+      }
+    };
   }
 
   Future<String?> refreshSearch() async {
@@ -296,17 +358,15 @@ class SearchNotifier extends StateNotifier<SearchState> {
         ? state.submittedQuery
         : state.query;
     if (target.trim().isEmpty) return;
-    await performSearch(
-      target,
-      filter: state.filter,
-      recordHistory: false,
-    );
+    await performSearch(target, filter: state.filter, recordHistory: false);
   }
 
   Future<void> applyFilter(SearchFilter filter) async {
     // Taps can arrive before a chip rebuilds or disappears after Clear.
     // Compare with the live selection, not the one in the last frame.
-    if (!mounted || state.showSuggestions || state.filter.matchesFilter(filter)) {
+    if (!mounted ||
+        state.showSuggestions ||
+        state.filter.matchesFilter(filter)) {
       return;
     }
     await performSearch(
@@ -345,7 +405,8 @@ class SearchNotifier extends StateNotifier<SearchState> {
       query: '',
       submittedQuery: '',
       suggestions: const [],
-      results: const [],
+      page: const PagedResult(items: []),
+      isLoadingMore: false,
       filter: const SearchFilter(),
       isLoading: false,
       showSuggestions: true,
@@ -363,5 +424,5 @@ class SearchNotifier extends StateNotifier<SearchState> {
 
 final searchProvider =
     StateNotifierProvider.autoDispose<SearchNotifier, SearchState>((ref) {
-  return SearchNotifier(ref);
-});
+      return SearchNotifier(ref);
+    });

@@ -1,4 +1,5 @@
 class VideoItem {
+  final bool isShort;
   final String id;
   final String title;
   final String author;
@@ -10,6 +11,7 @@ class VideoItem {
   final String? channelAvatarUrl;
 
   const VideoItem({
+    this.isShort = false,
     required this.id,
     required this.title,
     required this.author,
@@ -32,6 +34,7 @@ class VideoItem {
   }
 
   Map<String, dynamic> toMap() => {
+    if (isShort) 'isShort': true,
     'id': id,
     'title': title,
     'author': author,
@@ -44,6 +47,7 @@ class VideoItem {
   };
 
   factory VideoItem.fromMap(Map<String, dynamic> map) => VideoItem(
+    isShort: map['isShort'] == true,
     id: map['id'] as String,
     title: map['title'] as String,
     author: map['author'] as String,
@@ -53,6 +57,24 @@ class VideoItem {
     publishedTime: map['publishedTime'] as String?,
     channelId: map['channelId'] as String?,
     channelAvatarUrl: map['channelAvatarUrl'] as String?,
+  );
+
+  VideoItem withChannel({
+    String? id,
+    String? name,
+    String? avatar,
+    bool short = false,
+  }) => VideoItem(
+    id: this.id,
+    title: title,
+    author: author.isEmpty ? name ?? '' : author,
+    duration: duration,
+    thumbnailUrl: thumbnailUrl,
+    viewCount: viewCount,
+    publishedTime: publishedTime,
+    channelId: channelId?.isNotEmpty == true ? channelId : id,
+    channelAvatarUrl: channelAvatarUrl ?? avatar,
+    isShort: short || isShort,
   );
 
   static String? _extractText(dynamic obj) {
@@ -95,11 +117,18 @@ class VideoItem {
     final channelThumb =
         json['channelThumbnailSupportedRenderers']?['channelThumbnailWithLinkRenderer']?['thumbnail']?['thumbnails']
             as List?;
-    if (channelThumb != null && channelThumb.isNotEmpty && channelThumb.last is Map) {
+    if (channelThumb != null &&
+        channelThumb.isNotEmpty &&
+        channelThumb.last is Map) {
       channelAvatarUrl = (channelThumb.last as Map)['url'] as String?;
     }
 
-    final duration = _extractText(json['lengthText']) ?? '';
+    final live = (json['badges'] as List? ?? []).any(
+      (badge) =>
+          badge['metadataBadgeRenderer']?['style'] ==
+          'BADGE_STYLE_TYPE_LIVE_NOW',
+    );
+    final duration = live ? 'LIVE' : _extractText(json['lengthText']) ?? '';
 
     String thumbnailUrl = '';
     if (json['thumbnail'] is Map) {
@@ -116,6 +145,7 @@ class VideoItem {
 
     return VideoItem(
       id: videoId,
+      isShort: json['navigationEndpoint']?['reelWatchEndpoint'] != null,
       title: title,
       author: author,
       duration: duration,
@@ -134,6 +164,7 @@ class VideoItem {
     final contentType = vm['contentType'] as String?;
     if (contentType != null &&
         contentType != 'LOCKUP_CONTENT_TYPE_VIDEO' &&
+        contentType != 'LOCKUP_CONTENT_TYPE_SHORTS' &&
         contentType != 'LOCKUP_CONTENT_TYPE_CLIP') {
       return null;
     }
@@ -146,12 +177,11 @@ class VideoItem {
         rendererContext?['commandContext']?['onTap']?['innertubeCommand']?['reelWatchEndpoint']?['videoId']
             as String?;
     final contentId = vm['contentId'] as String?;
-    final videoId =
-        (watchVideoId != null && watchVideoId.isNotEmpty)
-            ? watchVideoId
-            : (reelVideoId != null && reelVideoId.isNotEmpty)
-            ? reelVideoId
-            : (contentId ?? '');
+    final videoId = (watchVideoId != null && watchVideoId.isNotEmpty)
+        ? watchVideoId
+        : (reelVideoId != null && reelVideoId.isNotEmpty)
+        ? reelVideoId
+        : (contentId ?? '');
     if (videoId.isEmpty) return null;
 
     // Thumbnail & Duration badge from contentImage.thumbnailViewModel
@@ -191,8 +221,9 @@ class VideoItem {
               if (badge is! Map) continue;
               final badgeVm = badge['thumbnailBadgeViewModel'] as Map?;
               final text =
-                  (badgeVm?['text'] as String?) ??
-                  _extractText(badgeVm?['text']);
+                  badgeVm?['badgeStyle'] == 'THUMBNAIL_BADGE_STYLE_LIVE'
+                  ? 'LIVE'
+                  : _extractText(badgeVm?['text']);
               if (text != null && text.trim().isNotEmpty) {
                 duration = text.trim();
                 break;
@@ -278,16 +309,17 @@ class VideoItem {
           }
         }
 
-        if (rowTexts.isNotEmpty) {
+        // Upload grids omit the author row: their only row is views + age.
+        if (rowTexts.length == 1 &&
+            rowTexts.first.length >= 2 &&
+            channelId == null) {
+          viewCount = rowTexts.first.first;
+          publishedTime = rowTexts.first[1];
+        } else if (rowTexts.isNotEmpty) {
           author = rowTexts.first.first;
-        }
-        if (rowTexts.length >= 2) {
-          final secondRow = rowTexts[1];
-          if (secondRow.isNotEmpty) {
-            viewCount = secondRow.first;
-          }
-          if (secondRow.length >= 2) {
-            publishedTime = secondRow[1];
+          if (rowTexts.length >= 2) {
+            viewCount = rowTexts[1].first;
+            publishedTime = rowTexts[1].elementAtOrNull(1);
           }
         }
       }
@@ -303,6 +335,8 @@ class VideoItem {
       publishedTime: publishedTime,
       channelId: channelId,
       channelAvatarUrl: channelAvatarUrl,
+      isShort:
+          reelVideoId != null || contentType == 'LOCKUP_CONTENT_TYPE_SHORTS',
     );
   }
 }

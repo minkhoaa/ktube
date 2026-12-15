@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:ktuber/core/innertube/models/paged_result.dart';
+import 'package:ktuber/core/innertube/models/search_result_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -76,6 +78,7 @@ class _RecordedSearchCall {
 
 class _FakeSearchInnertubeClient extends InnertubeClient {
   final List<VideoItem> homeVideos;
+  final List<VideoItem> shelf;
   final List<ShortsItem> shorts;
   final Future<List<VideoItem>> Function()? onGetHomeFeed;
   final Future<List<ShortsItem>> Function()? onFetchShortsFeed;
@@ -88,6 +91,7 @@ class _FakeSearchInnertubeClient extends InnertubeClient {
 
   _FakeSearchInnertubeClient({
     this.homeVideos = const [],
+    this.shelf = const [],
     this.shorts = const [],
     this.onGetHomeFeed,
     this.onFetchShortsFeed,
@@ -96,10 +100,8 @@ class _FakeSearchInnertubeClient extends InnertubeClient {
   });
 
   @override
-  Future<List<VideoItem>> getHomeFeed({String? continuation}) async {
-    if (onGetHomeFeed != null) return onGetHomeFeed!();
-    return homeVideos;
-  }
+  Future<HomePage> getHomeFeedPage({String? continuation}) async =>
+      HomePage(items: onGetHomeFeed != null ? await onGetHomeFeed!() : homeVideos, shortsShelf: shelf);
 
   @override
   Future<List<ShortsItem>> fetchShortsFeed({String? continuation}) async {
@@ -117,16 +119,14 @@ class _FakeSearchInnertubeClient extends InnertubeClient {
   }
 
   @override
-  Future<List<VideoItem>> search(
+  Future<PagedResult<SearchResultItem>> searchPage(
     String query, {
     String? continuation,
     SearchFilter? filter,
   }) async {
     searchCalls.add(_RecordedSearchCall(query, filter));
-    if (onSearch != null) {
-      return onSearch!(query, filter);
-    }
-    return const [];
+    final videos = await onSearch?.call(query, filter) ?? const <VideoItem>[];
+    return PagedResult(items: videos.map(SearchResultItem.fromVideo).toList());
   }
 }
 
@@ -941,6 +941,25 @@ void main() {
   });
 
   group('Top-bar Search across Feed, Shorts, Library & 4-tab PersistentShell', () {
+    testWidgets('Home Shorts shelf selects its exact video on the Shorts tab', (tester) async {
+      final backend = _FakeBackend();
+      final service = KtuberPlayerService(backend: backend);
+      addTearDown(service.dispose);
+      final client = _FakeSearchInnertubeClient(shelf: const [
+        VideoItem(id:'shelf-id', title:'Shelf video', author:'',duration:'',thumbnailUrl:'',isShort:true),
+      ], shorts: sampleShorts);
+      await tester.pumpWidget(ProviderScope(overrides: [
+        playerServiceProvider.overrideWithValue(service),
+        innertubeClientProvider.overrideWithValue(client),
+      ],child: const KTuberApp()));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Shelf video'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<BottomNavigationBar>(find.byType(BottomNavigationBar)).currentIndex, 1);
+      expect(backend.playedShortsIds, ['shelf-id']);
+      await tester.pumpWidget(const SizedBox());
+    });
+
     testWidgets(
       'FeedScreen & LibraryScreen open SearchScreen from top AppBar Search button and Feed cancels pending idle prefetch',
       (tester) async {

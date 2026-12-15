@@ -1,9 +1,4 @@
-enum InnertubeClientType {
-  web,
-  ios,
-  android,
-  androidVr,
-}
+enum InnertubeClientType { web, ios, android, androidVr }
 
 class InnertubeContext {
   static const String baseUrl = 'https://www.youtube.com/youtubei/v1';
@@ -37,22 +32,31 @@ class InnertubeContext {
     return Uri.parse('$baseUrl/$normalized?prettyPrint=false');
   }
 
-  static Map<String, dynamic> buildWebPayload({
-    Map<String, dynamic>? additional,
+  static Map<String, dynamic> webContext({
+    String gl = 'VN',
+    String hl = 'vi',
     String? visitorData,
-  }) {
-    final client = <String, dynamic>{
+  }) => {
+    'client': {
       'clientName': 'WEB',
       'clientVersion': webClientVersion,
       'platform': 'DESKTOP',
-      'hl': 'vi',
-      'gl': 'VN',
+      'hl': hl,
+      'gl': gl,
       'utcOffsetMinutes': 420,
       if (visitorData != null && visitorData.isNotEmpty)
         'visitorData': visitorData,
-    };
+    },
+  };
+
+  static Map<String, dynamic> buildWebPayload({
+    String gl = 'VN',
+    String hl = 'vi',
+    Map<String, dynamic>? additional,
+    String? visitorData,
+  }) {
     final payload = <String, dynamic>{
-      'context': {'client': client},
+      'context': webContext(gl: gl, hl: hl, visitorData: visitorData),
     };
     if (additional != null) {
       payload.addAll(additional);
@@ -145,9 +149,15 @@ class InnertubeContext {
   }) {
     switch (clientType) {
       case InnertubeClientType.web:
-        return buildWebPayload(additional: additional, visitorData: visitorData);
+        return buildWebPayload(
+          additional: additional,
+          visitorData: visitorData,
+        );
       case InnertubeClientType.ios:
-        return buildIosPayload(additional: additional, visitorData: visitorData);
+        return buildIosPayload(
+          additional: additional,
+          visitorData: visitorData,
+        );
       case InnertubeClientType.android:
         return buildAndroidPayload(
           additional: additional,

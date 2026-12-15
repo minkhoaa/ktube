@@ -1,4 +1,5 @@
 import '../models/channel_detail.dart';
+import 'discovery_endpoint.dart';
 import '../models/video_item.dart';
 
 class ChannelEndpoint {
@@ -114,88 +115,66 @@ class ChannelEndpoint {
     );
   }
 
-  static List<VideoItem> parseChannelVideos(Map<String, dynamic> json) {
-    final List<VideoItem> items = [];
-    final Set<String> seenIds = {};
-    try {
-      final tabs =
-          (json['contents']?['twoColumnBrowseResultsRenderer']?['tabs'] ??
-                  json['contents']?['singleColumnBrowseResultsRenderer']?['tabs'])
-              as List?;
-      if (tabs != null) {
-        for (final tab in tabs) {
-          if (tab is! Map) continue;
-          final tabContent = tab['tabRenderer']?['content'];
-          if (tabContent is Map) {
-            _collectVideosFromNode(tabContent, items, seenIds);
-          }
-        }
-      }
-    } catch (_) {}
-    return items;
+  static List<VideoItem> parseChannelVideos(Json json) =>
+      DiscoveryEndpoint.parse(json).videos;
+
+  static ChannelTab? tabType(Map tab) {
+    final url =
+        tab['endpoint']?['commandMetadata']?['webCommandMetadata']?['url']
+            as String?;
+    for (final key in [
+      tab['tabIdentifier'],
+      url?.split('/').last,
+      tab['title'],
+    ]) {
+      final type = switch (key?.toString().trim().toLowerCase()) {
+        'featured' || 'home' || 'trang chủ' => ChannelTab.home,
+        'videos' || 'video' => ChannelTab.videos,
+        'shorts' => ChannelTab.shorts,
+        'playlists' || 'danh sách phát' => ChannelTab.playlists,
+        'about' || 'giới thiệu' => ChannelTab.about,
+        _ => null,
+      };
+      if (type != null) return type;
+    }
+    return null;
   }
 
-  static void _collectVideosFromNode(
-    dynamic node,
-    List<VideoItem> items,
-    Set<String> seenIds,
-  ) {
-    if (node is List) {
-      for (final elem in node) {
-        _collectVideosFromNode(elem, items, seenIds);
+  static ChannelDetail parseChannel(Json json, String id) {
+    final header = parseChannelHeader(json);
+    final pages = <ChannelTab, DiscoveryPage>{};
+    final endpoints = <ChannelTab, TabEndpoint>{};
+    for (final tab in DiscoveryEndpoint.tabs(json)) {
+      final type =
+          tabType(tab) ?? (tab['title'] == null ? ChannelTab.home : null);
+      if (type == null) continue;
+      final browse = tab['endpoint']?['browseEndpoint'];
+      if (browse != null) {
+        endpoints[type] = (
+          browseId: browse['browseId'] as String? ?? id,
+          params: browse['params'] as String?,
+        );
       }
-      return;
-    }
-    if (node is! Map) return;
-
-    if (node['videoRenderer'] is Map) {
-      final v = VideoItem.fromRenderer(
-        Map<String, dynamic>.from(node['videoRenderer'] as Map),
-      );
-      if (v.id.isNotEmpty && seenIds.add(v.id)) {
-        items.add(v);
-      }
-      return;
-    }
-    if (node['gridVideoRenderer'] is Map) {
-      final v = VideoItem.fromRenderer(
-        Map<String, dynamic>.from(node['gridVideoRenderer'] as Map),
-      );
-      if (v.id.isNotEmpty && seenIds.add(v.id)) {
-        items.add(v);
-      }
-      return;
-    }
-    if (node['lockupViewModel'] is Map) {
-      final v = VideoItem.tryFromLockupViewModel(
-        Map<String, dynamic>.from(node['lockupViewModel'] as Map),
-      );
-      if (v != null && v.id.isNotEmpty && seenIds.add(v.id)) {
-        items.add(v);
-      }
-      return;
-    }
-
-    // Traverse standard container keys only (avoid unrelated metadata/menus)
-    for (final key in const [
-      'richGridRenderer',
-      'richItemRenderer',
-      'richSectionRenderer',
-      'richShelfRenderer',
-      'sectionListRenderer',
-      'itemSectionRenderer',
-      'shelfRenderer',
-      'horizontalListRenderer',
-      'expandedShelfContentsRenderer',
-      'gridRenderer',
-      'content',
-      'contents',
-      'items',
-    ]) {
-      if (node.containsKey(key)) {
-        _collectVideosFromNode(node[key], items, seenIds);
+      if (tab['content'] != null) {
+        pages[type] = DiscoveryEndpoint.parse(
+          tab['content'],
+          shorts: type == ChannelTab.shorts,
+        );
       }
     }
+    return header.copyWith(
+      channelId: header.channelId.isEmpty ? id : header.channelId,
+      isSubscribed:
+          json['header']?['c4TabbedHeaderRenderer']?['subscribeButton']?['subscribeButtonRenderer']?['subscribed'] ==
+          true,
+      endpoints: endpoints,
+      pages: pages,
+      sorts: pages[ChannelTab.videos]?.chips,
+      homeVideos: pages[ChannelTab.home]?.videos,
+      uploadVideos: pages[ChannelTab.videos]?.videos,
+      shortsVideos: pages[ChannelTab.shorts]?.videos,
+      description: pages[ChannelTab.about]?.description,
+    );
   }
 
   static String? _extractLastImageUrl(dynamic list) {

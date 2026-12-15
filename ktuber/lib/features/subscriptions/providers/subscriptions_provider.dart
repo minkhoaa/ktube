@@ -4,6 +4,55 @@ import '../../../core/innertube/models/subscribed_channel.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../../core/storage/local_subscriptions_store.dart';
 import '../../player/providers/player_provider.dart';
+import '../../../core/innertube/models/paged_result.dart';
+import '../../history/providers/history_provider.dart';
+import '../../auth/providers/auth_provider.dart';
+
+final _age = RegExp(
+  r'(\d+)\s+(giây|phút|giờ|ngày|tuần|tháng|năm|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+(?:trước|ago)',
+);
+int _ageSeconds(VideoItem v) {
+  final text = v.publishedTime?.trim().toLowerCase() ?? '';
+  if (v.isLive || text == 'vừa xong' || text == 'just now') return 0;
+  if (text == 'hôm nay' || text == 'today') return 1;
+  final match = _age.firstMatch(text);
+  if (match == null) {
+    final date = DateTime.tryParse(text);
+    return date == null ? 1 << 50 : DateTime.now().difference(date).inSeconds;
+  }
+  final seconds = switch (match[2]) {
+    'giây' || 'second' || 'seconds' => 1,
+    'phút' || 'minute' || 'minutes' => 60,
+    'giờ' || 'hour' || 'hours' => 3600,
+    'ngày' || 'day' || 'days' => 86400,
+    'tuần' || 'week' || 'weeks' => 604800,
+    'tháng' || 'month' || 'months' => 2592000,
+    _ => 31536000,
+  };
+  return int.parse(match[1]!) * seconds;
+}
+
+bool isToday(VideoItem v) {
+  final date = DateTime.tryParse(v.publishedTime ?? '')?.toLocal();
+  final now = DateTime.now();
+  return date != null
+      ? date.year == now.year && date.month == now.month && date.day == now.day
+      : _ageSeconds(v) < 86400;
+}
+
+bool isShortVideo(VideoItem video) {
+  if (video.isShort) return true;
+  if (!RegExp(r'^(?:\d+:){0,2}\d{1,2}$').hasMatch(video.duration)) return false;
+  final seconds = video.duration
+      .split(':')
+      .fold<int>(0, (s, part) => s * 60 + int.parse(part));
+  return seconds > 0 && seconds <= 60;
+}
+
+class SubscriptionSyncException implements Exception {
+  @override
+  String toString() => 'Đã lưu trên thiết bị nhưng chưa đồng bộ với YouTube.';
+}
 
 class SubscriptionsState {
   final List<SubscribedChannel> channels;
@@ -11,6 +60,8 @@ class SubscriptionsState {
   final bool isLoading;
   final bool isAuthenticated;
   final String? errorMessage;
+  final bool isLoadingMore;
+  final String? continuationToken;
 
   const SubscriptionsState({
     this.channels = const [],
@@ -18,23 +69,22 @@ class SubscriptionsState {
     this.isLoading = false,
     this.isAuthenticated = false,
     this.errorMessage,
+    this.isLoadingMore = false,
+    this.continuationToken,
   });
 
-  SubscriptionsState copyWith({
-    List<SubscribedChannel>? channels,
-    List<VideoItem>? feedVideos,
-    bool? isLoading,
-    bool? isAuthenticated,
-    String? errorMessage,
-  }) {
-    return SubscriptionsState(
-      channels: channels ?? this.channels,
-      feedVideos: feedVideos ?? this.feedVideos,
-      isLoading: isLoading ?? this.isLoading,
-      isAuthenticated: isAuthenticated ?? this.isAuthenticated,
-      errorMessage: errorMessage ?? this.errorMessage,
-    );
-  }
+  SubscriptionsState update({
+    List<VideoItem>? videos,
+    bool more = false,
+    String? error,
+  }) => SubscriptionsState(
+    channels: channels,
+    feedVideos: videos ?? feedVideos,
+    isAuthenticated: isAuthenticated,
+    continuationToken: continuationToken,
+    isLoadingMore: more,
+    errorMessage: error,
+  );
 }
 
 /// Lightweight local-only subscribed channel IDs notifier.
@@ -45,7 +95,9 @@ class LocalSubscribedIdsNotifier extends StateNotifier<Set<String>> {
   final InnertubeClient _client;
   final Set<String> _explicitlyUnsubscribed = <String>{};
 
+  final void Function()? onChanged;
   LocalSubscribedIdsNotifier({
+    this.onChanged,
     required LocalSubscriptionsStore store,
     required InnertubeClient client,
   }) : _store = store,
@@ -94,9 +146,8 @@ class LocalSubscribedIdsNotifier extends StateNotifier<Set<String>> {
       }
     } else {
       _explicitlyUnsubscribed.add(channelId);
-      if (state.contains(channelId)) {
-        state = Set<String>.from(state)..remove(channelId);
-      }
+      // A remote hint can be true before this ID is present locally.
+      state = Set<String>.from(state)..remove(channelId);
     }
   }
 
@@ -107,170 +158,245 @@ class LocalSubscribedIdsNotifier extends StateNotifier<Set<String>> {
     final alreadySubscribed =
         isChannelSubscribed(channel.channelId, remoteHint: remoteHint) ||
         await _store.isSubscribed(channel.channelId);
+    final id = channel.channelId;
     if (alreadySubscribed) {
-      _explicitlyUnsubscribed.add(channel.channelId);
-      await _store.removeSubscription(channel.channelId);
-      if (!mounted) return;
-      final updated = Set<String>.from(state)..remove(channel.channelId);
-      state = updated;
-      if (_client.isAuthenticated) {
-        try {
-          await _client.unsubscribeChannel(channel.channelId);
-        } catch (_) {
-          // Keep optimistic local state when offline.
-        }
-      }
+      await _store.removeSubscription(id);
     } else {
-      _explicitlyUnsubscribed.remove(channel.channelId);
       await _store.addSubscription(channel);
-      if (!mounted) return;
-      state = {...state, channel.channelId};
+    }
+    if (!mounted) return;
+    setSubscribedIdLocal(id, !alreadySubscribed);
+    try {
       if (_client.isAuthenticated) {
-        try {
-          await _client.subscribeChannel(channel.channelId);
-        } catch (_) {
-          // Keep optimistic local state when offline.
-        }
+        final ok = await (alreadySubscribed
+            ? _client.unsubscribeChannel(id)
+            : _client.subscribeChannel(id));
+        if (!ok) throw SubscriptionSyncException();
       }
+    } catch (_) {
+      throw SubscriptionSyncException();
+    } finally {
+      if (mounted) onChanged?.call();
     }
   }
 }
 
+// Subscribing from Watch must not instantiate the full feed.
+final _subscriptionRevision = StateProvider<int>((_) => 0);
+
 final localSubscribedIdsProvider =
     StateNotifierProvider<LocalSubscribedIdsNotifier, Set<String>>((ref) {
-      final store = ref.watch(localSubscriptionsStoreProvider);
-      final client = ref.watch(innertubeClientProvider);
-      return LocalSubscribedIdsNotifier(store: store, client: client);
+      ref.watch(authProvider.select((auth) => auth.isLoggedIn));
+      return LocalSubscribedIdsNotifier(
+        store: ref.watch(localSubscriptionsStoreProvider),
+        client: ref.watch(innertubeClientProvider),
+        onChanged: () => ref.read(_subscriptionRevision.notifier).state++,
+      );
     });
 
 class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
   final InnertubeClient _client;
   final LocalSubscriptionsStore _store;
-  final void Function(Set<String> ids)? _onIdsLoaded;
-  final void Function(String channelId, bool subscribed)? _onChannelToggled;
+  final LocalSubscribedIdsNotifier _ids;
+  final bool _ownsIds;
+  final Set<String> Function()? _watched;
+  int _generation = 0;
 
   SubscriptionsNotifier({
     required InnertubeClient client,
     required LocalSubscriptionsStore store,
-    void Function(Set<String> ids)? onIdsLoaded,
-    void Function(String channelId, bool subscribed)? onChannelToggled,
+    LocalSubscribedIdsNotifier? ids,
+    Set<String> Function()? watched,
   }) : _client = client,
        _store = store,
-       _onIdsLoaded = onIdsLoaded,
-       _onChannelToggled = onChannelToggled,
+       _ownsIds = ids == null,
+       _ids = ids ?? LocalSubscribedIdsNotifier(store: store, client: client),
+       _watched = watched,
        super(const SubscriptionsState()) {
     loadSubscriptions();
   }
 
-  Future<void> syncFromLocalStore(Set<String> activeIds) async {
-    try {
-      final localChannels = await _store.getSubscriptions();
-      if (!mounted) return;
-      final channelsById = <String, SubscribedChannel>{
-        for (final channel in state.channels)
-          if (activeIds.contains(channel.channelId)) channel.channelId: channel,
-        for (final channel in localChannels)
-          if (activeIds.contains(channel.channelId)) channel.channelId: channel,
-      };
-      state = state.copyWith(channels: channelsById.values.toList());
-    } catch (_) {
-      // Non-fatal if local store is unavailable.
-    }
+  @override
+  void dispose() {
+    if (_ownsIds) _ids.dispose();
+    super.dispose();
+  }
+
+  void _publish(
+    Iterable<SubscribedChannel> channels,
+    List<VideoItem> videos,
+    String? token, {
+    String? error,
+  }) {
+    final watched = _watched?.call() ?? const <String>{};
+    final fresh = videos
+        .where((v) => isToday(v) && !watched.contains(v.id))
+        .map((v) => v.channelId)
+        .toSet();
+    final byId = <String, SubscribedChannel>{
+      if (_client.isAuthenticated)
+        for (final v in videos)
+          if (v.channelId?.isNotEmpty == true)
+            v.channelId!: SubscribedChannel(
+              channelId: v.channelId!,
+              title: v.author,
+              avatarUrl: v.channelAvatarUrl,
+            ),
+      for (final c in channels) c.channelId: c,
+    }..removeWhere((id, _) => _ids._explicitlyUnsubscribed.contains(id));
+    state = SubscriptionsState(
+      isAuthenticated: _client.isAuthenticated,
+      channels: [
+        for (final channel in byId.values)
+          SubscribedChannel(
+            channelId: channel.channelId,
+            title: channel.title,
+            avatarUrl: channel.avatarUrl,
+            hasNewVideos: fresh.contains(channel.channelId),
+          ),
+      ],
+      feedVideos: videos
+          .where((v) => !_ids._explicitlyUnsubscribed.contains(v.channelId))
+          .toList(),
+      continuationToken: token,
+      errorMessage: error,
+    );
+    _ids.syncKnownSubscribedIds(byId.keys.toSet());
   }
 
   Future<void> loadSubscriptions() async {
-    state = state.copyWith(isLoading: true);
+    final gen = ++_generation;
+    state = SubscriptionsState(
+      isLoading: true,
+      isAuthenticated: _client.isAuthenticated,
+    );
+    final channels = <SubscribedChannel>[];
     try {
-      final videos = await _client.getHomeFeed();
-      final localChannels = await _store.getSubscriptions();
-      var remoteChannels = <SubscribedChannel>[];
-      if (_client.isAuthenticated) {
-        try {
-          remoteChannels = await _client.fetchSubscribedChannels();
-        } catch (_) {
-          // Local subscriptions remain available when remote sync is unavailable.
-        }
+      final local = await _store.getSubscriptions();
+      if (!mounted || gen != _generation) return;
+      channels.addAll(local);
+      if (local.isNotEmpty) {
+        state = SubscriptionsState(
+          channels: local,
+          isLoading: true,
+          isAuthenticated: _client.isAuthenticated,
+        );
       }
-      final channelsById = <String, SubscribedChannel>{
-        for (final channel in remoteChannels) channel.channelId: channel,
-        for (final channel in localChannels) channel.channelId: channel,
-      };
-      if (!mounted) return;
-      state = state.copyWith(
-        channels: channelsById.values.toList(),
-        feedVideos: videos,
-        isLoading: false,
-        isAuthenticated: _client.isAuthenticated,
-      );
-      _onIdsLoaded?.call(channelsById.keys.toSet());
+      final remote = _client.isAuthenticated
+          ? await _client.getSubscriptionsFeedPage()
+          : null;
+      if (!mounted || gen != _generation) return;
+      if (remote != null) channels.insertAll(0, remote.channels);
+      if (remote != null && (remote.items.isNotEmpty || local.isEmpty)) {
+        _publish(channels, remote.items, remote.continuationToken);
+        return;
+      }
+      final videos = <VideoItem>[];
+      String? error;
+      final seen = <String>{};
+      for (var i = 0; i < local.length; i += 4) {
+        await Future.wait(
+          local.skip(i).take(4).map((channel) async {
+            try {
+              final page = await _client.getChannelTabPage(channel.channelId);
+              for (final video in page.videos) {
+                if (seen.add(video.id)) {
+                  videos.add(
+                    video.withChannel(
+                      id: channel.channelId,
+                      name: channel.title,
+                      avatar: channel.avatarUrl,
+                    ),
+                  );
+                }
+              }
+            } catch (e) {
+              error = e.toString();
+            }
+          }),
+        );
+        if (!mounted || gen != _generation) return;
+      }
+      final ages = {for (final v in videos) v.id: _ageSeconds(v)};
+      videos.sort((a, b) => ages[a.id]!.compareTo(ages[b.id]!));
+      _publish(channels, videos, remote?.continuationToken, error: error);
     } catch (e) {
-      final localChannels = await _store.getSubscriptions();
-      if (!mounted) return;
-      state = state.copyWith(
-        channels: localChannels,
-        isLoading: false,
-        isAuthenticated: _client.isAuthenticated,
-        errorMessage: e.toString(),
-      );
-      _onIdsLoaded?.call(localChannels.map((c) => c.channelId).toSet());
+      if (mounted && gen == _generation) {
+        _publish(channels, [], null, error: e.toString());
+      }
     }
   }
 
-  Future<void> toggleSubscribe(SubscribedChannel channel) async {
-    final alreadySubscribed =
-        state.channels.any((item) => item.channelId == channel.channelId) ||
-        await _store.isSubscribed(channel.channelId);
-    if (alreadySubscribed) {
-      await _store.removeSubscription(channel.channelId);
-      if (!mounted) return;
-      state = state.copyWith(
-        channels: state.channels
-            .where((item) => item.channelId != channel.channelId)
-            .toList(),
+  Future<void> loadMore() async {
+    final token = state.continuationToken;
+    if (token == null || state.isLoadingMore || state.isLoading) return;
+    final gen = _generation;
+    state = state.update(more: true);
+    try {
+      final next = await _client.getSubscriptionsFeedPage(continuation: token);
+      if (!mounted || gen != _generation) return;
+      final merged = PagedResult(
+        items: state.feedVideos,
+        continuationToken: token,
+      ).append(next, (v) => v.id);
+      _publish(
+        [...state.channels, ...next.channels],
+        merged.items,
+        merged.continuationToken,
       );
-      _onChannelToggled?.call(channel.channelId, false);
-      if (_client.isAuthenticated) {
-        try {
-          await _client.unsubscribeChannel(channel.channelId);
-        } catch (_) {
-          // Keep the optimistic local state when synchronization is offline.
-        }
+    } catch (e) {
+      if (mounted && gen == _generation) {
+        state = state.update(error: e.toString());
       }
-    } else {
-      await _store.addSubscription(channel);
-      if (!mounted) return;
-      final channels = [...state.channels, channel];
-      state = state.copyWith(channels: channels);
-      _onChannelToggled?.call(channel.channelId, true);
-      if (_client.isAuthenticated) {
-        try {
-          await _client.subscribeChannel(channel.channelId);
-        } catch (_) {
-          // Keep the optimistic local state when synchronization is offline.
-        }
+    }
+  }
+
+  void Function() hide(VideoItem video) {
+    final gen = _generation;
+    final index = state.feedVideos.indexOf(video);
+    void replace(List<VideoItem> videos) {
+      state = state.update(
+        videos: videos,
+        more: state.isLoadingMore,
+        error: state.errorMessage,
+      );
+    }
+
+    replace([...state.feedVideos]..remove(video));
+    return () {
+      if (mounted &&
+          gen == _generation &&
+          index >= 0 &&
+          !state.feedVideos.contains(video)) {
+        replace(
+          [...state.feedVideos]
+            ..insert(index.clamp(0, state.feedVideos.length), video),
+        );
       }
+    };
+  }
+
+  Future<void> toggleSubscribe(SubscribedChannel channel) async {
+    try {
+      await _ids.toggleSubscribe(channel);
+    } finally {
+      if (_ownsIds && mounted) await loadSubscriptions();
     }
   }
 }
 
 final subscriptionsProvider =
     StateNotifierProvider<SubscriptionsNotifier, SubscriptionsState>((ref) {
-      final client = ref.watch(innertubeClientProvider);
-      final store = ref.watch(localSubscriptionsStoreProvider);
       final notifier = SubscriptionsNotifier(
-        client: client,
-        store: store,
-        onIdsLoaded: (ids) => ref
-            .read(localSubscribedIdsProvider.notifier)
-            .syncKnownSubscribedIds(ids),
-        onChannelToggled: (channelId, subscribed) => ref
-            .read(localSubscribedIdsProvider.notifier)
-            .setSubscribedIdLocal(channelId, subscribed),
+        client: ref.watch(innertubeClientProvider),
+        store: ref.watch(localSubscriptionsStoreProvider),
+        ids: ref.watch(localSubscribedIdsProvider.notifier),
+        watched: () => ref
+            .read(historyProvider)
+            .items
+            .map((item) => item.video.id)
+            .toSet(),
       );
-      ref.listen<Set<String>>(localSubscribedIdsProvider, (previous, next) {
-        if (previous != next) {
-          notifier.syncFromLocalStore(next);
-        }
-      });
+      ref.listen(_subscriptionRevision, (_, _) => notifier.loadSubscriptions());
       return notifier;
     });
