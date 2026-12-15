@@ -22,7 +22,6 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
 import org.chromium.net.CronetEngine
 import org.chromium.net.CronetException
 import org.chromium.net.CronetProvider
@@ -186,7 +185,7 @@ internal object GmsCronetBridge {
         headers: Map<String, String>,
         bodyBytes: ByteArray?,
         timeoutMs: Long = REQUEST_TIMEOUT_MS,
-    ): HttpResult = withTimeout(timeoutMs) {
+    ): HttpResult = withRequestTimeout(timeoutMs) {
         val startedNanos = System.nanoTime()
         suspendCancellableCoroutine { continuation ->
             val finished = AtomicBoolean(false)
@@ -275,7 +274,7 @@ internal object GmsCronetBridge {
 
                 override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) {
                     if (finished.compareAndSet(false, true) && continuation.isActive) {
-                        continuation.cancel()
+                        continuation.resumeWithException(IOException("Request cancelled by transport"))
                     }
                 }
             }

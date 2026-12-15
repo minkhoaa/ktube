@@ -30,7 +30,6 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeout
 
 @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 internal object PlatformHttpEngineBridge {
@@ -117,7 +116,7 @@ internal object PlatformHttpEngineBridge {
         headers: Map<String, String>,
         bodyBytes: ByteArray?,
         timeoutMs: Long = REQUEST_TIMEOUT_MS,
-    ): HttpResult = withTimeout(timeoutMs) {
+    ): HttpResult = withRequestTimeout(timeoutMs) {
         val engine = engineObj as HttpEngine
         val startedNanos = System.nanoTime()
         suspendCancellableCoroutine { continuation ->
@@ -207,7 +206,7 @@ internal object PlatformHttpEngineBridge {
 
                 override fun onCanceled(request: UrlRequest, info: UrlResponseInfo?) {
                     if (finished.compareAndSet(false, true) && continuation.isActive) {
-                        continuation.cancel()
+                        continuation.resumeWithException(IOException("Request cancelled by transport"))
                     }
                 }
             }

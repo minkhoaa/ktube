@@ -159,6 +159,8 @@ class _FakePlayerService extends KtuberPlayerService {
     VideoItem video, {
     int? preferredQualityHeight,
     bool preferVietnameseAudio = true,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
     String? role,
   }) async {

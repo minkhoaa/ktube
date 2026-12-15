@@ -811,6 +811,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertNotNull("Expected firstFrame on shorts_next", standbyFirstFrame)
             assertEquals("shortPool_B", standbyFirstFrame!!["videoId"])
             assertEquals(102L, standbyFirstFrame["textureId"])
+            assertEquals(prepB["playGeneration"], standbyFirstFrame["playGeneration"])
             assertTrue(
                 "Standby pre-decode must NOT emit premature KTUBER_TTFF log before user swipes",
                 loggedTtff.none { it.second.contains("shortPool_B") },
@@ -829,6 +830,8 @@ class Wave4SmartPrefetchAndShortsPoolTest {
 
             // 3. Activate Short B -> ATOMIC SWAP!
             val swapHookCalls = AtomicInteger(0)
+            awaitMainCondition(3_000) { !player2.currentTracks.isEmpty }
+            assertFalse(player2.currentTracks.isEmpty)
             val activateB = engine.activatePreparedShort(
                 request = ActivatePreparedShortRequest(
                     videoId = "shortPool_B",
@@ -846,9 +849,16 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals("shortPool_B", activateB["videoId"])
             assertEquals(28_000L, activateB["durationMs"])
             assertEquals("Auto", activateB["selectedQuality"])
-            assertEquals("vi.4", activateB["selectedAudioTrackId"])
-            assertTrue((activateB["availableQualities"] as List<*>).contains("720p"))
-            assertEquals(1, (activateB["availableAudioTracks"] as List<*>).size)
+            // This JVM has no VP9/AAC decoder. After discovery the unsupported groups
+            // must disappear, even if the initial manifest had both representations.
+            assertNull(activateB["selectedAudioTrackId"])
+            assertEquals(listOf("Auto"), activateB["availableQualities"])
+            assertTrue((activateB["availableAudioTracks"] as List<*>).isEmpty())
+            val activationTracks = events.last { it["slot"] == "shorts" && it["type"] == "tracksChanged" }
+            assertEquals(activateB["availableQualities"], activationTracks["availableQualities"])
+            assertEquals(activateB["availableAudioTracks"], activationTracks["availableAudioTracks"])
+            assertEquals(activateB["playGeneration"], activationTracks["playGeneration"])
+            assertTrue((activateB["playGeneration"] as Long) > (prepB["playGeneration"] as Long))
             assertEquals(1, (activateB["captionTracks"] as List<*>).size)
             assertEquals("ANDROID_20_10_38", activateB["clientUsed"])
             assertEquals("h3", activateB["protocol"])
@@ -900,6 +910,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             )
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertEquals(true, activateC["preDecodedHit"])
+            assertTrue((activateC["playGeneration"] as Long) > (activateB["playGeneration"] as Long))
             assertEquals(101L, activateC["textureId"])
             assertSame(player1, engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS))
             assertEquals(Player.REPEAT_MODE_OFF, player1.repeatMode)

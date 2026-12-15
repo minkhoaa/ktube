@@ -1,5 +1,6 @@
 package com.ktuber.mediaengine.extractor
 
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -74,6 +75,14 @@ internal class ManifestCache(
         }
     }
 
+    fun invalidate(manifest: EngineStreamManifest, role: PlaybackRole) {
+        val key = CacheKey(manifest.videoId, role)
+        synchronized(lock) {
+            // A delayed player error must not evict a newer refresh of the same video.
+            if (lru[key] === manifest) lru.remove(key)
+        }
+    }
+
     fun size(): Int = synchronized(lock) { lru.size }
 
     fun clear() {
@@ -95,34 +104,37 @@ internal class ManifestCache(
         flightScope: CoroutineScope,
         fetcher: suspend () -> EngineStreamManifest,
     ): EngineStreamManifest {
-        val key = CacheKey(videoId, role)
+        // Rejoin the current network's flight after a switch, including for coalesced
+        // callers. Bound retries if the network is flapping.
+        repeat(2) { attempt ->
+            val manifest = fetchOnce(
+                CacheKey(videoId, role), forceRefresh && attempt == 0, flightScope, fetcher,
+            )
+            if (manifest != null) return manifest
+        }
+        throw IOException("Network changed repeatedly while fetching manifest")
+    }
+
+    private suspend fun fetchOnce(
+        key: CacheKey,
+        forceRefresh: Boolean,
+        flightScope: CoroutineScope,
+        fetcher: suspend () -> EngineStreamManifest,
+    ): EngineStreamManifest? {
         val deferredToAwait: CompletableDeferred<EngineStreamManifest>
         var shouldLaunch = false
-        var fetchGen = 0L
+        val fetchGen: Long
 
         synchronized(lock) {
+            fetchGen = generation.get()
             val now = clockMs()
-            if (!forceRefresh) {
-                val cached = lru[key]
-                if (cached != null) {
-                    if (now < cached.expiresAtMs) {
-                        return cached
-                    } else {
-                        lru.remove(key)
-                    }
-                }
-                val existing = inFlight[key]
-                if (existing != null && existing.generation == generation.get()) {
-                    deferredToAwait = existing.deferred
-                } else {
-                    fetchGen = generation.get()
-                    deferredToAwait = CompletableDeferred()
-                    inFlight[key] = InFlightEntry(fetchGen, deferredToAwait)
-                    shouldLaunch = true
-                }
+            val cached = lru[key]
+            if (!forceRefresh && cached != null && now < cached.expiresAtMs) return cached
+            lru.remove(key)
+            val existing = inFlight[key]
+            if (!forceRefresh && existing != null && existing.generation == fetchGen) {
+                deferredToAwait = existing.deferred
             } else {
-                lru.remove(key)
-                fetchGen = generation.get()
                 deferredToAwait = CompletableDeferred()
                 inFlight[key] = InFlightEntry(fetchGen, deferredToAwait)
                 shouldLaunch = true
@@ -168,7 +180,8 @@ internal class ManifestCache(
             }
         }
 
-        return deferredToAwait.await()
+        val result = deferredToAwait.await()
+        return result.takeIf { generation.get() == fetchGen }
     }
 
     companion object {

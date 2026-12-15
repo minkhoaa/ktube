@@ -1667,6 +1667,8 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
     bool preferVietnameseAudio = true,
     bool autoPlay = true,
     bool loop = false,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
   }) async => BackendPlayResult(videoId: videoId, durationMs: 60000);
 

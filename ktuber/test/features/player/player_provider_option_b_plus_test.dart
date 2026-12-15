@@ -33,6 +33,119 @@ void main() {
     thumbnailUrl: 'https://thumb/b.jpg',
   );
 
+  group('Media3 retry and restoration', () {
+    late _FakeMedia3Backend backend;
+    late KtuberPlayerService service;
+    late ProviderContainer container;
+    late List<String> onlineRequests;
+
+    setUp(() {
+      backend = _FakeMedia3Backend();
+      service = KtuberPlayerService(backend: backend);
+      onlineRequests = [];
+      final client = _ControllableInnertubeClient(
+        watchNextHandler: (id) async {
+          onlineRequests.add(id);
+          return WatchNextResponse(
+            videoId: id,
+            title: id,
+            description: '',
+            channelId: '',
+            channelTitle: '',
+          );
+        },
+      );
+      container = ProviderContainer(
+        overrides: [
+          playerServiceProvider.overrideWithValue(service),
+          innertubeClientProvider.overrideWithValue(client),
+        ],
+      );
+      addTearDown(service.dispose);
+      addTearDown(container.dispose);
+    });
+
+    test(
+      'manual retry forces a fresh online manifest at the last VOD position',
+      () async {
+        final player = container.read(playerProvider.notifier);
+        await player.playVideo(videoA);
+        expect(backend.lastForceRefresh, isFalse);
+        await player.seek(const Duration(milliseconds: 24560));
+        backend.emitEvent(
+          const BackendPlayerEvent(
+            slot: 'main',
+            type: 'state',
+            data: {'status': 'error', 'errorMessage': 'HTTP 410'},
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(container.read(playerProvider).status, PlaybackStatus.error);
+        await player.retryCurrentVideo();
+        expect(backend.lastForceRefresh, isTrue);
+        expect(backend.lastStartPositionMs, 24560);
+        expect(backend.lastLocalUri, isNull);
+        expect(container.read(playerProvider).position.inMilliseconds, 24560);
+      },
+    );
+
+    for (final warm in [false, true]) {
+      test(
+        'offline snapshot stays local on retry (already initialized $warm)',
+        () async {
+          backend.snapshot = const BackendActiveSnapshot(
+            videoId: 'local',
+            playGeneration: 15,
+            status: 'paused',
+            playbackRate: 1.5,
+            isLooping: true,
+            isOffline: true,
+            localUri: 'content://media/videos/31',
+            positionMs: 12000,
+            durationMs: 60000,
+          );
+          if (warm) await service.initialize();
+          final player = container.read(playerProvider.notifier);
+          await Future<void>.delayed(Duration.zero);
+          backend.emitEvent(
+            const BackendPlayerEvent(
+              slot: 'main',
+              type: 'progress',
+              data: {'videoId': 'local', 'playGeneration': 14, 'positionMs': 0},
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+          final restored = container.read(playerProvider);
+          expect(restored.isLooping, isTrue);
+          expect(restored.playbackRate, 1.5);
+          expect(restored.isOffline, isTrue);
+          expect(restored.localUri, 'content://media/videos/31');
+          await player.retryCurrentVideo();
+          expect(backend.lastLocalUri, restored.localUri);
+          expect(backend.lastStartPositionMs, 12000);
+          expect(backend.lastForceRefresh, isFalse);
+          expect(onlineRequests, isEmpty);
+          await player.playVideo(videoB);
+          expect(container.read(playerProvider).isOffline, isFalse);
+          expect(container.read(playerProvider).localUri, isNull);
+          expect(onlineRequests, [videoB.id]);
+        },
+      );
+    }
+
+    test('notifier stop completion cannot clear the next video', () async {
+      final player = container.read(playerProvider.notifier);
+      await player.playVideo(videoA);
+      backend.stopGate = Completer<bool>();
+      final stopping = player.stop();
+      await player.playVideo(videoB);
+      backend.stopGate!.complete(true);
+      await stopping;
+      expect(container.read(playerProvider).currentVideo, videoB);
+      expect(container.read(playerProvider).status, isNot(PlaybackStatus.idle));
+    });
+  });
+
   group('PlayerNotifier Option B+ critical-path & safety guarantees', () {
     test('playVideo does NOT block on fetchWatchNext and populates watchNext asynchronously', () async {
       final watchNextCompleter = Completer<WatchNextResponse>();
@@ -1082,6 +1195,11 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
   final Future<bool> Function(String slot)? onPause;
 
   final _events = StreamController<BackendPlayerEvent>.broadcast();
+  BackendActiveSnapshot? snapshot;
+  Completer<bool>? stopGate;
+  bool? lastForceRefresh;
+  int? lastStartPositionMs;
+  String? lastLocalUri;
 
   _FakeMedia3Backend({
     this.onPlayVideo,
@@ -1099,7 +1217,10 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
 
   @override
   Future<BackendInitResult> initialize(String slot) async =>
-      BackendInitResult(textureId: slot == 'shorts' ? 202 : 101);
+      BackendInitResult(
+        textureId: slot == 'shorts' ? 202 : 101,
+        activeSnapshot: slot == 'main' ? snapshot : null,
+      );
 
   @override
   Future<bool> prefetchPointerDown(String videoId, {String role = 'watch'}) async =>
@@ -1155,8 +1276,13 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
     bool preferVietnameseAudio = true,
     bool autoPlay = true,
     bool loop = false,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
   }) async {
+    lastForceRefresh = forceRefresh;
+    lastStartPositionMs = startPositionMs;
+    lastLocalUri = localUri;
     if (onPlayVideoFull != null) {
       return onPlayVideoFull!(slot, videoId, preferredQualityHeight, localUri);
     }
@@ -1179,7 +1305,7 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
   Future<bool> resume(String slot) async => true;
 
   @override
-  Future<bool> stop(String slot) async => true;
+  Future<bool> stop(String slot) async => stopGate?.future ?? true;
 
   @override
   Future<bool> seekTo(String slot, int positionMs) async => true;
@@ -1266,6 +1392,8 @@ class _ControllablePlayerService extends KtuberPlayerService {
     VideoItem video, {
     int? preferredQualityHeight,
     bool preferVietnameseAudio = true,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
     String? role,
   }) async {
@@ -1312,13 +1440,15 @@ class _ControllablePlayerService extends KtuberPlayerService {
   }
 
   @override
-  Future<void> setQuality(String qualityLabel) async {
+  Future<bool> setQuality(String qualityLabel) async {
     selectedQualities.add(qualityLabel);
+    return true;
   }
 
   @override
-  Future<void> setAudioTrack(AudioTrack track) async {
+  Future<bool> setAudioTrack(AudioTrack track) async {
     selectedAudioTracks.add(track);
+    return true;
   }
 
   @override

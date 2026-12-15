@@ -31,27 +31,23 @@ interface StreamSourceProvider {
     ): MediaSource?
 }
 
-/**
- * Custom [LoadErrorHandlingPolicy] that fails fast on HTTP 403 (expired / IP-bound GoogleVideo URL)
- * instead of stalling 6+ seconds retrying the same dead 403 URL 3 times, allowing
- * [com.ktuber.mediaengine.player.KtuberMedia3Engine]'s single-shot 403 recovery to refresh the
- * manifest and resume playback immediately. All other transient network errors keep Media3's
- * standard exponential retry backoff.
- */
+/** Fail fast on expired URLs so the engine can refresh the manifest immediately. */
 @OptIn(UnstableApi::class)
 internal object KtuberLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        if (isHttp403Cause(loadErrorInfo.exception)) {
+        if (isExpiredUrl(loadErrorInfo.exception)) {
             return C.TIME_UNSET
         }
         return super.getRetryDelayMsFor(loadErrorInfo)
     }
 
-    private fun isHttp403Cause(error: Throwable?): Boolean {
+    fun isExpiredUrl(error: Throwable?): Boolean {
         var current = error
         var depth = 0
         while (current != null && depth < 8) {
-            if (current is HttpDataSource.InvalidResponseCodeException && current.responseCode == 403) {
+            if (current is HttpDataSource.InvalidResponseCodeException &&
+                (current.responseCode == 403 || current.responseCode == 410)
+            ) {
                 return true
             }
             current = current.cause

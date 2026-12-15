@@ -70,9 +70,6 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   int? _pendingWatchNextGeneration;
   bool _awaitingServiceLoadingAck = false;
   bool _localErrorActive = false;
-  bool _isOfflinePlayback = false;
-  String? _lastOfflineLocalPath;
-  String? _lastOfflineLocalUri;
   bool _lastAutoPipEnabled = false;
   int _lastAutoPipWidth = 0;
   int _lastAutoPipHeight = 0;
@@ -119,7 +116,8 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     _ref.listen<bool>(playerExpandedProvider, (_, _) {
       _syncAutoPip();
     });
-    if (state.currentVideo != null &&
+    if (!state.isOffline &&
+        state.currentVideo != null &&
         state.status != PlaybackStatus.idle &&
         state.watchNextData == null) {
       unawaited(
@@ -175,6 +173,8 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     state = state.copyWith(
       status: serviceState.status,
       currentVideo: restoredVideo,
+      isOffline: serviceState.isOffline,
+      localUri: serviceState.localUri,
       position: serviceState.position,
       duration: serviceState.duration,
       bufferPosition: serviceState.bufferPosition,
@@ -194,7 +194,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       videoHeight: serviceState.videoHeight,
       lastTelemetry: serviceState.lastTelemetry,
     );
-    if (state.watchNextData == null && restoredVideo.id.isNotEmpty) {
+    if (!state.isOffline &&
+        state.watchNextData == null &&
+        restoredVideo.id.isNotEmpty) {
       unawaited(
         _loadWatchNextInBackground(restoredVideo.id, _playGeneration),
       );
@@ -235,7 +237,12 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     }
   }
 
-  void _resetForNewVideo(VideoItem video) {
+  void _resetForNewVideo(
+    VideoItem video, {
+    bool isOffline = false,
+    String? localUri,
+    int startPositionMs = 0,
+  }) {
     final prevService = _playerService.state;
     if (prevService.currentVideo != null) {
       _staleCaptionTracks = prevService.captionTracks;
@@ -262,6 +269,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     state = KtuberPlayerState(
       status: PlaybackStatus.loading,
       currentVideo: video,
+      isOffline: isOffline,
+      localUri: localUri,
+      position: Duration(milliseconds: startPositionMs),
       playbackRate: state.playbackRate,
       isLooping: state.isLooping,
       textureId: _playerService.textureId ?? state.textureId,
@@ -513,7 +523,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   }
 
   void _maybePrefetchAutoNext() {
-    if (!mounted || _isOfflinePlayback) return;
+    if (!mounted || state.isOffline) return;
     final currentId = state.currentVideo?.id;
     if (currentId == null || currentId.isEmpty) return;
     if (!state.isFirstFrameRendered) return;
@@ -602,19 +612,27 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     required VideoItem video,
     String? localPath,
     String? localUri,
+  }) => _playOffline(
+    video,
+    localUri?.trim().isNotEmpty == true ? localUri : localPath,
+  );
+
+  Future<void> _playOffline(
+    VideoItem video,
+    String? localUri, {
+    int startPositionMs = 0,
   }) async {
     final generation = ++_playGeneration;
-    _isOfflinePlayback = true;
-    _lastOfflineLocalPath = localPath;
-    _lastOfflineLocalUri = localUri;
     _releaseShortsForWatch();
-    _resetForNewVideo(video);
-
-    final rawLocal = (localUri?.trim().isNotEmpty == true)
-        ? localUri!.trim()
-        : (localPath?.trim() ?? '');
+    final rawLocal = localUri?.trim() ?? '';
     final resolvedLocalUri =
         rawLocal.isEmpty ? null : _normalizeOfflineLocalUri(rawLocal);
+    _resetForNewVideo(
+      video,
+      isOffline: true,
+      localUri: resolvedLocalUri,
+      startPositionMs: startPositionMs,
+    );
     if (resolvedLocalUri == null) {
       _awaitingPlayResult = false;
       _awaitingServiceLoadingAck = false;
@@ -632,6 +650,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       await _playerService.playVideoById(
         video,
         localUri: resolvedLocalUri,
+        startPositionMs: startPositionMs,
       );
       if (!mounted || generation != _playGeneration) return;
       _awaitingPlayResult = false;
@@ -655,14 +674,19 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     if (localUri != null && localUri.trim().isNotEmpty) {
       return playOfflineVideo(video: video, localUri: localUri);
     }
+    return _playOnline(video);
+  }
+
+  Future<void> _playOnline(
+    VideoItem video, {
+    bool forceRefresh = false,
+    int startPositionMs = 0,
+  }) async {
     final generation = ++_playGeneration;
-    _isOfflinePlayback = false;
-    _lastOfflineLocalPath = null;
-    _lastOfflineLocalUri = null;
 
     // Guarantee Shorts never overlaps with Watch playback and releases HW codec.
     _releaseShortsForWatch();
-    _resetForNewVideo(video);
+    _resetForNewVideo(video, startPositionMs: startPositionMs);
 
     // The service publishes loading asynchronously as it dispatches native
     // play. Keep unrelated /next work off the tap -> play critical path.
@@ -675,6 +699,8 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       await _playerService.playVideoById(
         video,
         preferredQualityHeight: preferredHeight,
+        forceRefresh: forceRefresh,
+        startPositionMs: startPositionMs,
         preferVietnameseAudio: settings.prioritizeVietnameseDub,
       );
 
@@ -808,14 +834,19 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   Future<void> retryCurrentVideo() async {
     final video = state.currentVideo;
     if (video == null) return;
-    if (_isOfflinePlayback) {
-      return playOfflineVideo(
-        video: video,
-        localPath: _lastOfflineLocalPath,
-        localUri: _lastOfflineLocalUri,
-      );
+    final position = state.position;
+    final canResume = position > Duration.zero &&
+        (state.duration <= Duration.zero || position < state.duration);
+    final startMs = canResume ? position.inMilliseconds : 0;
+    if (state.isOffline) {
+      return _playOffline(video, state.localUri, startPositionMs: startMs);
     }
-    return playVideo(video);
+    return _playOnline(
+      video,
+      forceRefresh: true,
+      startPositionMs:
+          KtuberPlayerService.resolvePlaybackRole(video) == 'live' ? 0 : startMs,
+    );
   }
 
   Future<void> resume() async {
@@ -870,34 +901,31 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   Future<void> setQuality(String quality) async {
     final generation = _playGeneration;
     _staleSelectedQuality = null;
-    await _playerService.setQuality(quality);
-    if (!mounted || generation != _playGeneration) return;
+    final accepted = await _playerService.setQuality(quality);
+    if (!accepted || !mounted || generation != _playGeneration) return;
     state = state.copyWith(selectedQuality: quality);
   }
 
   Future<void> setAudioTrack(AudioTrack track) async {
     final generation = _playGeneration;
     _staleSelectedAudioTrack = null;
-    await _playerService.setAudioTrack(track);
-    if (!mounted || generation != _playGeneration) return;
+    final accepted = await _playerService.setAudioTrack(track);
+    if (!accepted || !mounted || generation != _playGeneration) return;
     state = state.copyWith(selectedAudioTrack: track);
   }
 
   Future<void> stop() async {
-    _playGeneration++;
+    final generation = ++_playGeneration;
     _awaitingPlayResult = false;
     _awaitingServiceLoadingAck = false;
     _localErrorActive = false;
-    _isOfflinePlayback = false;
-    _lastOfflineLocalPath = null;
-    _lastOfflineLocalUri = null;
     _autoNextPrefetchedForVideoId = null;
     _autoNextPrefetchedGeneration = null;
     _autoNextRejectionRetries = 0;
     _clearStaleTrackRefs();
     setSleepTimer(null);
     await _playerService.stop();
-    if (!mounted) return;
+    if (!mounted || generation != _playGeneration) return;
     state = KtuberPlayerState(
       status: PlaybackStatus.idle,
       playbackRate: state.playbackRate,

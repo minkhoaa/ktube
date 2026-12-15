@@ -244,6 +244,14 @@ class OfflinePlaybackAndTelemetryTest {
                 ),
             )
             assertEquals("offline_vid_2", resultFromPath["videoId"])
+            engine.setPlaybackRate("main", 1.5)
+            engine.setLooping("main", true)
+            val snapshot = engine.getSlotSnapshot("main")!!
+            assertEquals(resultFromPath["playGeneration"], snapshot["playGeneration"])
+            assertEquals(1.5, snapshot["playbackRate"])
+            assertEquals(true, snapshot["isLooping"])
+            assertEquals(true, snapshot["isOffline"])
+            assertEquals(localFile.absolutePath, snapshot["localUri"])
             assertEquals(KtuberMedia3Engine.LOCAL_CLIENT_USED, resultFromPath["clientUsed"])
             verifyNoInteractions(mockExtractor)
 
@@ -257,7 +265,7 @@ class OfflinePlaybackAndTelemetryTest {
                 }
             }
             engine.addListener(qualityListener)
-            engine.setQuality(KtuberMedia3Engine.SLOT_MAIN, 360)
+            assertFalse(engine.setQuality(KtuberMedia3Engine.SLOT_MAIN, 360))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             engine.removeListener(qualityListener)
             assertTrue("Expected tracksChanged event on offline setQuality", tracksEvents.isNotEmpty())

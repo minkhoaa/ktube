@@ -136,6 +136,13 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
 
     return BackendActiveSnapshot(
       videoId: videoId,
+      playGeneration: (snap['playGeneration'] as num?)?.toInt(),
+      playbackRate: (snap['playbackRate'] as num?)?.toDouble() ?? 1.0,
+      isLooping: snap['isLooping'] == true,
+      isOffline: snap['isOffline'] == true,
+      localUri: snap['localUri'] as String?,
+      isLive: snap['isLive'] == true,
+      errorMessage: snap['errorMessage'] as String?,
       title: snap['title'] as String? ?? '',
       author: snap['author'] as String? ?? '',
       thumbnailUrl: snap['thumbnailUrl'] as String? ?? '',
@@ -212,6 +219,7 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
     final map = _deepConvertMap(raw);
     return PreparedShortResult(
       textureId: _parseTextureId(map['textureId']),
+      playGeneration: (map['playGeneration'] as num?)?.toInt(),
       videoId: map['videoId'] as String? ?? videoId,
       alreadyReady: map['alreadyReady'] == true,
     );
@@ -258,6 +266,8 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
     bool preferVietnameseAudio = true,
     bool autoPlay = true,
     bool loop = false,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
   }) async {
     _ensureEventStreamSubscribed();
@@ -275,6 +285,8 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
         'autoPlay': autoPlay,
         'loop': loop,
         'localUri': ?localUri,
+        'forceRefresh': forceRefresh,
+        'startPositionMs': startPositionMs,
       });
     } on PlatformException catch (e) {
       if (e.code == 'SUPERSEDED') return null;
@@ -310,6 +322,7 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
         const <CaptionTrack>[];
 
     return BackendPlayResult(
+      playGeneration: (map['playGeneration'] as num?)?.toInt(),
       videoId: map['videoId'] as String? ?? fallbackVideoId,
       durationMs: (map['durationMs'] as num?)?.toInt() ?? 0,
       selectedQuality: map['selectedQuality'] as String?,

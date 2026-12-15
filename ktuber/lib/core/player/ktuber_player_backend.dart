@@ -2,11 +2,18 @@ import '../innertube/models/audio_track.dart';
 import '../innertube/models/caption_track.dart';
 
 class BackendActiveSnapshot {
+  final int? playGeneration;
   final String videoId;
   final String title;
   final String author;
   final String thumbnailUrl;
   final String status;
+  final String? errorMessage;
+  final double playbackRate;
+  final bool isLooping;
+  final bool isOffline;
+  final String? localUri;
+  final bool isLive;
   final int positionMs;
   final int durationMs;
   final int width;
@@ -18,11 +25,18 @@ class BackendActiveSnapshot {
   final bool isFirstFrameRendered;
 
   const BackendActiveSnapshot({
+    this.playGeneration,
     required this.videoId,
     this.title = '',
     this.author = '',
     this.thumbnailUrl = '',
     this.status = 'idle',
+    this.errorMessage,
+    this.playbackRate = 1.0,
+    this.isLooping = false,
+    this.isOffline = false,
+    this.localUri,
+    this.isLive = false,
     this.positionMs = 0,
     this.durationMs = 0,
     this.width = 0,
@@ -52,11 +66,13 @@ class BackendInitResult {
 }
 
 class PreparedShortResult {
+  final int? playGeneration;
   final int? textureId;
   final String videoId;
   final bool alreadyReady;
 
   const PreparedShortResult({
+    this.playGeneration,
     this.textureId,
     required this.videoId,
     this.alreadyReady = false,
@@ -64,6 +80,7 @@ class PreparedShortResult {
 }
 
 class BackendPlayResult {
+  final int? playGeneration;
   final String videoId;
   final int durationMs;
   final String? selectedQuality;
@@ -79,6 +96,7 @@ class BackendPlayResult {
   final int height;
 
   const BackendPlayResult({
+    this.playGeneration,
     required this.videoId,
     this.durationMs = 0,
     this.selectedQuality,
@@ -101,6 +119,9 @@ class BackendPlayerEvent {
   final String slot;
   final String type;
   final Map<String, dynamic> data;
+
+  String? get videoId => data['videoId'] as String?;
+  int? get playGeneration => (data['playGeneration'] as num?)?.toInt();
 
   const BackendPlayerEvent({
     required this.slot,
@@ -160,6 +181,8 @@ abstract class KtuberPlayerBackend {
     bool preferVietnameseAudio = true,
     bool autoPlay = true,
     bool loop = false,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
   });
 

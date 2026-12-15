@@ -302,6 +302,8 @@ class _FakeBackend implements KtuberPlayerBackend {
     bool preferVietnameseAudio = true,
     bool autoPlay = true,
     bool loop = false,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
   }) async {
     if (slot == KtuberPlayerBackend.shortsSlot) {

@@ -2,10 +2,19 @@ package com.ktuber.mediaengine.transport
 
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
+import kotlinx.coroutines.withTimeoutOrNull
+
+// withTimeoutOrNull catches only its own TimeoutCancellationException.
+// Parent deadlines and superseded playback jobs must still cancel the request.
+internal suspend fun withRequestTimeout(timeoutMs: Long, request: suspend () -> HttpResult): HttpResult =
+    withTimeoutOrNull(timeoutMs) { request() }
+        ?: throw SocketTimeoutException("HTTP request timed out after ${timeoutMs}ms")
+
 
 data class HttpResult(
     val statusCode: Int,

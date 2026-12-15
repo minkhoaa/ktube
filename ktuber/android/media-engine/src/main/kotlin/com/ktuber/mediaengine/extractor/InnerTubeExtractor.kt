@@ -163,6 +163,10 @@ class InnerTubeExtractor(
         return cache.getAnyRole(cleanVideoId)
     }
 
+    internal fun invalidateManifest(manifest: EngineStreamManifest, role: PlaybackRole) {
+        cache.invalidate(manifest, role)
+    }
+
     fun clearCache() {
         cache.clear()
     }
@@ -199,7 +203,7 @@ class InnerTubeExtractor(
         var lastStatus: String? = null
         var lastReason: String? = null
         var lastError: Throwable? = null
-        var sabrFallbackManifest: EngineStreamManifest? = null
+        var partialFallback: EngineStreamManifest? = null
 
         for (profile in profiles) {
             if (visitorData.isNullOrBlank() && profile.clientName == ClientConfigStore.CLIENT_ANDROID_VR) {
@@ -258,9 +262,12 @@ class InnerTubeExtractor(
                         if (isPreferredPlayableManifest(manifest, role)) {
                             return manifest
                         }
-                        // Keep SABR-only / manifest-only result as fallback while trying direct clients.
-                        if (sabrFallbackManifest == null && hasAnyPlayableFallback(manifest)) {
-                            sabrFallbackManifest = manifest
+                        // Only direct, single-stream VOD is a usable last resort with SABR disabled.
+                        if (partialFallback == null && role != PlaybackRole.LIVE && !manifest.isLive &&
+                            (manifest.videoStreams.any { it.url.isNotBlank() } ||
+                                manifest.audioStreams.any { it.url.isNotBlank() })
+                        ) {
+                            partialFallback = manifest
                         }
                         lastStatus = "NO_DIRECT_STREAMS"
                         lastReason = "Client ${profile.clientUsedLabel} returned no usable direct streams for $role"
@@ -276,8 +283,8 @@ class InnerTubeExtractor(
             }
         }
 
-        if (sabrFallbackManifest != null) {
-            return sabrFallbackManifest
+        if (partialFallback != null) {
+            return partialFallback
         }
 
         throw InnerTubeException(
@@ -293,27 +300,13 @@ class InnerTubeExtractor(
         manifest: EngineStreamManifest,
         role: PlaybackRole,
     ): Boolean {
-        val hasCompleteAdaptive = manifest.videoStreams.isNotEmpty() && manifest.audioStreams.isNotEmpty()
-        val hasProgressive = manifest.progressiveStreams.isNotEmpty()
-        val hasLiveManifest = !manifest.hlsManifestUrl.isNullOrBlank() ||
-            !manifest.dashManifestUrl.isNullOrBlank()
-
-        return if (role == PlaybackRole.LIVE || manifest.isLive) {
-            // Live streams require HLS or DASH manifest URLs (static VOD ranges cannot play live).
-            // Falling back here lets ANDROID_VR / ANDROID recover when IOS omits HLS/DASH on Live.
-            hasLiveManifest
-        } else {
-            hasCompleteAdaptive || hasProgressive || hasLiveManifest
-        }
-    }
-
-    private fun hasAnyPlayableFallback(manifest: EngineStreamManifest): Boolean {
-        return !manifest.serverAbrStreamingUrl.isNullOrBlank() ||
-            !manifest.hlsManifestUrl.isNullOrBlank() ||
-            !manifest.dashManifestUrl.isNullOrBlank() ||
-            manifest.videoStreams.isNotEmpty() ||
-            manifest.audioStreams.isNotEmpty() ||
-            manifest.progressiveStreams.isNotEmpty()
+        if (!manifest.hlsManifestUrl.isNullOrBlank()) return true
+        if (manifest.isLive) return !manifest.dashManifestUrl.isNullOrBlank()
+        if (role == PlaybackRole.LIVE) return false
+        // Only live DASH URLs are supported. VOD DASH is built from direct streams.
+        return manifest.progressiveStreams.any { it.url.isNotBlank() } ||
+            (manifest.videoStreams.any { it.url.isNotBlank() } &&
+                manifest.audioStreams.any { it.url.isNotBlank() })
     }
 
     private fun prewarmManifestHost(manifest: EngineStreamManifest) {

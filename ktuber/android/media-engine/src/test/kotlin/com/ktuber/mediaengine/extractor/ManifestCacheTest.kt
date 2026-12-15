@@ -91,6 +91,21 @@ class ManifestCacheTest {
     }
 
     @Test
+    fun failedManifestInvalidationPreservesNewerUrlsAndOtherRoles() {
+        val cache = ManifestCache(clockMs = { 0L })
+        val failed = fakeManifest("video", 60_000L)
+        val fresh = failed.copy(clientUsed = "fresh")
+        cache.put("video", PlaybackRole.WATCH, failed)
+        cache.put("video", PlaybackRole.SHORTS, failed)
+        cache.invalidate(failed, PlaybackRole.WATCH)
+        assertNull(cache.get("video", PlaybackRole.WATCH))
+        assertSame(failed, cache.get("video", PlaybackRole.SHORTS))
+        cache.put("video", PlaybackRole.WATCH, fresh)
+        cache.invalidate(failed, PlaybackRole.WATCH)
+        assertSame(fresh, cache.get("video", PlaybackRole.WATCH))
+    }
+
+    @Test
     fun singleFlightCoalescesConcurrentRequestsAndSeparatesRoles() = runBlocking {
         val now = 10_000L
         val cache = ManifestCache(clockMs = { now })
@@ -168,12 +183,7 @@ class ManifestCacheTest {
             // 2. Network switches Wi-Fi -> 4G: clearCache() increments generation.
             cache.clear()
 
-            // 3. Complete Wi-Fi fetch; it returns to its caller but MUST NOT be inserted into post-switch cache.
-            allowWifiFinish.complete(Unit)
-            assertEquals("STALE_WIFI", wifiFetch.await().clientUsed)
-            assertNull(cache.get("net_switch_vid", PlaybackRole.WATCH))
-
-            // 4. Subsequent 4G fetch runs fresh and populates cache.
+            // 3. A new caller fills the cache on the new network.
             val cellularResult = cache.getOrFetch(
                 videoId = "net_switch_vid",
                 role = PlaybackRole.WATCH,
@@ -182,6 +192,9 @@ class ManifestCacheTest {
             ) {
                 fakeManifest("net_switch_vid", expiresAtMs = now + 600_000L, clientUsed = "FRESH_4G")
             }
+            // 4. The waiting caller must also receive the fresh URLs, even if Wi-Fi finishes last.
+            allowWifiFinish.complete(Unit)
+            assertSame(cellularResult, wifiFetch.await())
             assertEquals("FRESH_4G", cellularResult.clientUsed)
             assertEquals("FRESH_4G", cache.get("net_switch_vid", PlaybackRole.WATCH)?.clientUsed)
         } finally {

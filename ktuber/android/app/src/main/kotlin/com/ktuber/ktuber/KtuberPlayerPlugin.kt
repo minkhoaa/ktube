@@ -430,6 +430,8 @@ class KtuberPlayerPlugin(
             preferVietnameseAudio = call.argument<Boolean>("preferVietnameseAudio") ?: true,
             autoPlay = call.argument<Boolean>("autoPlay") ?: true,
             loop = call.argument<Boolean>("loop") ?: false,
+            forceRefresh = call.argument<Boolean>("forceRefresh") ?: false,
+            startPositionMs = call.argument<Number>("startPositionMs")?.toLong() ?: 0L,
             localUri = call.argument<String>("localUri")?.trim()?.takeIf { it.isNotEmpty() },
         )
 

@@ -5,10 +5,17 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
 import com.ktuber.mediaengine.potoken.PoTokenProvider
+import com.ktuber.mediaengine.transport.HttpResult
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
+import com.ktuber.mediaengine.transport.withRequestTimeout
+import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -24,6 +31,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.any
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -84,6 +94,62 @@ class InnerTubeExtractorColdStartTest {
           }
         }
     """.trimIndent()
+
+    @Test
+    fun onlyTheTransportDeadlineBecomesRetryableAndClientsCanFallBack() = runBlocking {
+        val timeout = runCatching {
+            withRequestTimeout(10) { awaitCancellation() }
+        }.exceptionOrNull()
+        assertTrue(timeout is SocketTimeoutException)
+        assertFalse(timeout is CancellationException)
+        val parent = runCatching {
+            withTimeout(10) { withRequestTimeout(5_000) { awaitCancellation() } }
+        }.exceptionOrNull()
+        assertTrue(parent is TimeoutCancellationException)
+        val cancelled = runCatching {
+            withRequestTimeout(5_000) { throw CancellationException("superseded") }
+        }.exceptionOrNull()
+        assertEquals("superseded", cancelled?.message)
+
+        val transport = mock<UnifiedHttpEngine>()
+        val success = HttpResult(200, validPlayerResponseJson("fallback").toByteArray(), "h2", 1)
+        whenever(transport.postJson(any(), any(), any()))
+            .thenAnswer { throw timeout!! }.thenReturn(success).thenAnswer { throw timeout!! }
+        poTokenProvider.seedVisitorDataForTest("visitor")
+        val client = InnerTubeExtractor(ApplicationProvider.getApplicationContext(), transport, poTokenProvider)
+        try {
+            assertEquals("IOS_20_10_4", client.getManifest("fallback").clientUsed)
+            val failure = runCatching { client.getManifest("allTimedOut") }.exceptionOrNull()
+            assertTrue(failure is InnerTubeException)
+            assertEquals(3, (failure as InnerTubeException).attemptedClients.size)
+            assertTrue(failure.cause is SocketTimeoutException)
+            assertNull(client.getCachedManifest("allTimedOut"))
+        } finally {
+            client.release()
+        }
+    }
+
+    @Test
+    fun sabrOnlyAndNonLiveDashUrlOnlyFallThroughAndNeverEnterCache() = runBlocking {
+        poTokenProvider.seedVisitorDataForTest("visitor")
+        fun enqueueOnly(key: String) {
+            server.enqueue(MockResponse().setBody(
+                """{"playabilityStatus":{"status":"OK"},"streamingData":{"$key":"https://example.com/stream"}}""",
+            ))
+        }
+        enqueueOnly("serverAbrStreamingUrl")
+        enqueueOnly("dashManifestUrl")
+        server.enqueue(MockResponse().setBody(validPlayerResponseJson("resolved")))
+        assertEquals("ANDROID_VR_1_65_10", extractor.getManifest("resolved").clientUsed)
+        assertEquals("ANDROID_VR_1_65_10", extractor.getCachedManifest("resolved")?.clientUsed)
+        for (key in listOf("serverAbrStreamingUrl", "dashManifestUrl")) {
+            repeat(3) { enqueueOnly(key) }
+            val error = runCatching { extractor.getManifest(key) }.exceptionOrNull()
+            assertTrue(error is InnerTubeException)
+            assertNull(extractor.getCachedManifest(key))
+        }
+        assertEquals(9, server.requestCount)
+    }
 
     @Test
     fun watchColdStartUsesNonBlockingVisitorDataZeroMsWaitEvenWhenMutexIsHeld() = runBlocking {

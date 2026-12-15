@@ -28,6 +28,8 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
   Future<PreparedShortResult?> Function(String videoId)? onPrepareNextShort;
   Future<PlayVideoResult?> Function(String videoId)? onActivatePreparedShort;
   Future<bool> Function(String slot)? onPause;
+  Future<bool> Function(String slot)? onStop;
+  bool acceptSelection = true;
 
   @override
   Stream<BackendPlayerEvent> get events => eventController.stream;
@@ -151,6 +153,8 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
     bool preferVietnameseAudio = true,
     bool autoPlay = true,
     bool loop = false,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
   }) async {
     calls.add(
@@ -219,7 +223,7 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
   @override
   Future<bool> stop(String slot) async {
     calls.add(BackendCall('stop', {'slot': slot}));
-    return true;
+    return onStop?.call(slot) ?? true;
   }
 
   @override
@@ -249,7 +253,7 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
   @override
   Future<bool> setQuality(String slot, int maxHeight) async {
     calls.add(BackendCall('setQuality', {'slot': slot, 'maxHeight': maxHeight}));
-    return true;
+    return acceptSelection;
   }
 
   @override
@@ -265,7 +269,7 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
         'trackId': trackId,
       }),
     );
-    return true;
+    return acceptSelection;
   }
 
   @override
@@ -304,6 +308,203 @@ void main() {
     author: 'KTuber',
     duration: '3:32',
     thumbnailUrl: 'https://i.ytimg.com/vi/vid_main_1/hqdefault.jpg',
+  );
+
+  test(
+    'same-ID replay filters every stale event before and after the reply',
+    () async {
+      final backend = FakeKtuberPlayerBackend();
+      final service = KtuberPlayerService(backend: backend);
+      addTearDown(service.dispose);
+      backend.onPlayVideo = (_, id) async =>
+          BackendPlayResult(videoId: id, playGeneration: 7);
+      await service.playVideoById(sampleVideo);
+      final pending = Completer<BackendPlayResult?>();
+      backend.onPlayVideo = (_, _) => pending.future;
+      final replay = service.playVideoById(sampleVideo);
+      await Future<void>.delayed(Duration.zero);
+      void stale(int generation, String id) {
+        final tag = {'videoId': id, 'playGeneration': generation};
+        backend.emit('main', 'state', {...tag, 'status': 'error'});
+        backend.emit('main', 'progress', {...tag, 'positionMs': 9999});
+        backend.emit('main', 'videoSize', {...tag, 'width': 666});
+        backend.emit('main', 'tracksChanged', {
+          ...tag,
+          'selectedQuality': '8K',
+        });
+        backend.emit('main', 'firstFrame', tag);
+      }
+
+      stale(7, sampleVideo.id);
+      final current = {'videoId': sampleVideo.id, 'playGeneration': 9};
+      backend.emit('main', 'state', {...current, 'status': 'playing'});
+      backend.emit('main', 'progress', {...current, 'positionMs': 1234});
+      await Future<void>.delayed(Duration.zero);
+      expect(service.state.status, PlaybackStatus.loading);
+      expect(service.state.isFirstFrameRendered, isFalse);
+      pending.complete(
+        BackendPlayResult(videoId: sampleVideo.id, playGeneration: 9),
+      );
+      await replay;
+      stale(7, sampleVideo.id);
+      stale(9, 'different');
+      stale(8, sampleVideo.id);
+      await Future<void>.delayed(Duration.zero);
+      expect(service.state.status, PlaybackStatus.playing);
+      expect(service.state.position.inMilliseconds, 1234);
+      expect(service.state.videoWidth, 0);
+      expect(service.state.selectedQuality, isNull);
+      expect(service.state.isFirstFrameRendered, isFalse);
+    },
+  );
+
+  test(
+    'standby and activated Shorts use distinct native generations',
+    () async {
+      final backend = FakeKtuberPlayerBackend();
+      final service = KtuberPlayerService(backend: backend);
+      addTearDown(service.dispose);
+      backend.onPrepareNextShort = (id) async =>
+          PreparedShortResult(videoId: id, textureId: 303, playGeneration: 4);
+      await service.prepareNextShort(videoId: 's');
+      backend.emit('shorts_next', 'firstFrame', {
+        'videoId': 's',
+        'playGeneration': 3,
+        'textureId': 123,
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(service.isPreparedShortReady, isFalse);
+      final gate = Completer<PlayVideoResult?>();
+      backend.onActivatePreparedShort = (_) => gate.future;
+      final activation = service.activatePreparedShort(videoId: 's');
+      await Future<void>.delayed(Duration.zero);
+      backend.emit('shorts', 'firstFrame', {
+        'videoId': 's',
+        'playGeneration': 4,
+        'textureId': 111,
+      });
+      backend.emit('shorts', 'state', {
+        'videoId': 's',
+        'playGeneration': 5,
+        'status': 'loading',
+      });
+      await Future<void>.delayed(Duration.zero);
+      gate.complete(
+        const PlayVideoResult(
+          videoId: 's',
+          playGeneration: 5,
+          textureId: 303,
+          preDecodedHit: true,
+        ),
+      );
+      await activation;
+      expect(service.shortsState.status, PlaybackStatus.loading);
+      expect(service.shortsState.isFirstFrameRendered, isFalse);
+      backend.emit('shorts', 'firstFrame', {
+        'videoId': 's',
+        'playGeneration': 5,
+        'textureId': 303,
+      });
+      backend.emit('shorts', 'firstFrame', {
+        'videoId': 's',
+        'playGeneration': 4,
+        'textureId': 111,
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(service.shortsState.isFirstFrameRendered, isTrue);
+      expect(service.shortsState.textureId, 303);
+    },
+  );
+
+  test('late stops cannot reset a newer play in either slot', () async {
+    final backend = FakeKtuberPlayerBackend();
+    final service = KtuberPlayerService(backend: backend);
+    addTearDown(service.dispose);
+    final gate = Completer<bool>();
+    backend.onStop = (_) => gate.future;
+    await service.playVideoById(sampleVideo);
+    await service.playShort('first');
+    final stops = [service.stop(), service.stopShorts()];
+    backend.onPlayVideo = (_, id) async =>
+        BackendPlayResult(videoId: id, playGeneration: 20);
+    await service.playVideoById(sampleVideo);
+    await service.playShort('next');
+    backend.emit('shorts', 'state', {
+      'videoId': 'next',
+      'playGeneration': 20,
+      'status': 'playing',
+    });
+    backend.emit('shorts', 'state', {
+      'videoId': 'next',
+      'playGeneration': 18,
+      'status': 'error',
+    });
+    gate.complete(true);
+    await Future.wait(stops);
+    await Future<void>.delayed(Duration.zero);
+    expect(service.state.currentVideo, sampleVideo);
+    expect(service.state.status, PlaybackStatus.loading);
+    expect(service.shortsState.currentVideo?.id, 'next');
+    expect(service.shortsState.status, PlaybackStatus.playing);
+  });
+
+  test(
+    'prepared options replace provisional lists and rejected selections do not stick',
+    () async {
+      final backend = FakeKtuberPlayerBackend()..acceptSelection = false;
+      final service = KtuberPlayerService(backend: backend);
+      addTearDown(service.dispose);
+      await service.playVideoById(sampleVideo);
+      final audio = service.state.availableAudioTracks.last;
+      backend.emit('main', 'tracksChanged', {
+        'selectedQuality': 'Auto',
+        'availableQualities': ['Auto', '360p'],
+        'availableAudioTracks': [],
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(await service.setQuality('1080p'), isFalse);
+      expect(await service.setAudioTrack(audio), isFalse);
+      expect(service.state.selectedQuality, 'Auto');
+      expect(service.state.availableQualities, ['Auto', '360p']);
+      expect(service.state.availableAudioTracks, isEmpty);
+      expect(service.state.selectedAudioTrack, isNull);
+    },
+  );
+
+  test(
+    'PLAY_VIDEO_ERROR surfaces while real supersession stays silent',
+    () async {
+      const channel = MethodChannel(AndroidMedia3Backend.methodChannelName);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final delayed = Completer<void>();
+      var first = true;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'initialize') return {'textureId': 101};
+        if (call.method != 'playVideo') return true;
+        if (first) {
+          first = false;
+          await delayed.future;
+          throw PlatformException(code: 'SUPERSEDED');
+        }
+        throw PlatformException(code: 'PLAY_VIDEO_ERROR', message: 'timed out');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final service = KtuberPlayerService();
+      addTearDown(service.dispose);
+      final errors = <String?>[];
+      service.onStateChanged = (s) {
+        if (s.status == PlaybackStatus.error) errors.add(s.errorMessage);
+      };
+      final old = service.playVideoById(sampleVideo);
+      await Future<void>.delayed(Duration.zero);
+      await service.playVideoById(sampleVideo);
+      delayed.complete();
+      await old;
+      expect(service.state.status, PlaybackStatus.error);
+      expect(errors, hasLength(1));
+      expect(errors.single, contains('timed out'));
+    },
   );
 
   test('KtuberPlayerState initializes correctly, supports new contract fields and clear flags', () {
@@ -634,6 +835,7 @@ void main() {
         case 'playVideo':
           return {
             'videoId': 'abc123',
+            'playGeneration': 12345678901,
             'durationMs': 180000,
             'selectedQuality': 'Auto',
             'selectedAudioTrackId': 'vi.3',
@@ -682,7 +884,12 @@ void main() {
       title: 'Test',
       author: 'Author',
       preferredQualityHeight: 1080,
+      forceRefresh: true,
+      startPositionMs: 7200,
     );
+    expect(recorded.last.arguments['forceRefresh'], isTrue);
+    expect(recorded.last.arguments['startPositionMs'], 7200);
+    expect(playRes?.playGeneration, 12345678901);
     expect(playRes, isNotNull);
     expect(playRes!.videoId, equals('abc123'));
     expect(playRes.durationMs, equals(180000));
@@ -1132,6 +1339,11 @@ void main() {
           'hwVp9': true,
           'activeSnapshot': <Object?, Object?>{
             'videoId': 'bg_vid_42',
+            'playGeneration': 68,
+            'playbackRate': 1.75,
+            'isLooping': true,
+            'isOffline': true,
+            'localUri': 'content://media/42',
             'title': 'Background Music Mix',
             'author': 'LoFi Channel',
             'thumbnailUrl': 'https://i.ytimg.com/vi/bg_vid_42/hqdefault.jpg',
@@ -1179,6 +1391,10 @@ void main() {
     expect(service.state.textureId, 88);
     expect(service.state.status, PlaybackStatus.playing);
     expect(service.state.currentVideo?.id, 'bg_vid_42');
+    expect(service.state.playbackRate, 1.75);
+    expect(service.state.isLooping, isTrue);
+    expect(service.state.isOffline, isTrue);
+    expect(service.state.localUri, 'content://media/42');
     expect(service.state.currentVideo?.title, 'Background Music Mix');
     expect(service.state.currentVideo?.author, 'LoFi Channel');
     expect(service.state.position, const Duration(seconds: 45));

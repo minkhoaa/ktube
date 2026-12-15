@@ -9,6 +9,39 @@ import 'player_state.dart';
 export 'ktuber_player_backend.dart'
     show BackendPlayResult, PlayVideoResult, PreparedShortResult;
 
+// MethodChannel replies and EventChannel callbacks can cross. Hold tagged events
+// until the reply identifies this play, including replays of the same video.
+class _SlotPlayback {
+  _SlotPlayback(this.videoId);
+
+  final String videoId;
+  int? _generation;
+  bool _confirmed = false;
+  bool tracksReported = false;
+  final _early = <BackendPlayerEvent>[];
+
+  bool accepts(BackendPlayerEvent event) {
+    if (event.videoId != null && event.videoId != videoId) return false;
+    // Older backends can omit both generations. Once tagged, require an exact match.
+    if (event.playGeneration == null) return _generation == null;
+    if (event.videoId != videoId) return false;
+    if (!_confirmed) {
+      _early.add(event);
+      return false;
+    }
+    return event.playGeneration == _generation;
+  }
+
+  void confirm(int? generation, void Function(BackendPlayerEvent) replay) {
+    _generation = generation;
+    _confirmed = true;
+    for (final event in _early) {
+      replay(event);
+    }
+    _early.clear();
+  }
+}
+
 class KtuberPlayerService {
   static final RegExp _qualityHeightRegex = RegExp(r'(\d{3,4})p');
   static const Duration watchPrefetchDedupeWindow = Duration(seconds: 30);
@@ -36,6 +69,9 @@ class KtuberPlayerService {
   bool _shortsInitialized = false;
   bool _disposed = false;
 
+  _SlotPlayback? _mainPlayback;
+  _SlotPlayback? _shortsPlayback;
+  _SlotPlayback? _standbyPlayback;
   int _mainPlayGeneration = 0;
   int _shortsPlayGeneration = 0;
   List<double>? _pendingEqualizerGains;
@@ -84,6 +120,7 @@ class KtuberPlayerService {
   bool get isPreparedShortReady => _preparedShortFirstFrameReady;
 
   void clearPreparedShortState() {
+    _standbyPlayback = null;
     _preparedShortVideoId = null;
     _preparedShortTextureId = null;
     _preparedShortWidth = 0;
@@ -142,6 +179,7 @@ class KtuberPlayerService {
       final snapStatus = snap != null ? _parseStatus(snap.status) : null;
       final shouldRestoreSnapshot =
           initGeneration == _mainPlayGeneration &&
+          _mainPlayback == null &&
           _state.currentVideo == null &&
           _state.status == PlaybackStatus.idle &&
           snap != null &&
@@ -151,6 +189,8 @@ class KtuberPlayerService {
 
       final validTexId = _validTextureId(result.textureId);
       if (shouldRestoreSnapshot) {
+        _mainPlayback = _SlotPlayback(snap.videoId)
+          ..confirm(snap.playGeneration, _handleBackendEvent);
         final matchedAudio = _matchAudioTrack(
           snap.availableAudioTracks,
           snap.selectedAudioTrackId,
@@ -163,10 +203,15 @@ class KtuberPlayerService {
               id: snap.videoId,
               title: snap.title,
               author: snap.author,
-              duration: '',
+              duration: snap.isLive ? 'LIVE' : '',
               thumbnailUrl: snap.thumbnailUrl,
             ),
             status: snapStatus,
+            playbackRate: snap.playbackRate,
+            isLooping: snap.isLooping,
+            isOffline: snap.isOffline,
+            localUri: snap.localUri,
+            errorMessage: snap.errorMessage,
             position: Duration(
               milliseconds: snap.positionMs > 0 ? snap.positionMs : 0,
             ),
@@ -306,6 +351,7 @@ class KtuberPlayerService {
   }) async {
     if (_disposed || videoId.isEmpty) return null;
     final generation = _shortsPlayGeneration;
+    final playback = _standbyPlayback = _SlotPlayback(videoId);
     _ensureEventSubscription();
     if (_preparedShortVideoId != videoId) {
       _preparedShortVideoId = videoId;
@@ -322,7 +368,11 @@ class KtuberPlayerService {
         thumbnailUrl: thumbnailUrl,
         preferVietnameseAudio: preferVietnameseAudio,
       );
-      if (_disposed || generation != _shortsPlayGeneration) return null;
+      if (_disposed ||
+          generation != _shortsPlayGeneration ||
+          playback != _standbyPlayback) {
+        return null;
+      }
       if (result == null) {
         if (_preparedShortVideoId == videoId &&
             !_preparedShortFirstFrameReady) {
@@ -341,8 +391,10 @@ class KtuberPlayerService {
       }
       _preparedShortFirstFrameReady =
           result.alreadyReady || (sameVideo && _preparedShortFirstFrameReady);
+      playback.confirm(result.playGeneration, _handleBackendEvent);
       return result;
     } catch (_) {
+      if (playback != _standbyPlayback) return null;
       if (_preparedShortVideoId == videoId && !_preparedShortFirstFrameReady) {
         clearPreparedShortState();
       }
@@ -360,6 +412,7 @@ class KtuberPlayerService {
   }) async {
     if (_disposed || videoId.isEmpty) return null;
     final generation = ++_shortsPlayGeneration;
+    final playback = _shortsPlayback = _SlotPlayback(videoId);
 
     final prevTextureId = _shortsState.textureId;
     final optimisticTextureId =
@@ -426,6 +479,7 @@ class KtuberPlayerService {
 
       if (_disposed || generation != _shortsPlayGeneration) return null;
       if (result == null) {
+        _shortsPlayback = null;
         if (optimisticHit && !_receivedShortsFirstFrameDuringActivate) {
           _emitShortsState(
             _shortsState.copyWith(
@@ -440,6 +494,11 @@ class KtuberPlayerService {
         return null;
       }
 
+      // A standby hit can still be buffering. Account for its state and first
+      // frame callbacks before deciding whether to keep the optimistic frame.
+      playback.confirm(result.playGeneration, _handleBackendEvent);
+      if (_disposed || generation != _shortsPlayGeneration) return null;
+      if (_shortsState.status == PlaybackStatus.error) return result;
       final matchedAudio = _matchAudioTrack(
         result.availableAudioTracks,
         result.selectedAudioTrackId,
@@ -488,13 +547,14 @@ class KtuberPlayerService {
                   ? Duration(milliseconds: result.durationMs)
                   : _shortsState.duration,
           selectedQuality:
-              result.selectedQuality ?? _shortsState.selectedQuality,
+              playback.tracksReported ? null : result.selectedQuality,
           availableQualities:
-              result.availableQualities.isNotEmpty
+              !playback.tracksReported && result.availableQualities.isNotEmpty
                   ? result.availableQualities
-                  : _shortsState.availableQualities,
-          availableAudioTracks: result.availableAudioTracks,
-          selectedAudioTrack: matchedAudio,
+                  : null,
+          availableAudioTracks:
+              playback.tracksReported ? null : result.availableAudioTracks,
+          selectedAudioTrack: playback.tracksReported ? null : matchedAudio,
           captionTracks: result.captionTracks,
         ),
       );
@@ -502,6 +562,7 @@ class KtuberPlayerService {
       return result;
     } catch (e) {
       if (_disposed || generation != _shortsPlayGeneration) return null;
+      _shortsPlayback = null;
       _emitShortsState(
         _shortsState.copyWith(
           textureId:
@@ -549,11 +610,14 @@ class KtuberPlayerService {
     VideoItem video, {
     int? preferredQualityHeight,
     bool preferVietnameseAudio = true,
+    bool forceRefresh = false,
+    int startPositionMs = 0,
     String? localUri,
     String? role,
   }) async {
     if (_disposed) return;
     final generation = ++_mainPlayGeneration;
+    final playback = _mainPlayback = _SlotPlayback(video.id);
     _clearWatchPrefetchDedupe();
     await initialize();
     if (_disposed || generation != _mainPlayGeneration) return;
@@ -570,13 +634,19 @@ class KtuberPlayerService {
                 : 'watch')
             : resolvePlaybackRole(video, explicitRole: role);
 
+    final startMs = effectiveRole == 'live' || startPositionMs < 0
+        ? 0
+        : startPositionMs;
+
     // Reset first-frame flag, playback progress, and all per-video metadata
     // immediately; NEVER set PlaybackStatus.playing or isFirstFrameRendered: true prematurely.
     _emitMainState(
       _state.copyWith(
         status: PlaybackStatus.loading,
         currentVideo: video,
-        position: Duration.zero,
+        position: Duration(milliseconds: startMs),
+        isOffline: effectiveLocalUri != null,
+        localUri: effectiveLocalUri,
         duration: Duration.zero,
         bufferPosition: Duration.zero,
         isFirstFrameRendered: false,
@@ -608,10 +678,15 @@ class KtuberPlayerService {
         autoPlay: true,
         loop: _state.isLooping,
         localUri: effectiveLocalUri,
+        forceRefresh: forceRefresh && effectiveLocalUri == null,
+        startPositionMs: startMs,
       );
 
       if (_disposed || generation != _mainPlayGeneration) return;
-      if (result == null) return;
+      if (result == null) {
+        _mainPlayback = null;
+        return;
+      }
 
       final matchedAudio = _matchAudioTrack(
         result.availableAudioTracks,
@@ -638,8 +713,10 @@ class KtuberPlayerService {
           captionTracks: result.captionTracks,
         ),
       );
+      playback.confirm(result.playGeneration, _handleBackendEvent);
     } catch (e) {
       if (_disposed || generation != _mainPlayGeneration) return;
+      _mainPlayback = null;
       _emitMainState(
         _state.copyWith(
           status: PlaybackStatus.error,
@@ -695,10 +772,14 @@ class KtuberPlayerService {
       return;
     }
 
-    // Enrich state with manifest metadata when native result left fields empty
+    // An empty prepared list is authoritative, even if supplied metadata lists more tracks.
+    final useManifestTracks = _mainPlayback?.tracksReported == false;
     final needsEnrichment =
-        (_state.availableQualities.isEmpty && manifestQualities.isNotEmpty) ||
-        (_state.availableAudioTracks.isEmpty &&
+        (useManifestTracks &&
+            _state.availableQualities.isEmpty &&
+            manifestQualities.isNotEmpty) ||
+        (useManifestTracks &&
+            _state.availableAudioTracks.isEmpty &&
             manifestAudioTracks.isNotEmpty) ||
         (_state.captionTracks.isEmpty && manifest.captionTracks.isNotEmpty) ||
         (_state.duration == Duration.zero && manifest.duration > Duration.zero);
@@ -711,19 +792,22 @@ class KtuberPlayerService {
                   ? _state.duration
                   : manifest.duration,
           availableQualities:
-              _state.availableQualities.isNotEmpty
-                  ? _state.availableQualities
-                  : manifestQualities,
+              useManifestTracks && _state.availableQualities.isEmpty
+                  ? manifestQualities
+                  : null,
           selectedQuality:
               _state.selectedQuality ??
               (preferredQualityHeight != null
                   ? '${preferredQualityHeight}p'
                   : 'Auto'),
           availableAudioTracks:
-              _state.availableAudioTracks.isNotEmpty
-                  ? _state.availableAudioTracks
-                  : manifestAudioTracks,
-          selectedAudioTrack: _state.selectedAudioTrack ?? preferredAudio,
+              useManifestTracks && _state.availableAudioTracks.isEmpty
+                  ? manifestAudioTracks
+                  : null,
+          selectedAudioTrack:
+              useManifestTracks && _state.availableAudioTracks.isEmpty
+                  ? preferredAudio
+                  : null,
           captionTracks:
               _state.captionTracks.isNotEmpty
                   ? _state.captionTracks
@@ -757,10 +841,11 @@ class KtuberPlayerService {
 
   Future<void> stop() async {
     if (_disposed) return;
-    _mainPlayGeneration++;
+    final generation = ++_mainPlayGeneration;
+    _mainPlayback = null;
     _clearWatchPrefetchDedupe();
     await _backend.stop(KtuberPlayerBackend.mainSlot);
-    if (_disposed) return;
+    if (_disposed || generation != _mainPlayGeneration) return;
     _emitMainState(
       KtuberPlayerState(
         status: PlaybackStatus.idle,
@@ -799,13 +884,19 @@ class KtuberPlayerService {
     await _backend.setVolume(KtuberPlayerBackend.mainSlot, clamped);
   }
 
-  Future<void> setQuality(String qualityLabel) async {
-    if (_disposed) return;
+  Future<bool> setQuality(String qualityLabel) async {
+    if (_disposed) return false;
+    final generation = _mainPlayGeneration;
     final trimmed = qualityLabel.trim();
     final isOfflineLabel = trimmed.toLowerCase() == 'offline';
     final maxHeight = isOfflineLabel ? 0 : parseMaxHeight(trimmed);
-    await _backend.setQuality(KtuberPlayerBackend.mainSlot, maxHeight);
-    if (_disposed) return;
+    final accepted = await _backend.setQuality(
+      KtuberPlayerBackend.mainSlot,
+      maxHeight,
+    );
+    if (!accepted || _disposed || generation != _mainPlayGeneration) {
+      return false;
+    }
     _emitMainState(
       _state.copyWith(
         selectedQuality: isOfflineLabel
@@ -813,17 +904,22 @@ class KtuberPlayerService {
             : (maxHeight == 0 ? 'Auto' : qualityLabel),
       ),
     );
+    return true;
   }
 
-  Future<void> setAudioTrack(AudioTrack track) async {
-    if (_disposed) return;
-    await _backend.setAudioTrack(
+  Future<bool> setAudioTrack(AudioTrack track) async {
+    if (_disposed) return false;
+    final generation = _mainPlayGeneration;
+    final accepted = await _backend.setAudioTrack(
       KtuberPlayerBackend.mainSlot,
       languageCode: track.effectiveLanguageCode,
       trackId: track.id.isNotEmpty ? track.id : null,
     );
-    if (_disposed) return;
+    if (!accepted || _disposed || generation != _mainPlayGeneration) {
+      return false;
+    }
     _emitMainState(_state.copyWith(selectedAudioTrack: track));
+    return true;
   }
 
   Future<void> setEqualizer(List<double> gainsDb) async {
@@ -845,6 +941,7 @@ class KtuberPlayerService {
   }) async {
     if (_disposed || videoId.isEmpty) return;
     final generation = ++_shortsPlayGeneration;
+    final playback = _shortsPlayback = _SlotPlayback(videoId);
     await initializeShortsSlot();
     if (_disposed || generation != _shortsPlayGeneration) return;
 
@@ -893,7 +990,10 @@ class KtuberPlayerService {
       );
 
       if (_disposed || generation != _shortsPlayGeneration) return;
-      if (result == null) return;
+      if (result == null) {
+        _shortsPlayback = null;
+        return;
+      }
 
       final matchedAudio = _matchAudioTrack(
         result.availableAudioTracks,
@@ -919,8 +1019,10 @@ class KtuberPlayerService {
           captionTracks: result.captionTracks,
         ),
       );
+      playback.confirm(result.playGeneration, _handleBackendEvent);
     } catch (e) {
       if (_disposed || generation != _shortsPlayGeneration) return;
+      _shortsPlayback = null;
       _emitShortsState(
         _shortsState.copyWith(
           status: PlaybackStatus.error,
@@ -955,10 +1057,11 @@ class KtuberPlayerService {
 
   Future<void> stopShorts() async {
     if (_disposed) return;
-    _shortsPlayGeneration++;
+    final generation = ++_shortsPlayGeneration;
+    _shortsPlayback = null;
     clearPreparedShortState();
     await _backend.stop(KtuberPlayerBackend.shortsSlot);
-    if (_disposed) return;
+    if (_disposed || generation != _shortsPlayGeneration) return;
     _emitShortsState(
       KtuberPlayerState(
         status: PlaybackStatus.idle,
@@ -969,11 +1072,12 @@ class KtuberPlayerService {
 
   Future<void> disposeShortsSlot() async {
     if (_disposed) return;
-    _shortsPlayGeneration++;
+    final generation = ++_shortsPlayGeneration;
+    _shortsPlayback = null;
     _shortsInitialized = false;
     clearPreparedShortState();
     await _backend.disposeSlot(KtuberPlayerBackend.shortsSlot);
-    if (_disposed) return;
+    if (_disposed || generation != _shortsPlayGeneration) return;
     _emitShortsState(const KtuberPlayerState(status: PlaybackStatus.idle));
   }
 
@@ -1019,6 +1123,13 @@ class KtuberPlayerService {
 
   void _handleBackendEvent(BackendPlayerEvent event) {
     if (_disposed) return;
+    final playback = switch (event.slot) {
+      KtuberPlayerBackend.mainSlot => _mainPlayback,
+      KtuberPlayerBackend.shortsSlot => _shortsPlayback,
+      KtuberPlayerBackend.shortsNextSlot => _standbyPlayback,
+      _ => null,
+    };
+    if (playback == null || !playback.accepts(event)) return;
     if (event.slot == KtuberPlayerBackend.shortsNextSlot) {
       if (event.type == 'firstFrame') {
         final eventVideoId = event.data['videoId'] as String?;
@@ -1036,10 +1147,6 @@ class KtuberPlayerService {
           _preparedShortFirstFrameReady = true;
         }
       }
-      return;
-    }
-    if (event.slot != KtuberPlayerBackend.mainSlot &&
-        event.slot != KtuberPlayerBackend.shortsSlot) {
       return;
     }
     final isShorts = event.slot == KtuberPlayerBackend.shortsSlot;
@@ -1098,20 +1205,6 @@ class KtuberPlayerService {
         break;
 
       case 'firstFrame':
-        final eventVideoId = data['videoId'] as String?;
-        final currentVideoId = current.currentVideo?.id;
-        // Ignore delayed firstFrame events after stop() or from an aborted video.
-        if (current.status == PlaybackStatus.idle &&
-            (currentVideoId == null || currentVideoId.isEmpty)) {
-          return;
-        }
-        if (eventVideoId != null &&
-            eventVideoId.isNotEmpty &&
-            currentVideoId != null &&
-            currentVideoId.isNotEmpty &&
-            eventVideoId != currentVideoId) {
-          return;
-        }
         final eventTextureId = _parseTextureId(data['textureId']);
         if (isShorts &&
             _shortsActivatingGeneration > 0 &&
@@ -1162,6 +1255,7 @@ class KtuberPlayerService {
             current.currentVideo == null) {
           return;
         }
+        playback.tracksReported = true;
         final selectedQuality = data['selectedQuality'] as String?;
         final selectedAudioTrackId = data['selectedAudioTrackId'] as String?;
         final rawQualities = data['availableQualities'];
@@ -1170,9 +1264,7 @@ class KtuberPlayerService {
                 ? rawQualities.map((e) => e.toString()).toList()
                 : const <String>[];
         final availableQualities =
-            parsedQualities.isNotEmpty
-                ? parsedQualities
-                : current.availableQualities;
+            rawQualities is List ? parsedQualities : current.availableQualities;
         final rawAudio = data['availableAudioTracks'];
         final parsedAudioTracks =
             rawAudio is List
@@ -1184,9 +1276,7 @@ class KtuberPlayerService {
                     .toList()
                 : const <AudioTrack>[];
         final availableAudioTracks =
-            parsedAudioTracks.isNotEmpty
-                ? parsedAudioTracks
-                : current.availableAudioTracks;
+            rawAudio is List ? parsedAudioTracks : current.availableAudioTracks;
         AudioTrack? matchedAudio;
         if (selectedAudioTrackId != null && selectedAudioTrackId.isNotEmpty) {
           matchedAudio = _matchAudioTrack(
@@ -1211,7 +1301,8 @@ class KtuberPlayerService {
             selectedQuality: selectedQuality ?? current.selectedQuality,
             availableQualities: availableQualities,
             availableAudioTracks: availableAudioTracks,
-            selectedAudioTrack: matchedAudio ?? current.selectedAudioTrack,
+            selectedAudioTrack: matchedAudio,
+            clearSelectedAudioTrack: matchedAudio == null,
           ),
         );
         break;
