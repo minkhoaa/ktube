@@ -44,9 +44,9 @@ class LibraryScreen extends ConsumerWidget {
     );
     final byId = {for (final item in history) item.video.id: item.video};
 
-    // Local playlists contain IDs only. Never send local IDs to the remote playlist endpoint.
+    VideoItem? savedVideo(UserPlaylist list, String id) => list.entries[id] ?? byId[id];
     VideoItem? cover(UserPlaylist list) =>
-        list.videoIds.isEmpty ? null : byId[list.videoIds.first];
+        list.videoIds.isEmpty ? null : savedVideo(list, list.videoIds.first);
     void openList(UserPlaylist list) {
       final detail = PlaylistDetail(
         id: list.id,
@@ -56,7 +56,7 @@ class LibraryScreen extends ConsumerWidget {
         videoCountText: '${list.videoCount} video',
         videos: [
           for (final id in list.videoIds)
-            byId[id] ??
+            savedVideo(list, id) ??
                 VideoItem(
                   id: id,
                   title: 'Video · $id',

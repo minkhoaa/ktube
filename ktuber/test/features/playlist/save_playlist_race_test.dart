@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/models/user_playlist.dart';
+import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/storage/local_playlists_store.dart';
 import 'package:ktuber/features/playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
@@ -23,7 +24,11 @@ class _SlowStore extends Fake implements LocalPlaylistsStore {
   Future<bool> isVideoInPlaylist(String playlistId, String videoId) async =>
       false;
   @override
-  Future<void> addVideoToPlaylist(String playlistId, String videoId) async {
+  Future<void> addVideoToPlaylist(
+    String playlistId,
+    String videoId, {
+    VideoItem? video,
+  }) async {
     saved.add(videoId);
   }
 }

@@ -85,7 +85,7 @@ class VideoCard extends StatelessWidget {
           isScrollControlled: true,
           useSafeArea: true,
           backgroundColor: Colors.transparent,
-          builder: (_) => SaveToPlaylistBottomSheet(videoId: video.id),
+          builder: (_) => SaveToPlaylistBottomSheet(videoId: video.id, video: video),
         );
       case _Action.download:
         await showModalBottomSheet<void>(

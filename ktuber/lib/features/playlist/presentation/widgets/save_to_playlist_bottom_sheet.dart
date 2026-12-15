@@ -1,12 +1,19 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/innertube/models/video_item.dart';
 import '../../providers/user_playlists_provider.dart';
 
 class SaveToPlaylistBottomSheet extends ConsumerStatefulWidget {
   final String videoId;
 
-  const SaveToPlaylistBottomSheet({super.key, required this.videoId});
+  final VideoItem? video;
+
+  const SaveToPlaylistBottomSheet({
+    super.key,
+    required this.videoId,
+    this.video,
+  });
 
   @override
   ConsumerState<SaveToPlaylistBottomSheet> createState() =>
@@ -32,7 +39,11 @@ class _SaveToPlaylistBottomSheetState
     try {
       await ref
           .read(userPlaylistsProvider.notifier)
-          .createPlaylist(title, withVideoId: widget.videoId);
+          .createPlaylist(
+            title,
+            withVideoId: widget.videoId,
+            video: widget.video,
+          );
       if (mounted) {
         _titleController.clear();
         setState(() => _showCreate = false);
@@ -76,9 +87,25 @@ class _SaveToPlaylistBottomSheetState
                   contentPadding: EdgeInsets.zero,
                   title: Text(playlist.title),
                   value: playlist.videoIds.contains(widget.videoId),
-                  onChanged: (_) => ref
-                      .read(userPlaylistsProvider.notifier)
-                      .toggleVideoInPlaylist(playlist.id, widget.videoId),
+                  onChanged: (_) async {
+                    try {
+                      await ref
+                          .read(userPlaylistsProvider.notifier)
+                          .toggleVideoInPlaylist(
+                            playlist.id,
+                            widget.videoId,
+                            video: widget.video,
+                          );
+                    } catch (_) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Không thể lưu vào danh sách phát.'),
+                          ),
+                        );
+                      }
+                    }
+                  },
                 ),
               ListTile(
                 contentPadding: EdgeInsets.zero,

@@ -144,8 +144,14 @@ class _Likes extends Fake implements LocalPlaylistsStore {
   Future<bool> isVideoInPlaylist(String playlistId, String videoId) async =>
       ids.contains(videoId);
   @override
-  Future<void> addVideoToPlaylist(String playlistId, String videoId) async =>
-      ids.add(videoId);
+  Future<void> toggleVideoInPlaylist(
+    String playlistId,
+    String videoId, {
+    VideoItem? video,
+  }) async {
+    if (!ids.remove(videoId)) ids.add(videoId);
+  }
+
   @override
   Future<void> removeVideoFromPlaylist(
     String playlistId,
@@ -680,7 +686,7 @@ void main() {
       },
     );
 
-    testWidgets('invalid offline source retains retry and Back to Downloads', (
+    testWidgets('invalid offline source offers redownload without leaving Downloads', (
       tester,
     ) async {
       await start(tester);
@@ -692,20 +698,13 @@ void main() {
       final downloads = tester.element(find.byType(DownloadsScreen));
       await tester.tap(find.text('Broken offline video'));
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('player_error_overlay')),
-        findsOneWidget,
-      );
-      await tester.tap(find.text('Thử lại'));
-      await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('player_error_overlay')),
-        findsOneWidget,
-      );
+      expect(find.byTooltip('Tải lại'), findsOneWidget);
+      expect(find.byKey(const ValueKey('player_error_overlay')), findsNothing);
       expect(backend.playedMainIds, isEmpty);
-      await back(tester);
       expect(tester.element(find.byType(DownloadsScreen)), same(downloads));
-      await back(tester);
+      expect(find.byType(Texture), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
       expect(tester.element(find.byType(SearchScreen)), same(search));
     });
 

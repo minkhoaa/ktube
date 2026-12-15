@@ -21,6 +21,30 @@ class VideoItem {
     this.channelAvatarUrl,
   });
 
+  Map<String, dynamic> toMap() => {
+    'id': id,
+    'title': title,
+    'author': author,
+    'duration': duration,
+    'thumbnailUrl': thumbnailUrl,
+    'viewCount': viewCount,
+    'publishedTime': publishedTime,
+    'channelId': channelId,
+    'channelAvatarUrl': channelAvatarUrl,
+  };
+
+  factory VideoItem.fromMap(Map<String, dynamic> map) => VideoItem(
+    id: map['id'] as String,
+    title: map['title'] as String,
+    author: map['author'] as String,
+    duration: map['duration'] as String,
+    thumbnailUrl: map['thumbnailUrl'] as String,
+    viewCount: map['viewCount'] as String?,
+    publishedTime: map['publishedTime'] as String?,
+    channelId: map['channelId'] as String?,
+    channelAvatarUrl: map['channelAvatarUrl'] as String?,
+  );
+
   static String? _extractText(dynamic obj) {
     if (obj == null) return null;
     if (obj is String) return obj;

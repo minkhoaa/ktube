@@ -1,3 +1,6 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/download/download_task.dart';
 import '../../../core/download/ktuber_downloader_service.dart';
@@ -9,15 +12,9 @@ class DownloadsState {
   final List<DownloadTask> tasks;
   final bool isLoading;
 
-  const DownloadsState({
-    this.tasks = const [],
-    this.isLoading = false,
-  });
+  const DownloadsState({this.tasks = const [], this.isLoading = false});
 
-  DownloadsState copyWith({
-    List<DownloadTask>? tasks,
-    bool? isLoading,
-  }) {
+  DownloadsState copyWith({List<DownloadTask>? tasks, bool? isLoading}) {
     return DownloadsState(
       tasks: tasks ?? this.tasks,
       isLoading: isLoading ?? this.isLoading,
@@ -32,11 +29,71 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
     loadDownloads();
   }
 
+  Future<DownloadTask> _interrupted(DownloadTask task) async {
+    var bytes = 0;
+    final path = task.localPath;
+    if (path != null && path.isNotEmpty) {
+      try {
+        final part = File('$path.part');
+        final file = await part.exists() ? part : File(path);
+        if (await FileSystemEntity.type(file.path, followLinks: false) ==
+            FileSystemEntityType.file) {
+          bytes = await file.length();
+        }
+      } on FileSystemException {
+        bytes = 0;
+      }
+    }
+    final valid =
+        bytes > 0 && (task.totalBytes <= 0 || bytes <= task.totalBytes);
+    return task.copyWith(
+      status: valid ? DownloadStatus.paused : DownloadStatus.failed,
+      downloadedBytes: valid ? bytes : 0,
+      errorMessage: valid
+          ? null
+          : 'Tải xuống bị gián đoạn. Không có tệp tạm hợp lệ.',
+    );
+  }
+
   Future<void> loadDownloads() async {
     state = state.copyWith(isLoading: true);
     final store = _ref.read(downloadsStoreProvider);
-    final all = await store.getAllDownloads();
-    state = state.copyWith(tasks: all, isLoading: false);
+    final service = _ref.read(downloaderServiceProvider);
+    final before = {for (final t in state.tasks) t.id: t};
+    final tasks = {for (final t in await store.getAllDownloads()) t.id: t};
+    if (!mounted) return;
+    final interrupted = tasks.values
+        .where(
+          (task) =>
+              (task.status == DownloadStatus.downloading ||
+                  task.status == DownloadStatus.pending) &&
+              !service.isActive(task.id),
+        )
+        .toList();
+    for (final task in interrupted) {
+      final updated = await _interrupted(task);
+      if (!mounted) return;
+      final current = state.tasks.where((t) => t.id == task.id).firstOrNull;
+      if (current != before[task.id] || service.isActive(task.id)) continue;
+      tasks[task.id] = updated;
+      try {
+        await store.saveDownload(updated);
+      } catch (error) {
+        debugPrint('Cannot save interrupted download: $error');
+      }
+    }
+    if (!mounted) return;
+    // Progress can arrive while files are being checked.
+    for (final id in before.keys) {
+      if (!state.tasks.any((t) => t.id == id)) tasks.remove(id);
+    }
+    for (final current in state.tasks) {
+      if (before[current.id] != current) tasks[current.id] = current;
+    }
+    state = state.copyWith(
+      tasks: tasks.values.toList()..sort(DownloadTask.compareNewestFirst),
+      isLoading: false,
+    );
   }
 
   Future<void> startDownload({
@@ -49,14 +106,12 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
       video: video,
       format: format,
       isAudioOnly: isAudioOnly,
-      onProgress: (task) {
-        _updateSingleTask(task);
-      },
+      onProgress: _updateSingleTask,
     );
-    await loadDownloads();
   }
 
   void _updateSingleTask(DownloadTask updatedTask) {
+    if (!mounted) return;
     final updatedList = List<DownloadTask>.from(state.tasks);
     final index = updatedList.indexWhere((t) => t.id == updatedTask.id);
     if (index >= 0) {
@@ -67,15 +122,30 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
     state = state.copyWith(tasks: updatedList);
   }
 
+  Future<void> pauseDownload(String id) =>
+      _ref.read(downloaderServiceProvider).pauseDownload(id);
+
+  Future<void> resumeDownload(String id) => _ref
+      .read(downloaderServiceProvider)
+      .resumeDownload(id, onProgress: _updateSingleTask);
+
+  Future<void> retryDownload(String id) => _ref
+      .read(downloaderServiceProvider)
+      .retryDownload(id, onProgress: _updateSingleTask);
+
   Future<void> removeDownload(String id) async {
-    final service = _ref.read(downloaderServiceProvider);
-    service.cancelDownload(id);
     final store = _ref.read(downloadsStoreProvider);
+    await _ref.read(downloaderServiceProvider).cancelDownload(id);
     await store.removeDownload(id);
-    await loadDownloads();
+    if (mounted) {
+      state = state.copyWith(
+        tasks: state.tasks.where((task) => task.id != id).toList(),
+      );
+    }
   }
 }
 
-final downloadsProvider = StateNotifierProvider<DownloadsNotifier, DownloadsState>((ref) {
-  return DownloadsNotifier(ref);
-});
+final downloadsProvider =
+    StateNotifierProvider<DownloadsNotifier, DownloadsState>((ref) {
+      return DownloadsNotifier(ref);
+    });

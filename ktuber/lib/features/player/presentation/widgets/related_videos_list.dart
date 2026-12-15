@@ -25,7 +25,7 @@ class RelatedVideoTile extends StatelessWidget {
         context: context,
         backgroundColor: Colors.transparent,
         isScrollControlled: true,
-        builder: (_) => SaveToPlaylistBottomSheet(videoId: item.id),
+        builder: (_) => SaveToPlaylistBottomSheet(videoId: item.id, video: item),
       );
       return;
     }

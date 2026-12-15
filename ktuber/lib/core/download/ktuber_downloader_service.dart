@@ -11,13 +11,39 @@ import '../innertube/models/video_item.dart';
 import '../storage/downloads_store.dart';
 import 'download_task.dart';
 
+class _Transfer {
+  _Transfer(this.task, this.onProgress, {this.restart = false});
+
+  DownloadTask task;
+  final void Function(DownloadTask)? onProgress;
+  final bool restart;
+  final done = Completer<void>();
+  Completer<void>? abort;
+  bool stopped = false;
+  StreamIterator<List<int>>? body;
+  bool running = false;
+  bool ready = false;
+  bool cancelled = false;
+
+  void interrupt() {
+    stopped = true;
+    abort?.complete();
+    abort = null;
+    unawaited(body?.cancel());
+  }
+}
+
 class KtuberDownloaderService {
   /// 2 MB bounded chunks avoid GGC open-ended `Range: bytes=0-` throttling
   /// (0.7 MB/s cap) and HTTP 403 rejections.
   static const int defaultChunkSizeBytes = 2 * 1024 * 1024;
   static final RegExp _rangeParamRegex = RegExp(r'([?&])range=[^&]*');
   static final RegExp _rnParamRegex = RegExp(r'([?&])rn=[^&]*');
-  static final RegExp _contentRangeTotalRegex = RegExp(r'/(\d+)$');
+  static final _range = RegExp(
+    r'^bytes (\d+)-(\d+)/(\d+)$',
+    caseSensitive: false,
+  );
+  static const _timeout = Duration(seconds: 30);
 
   final DownloadsStore _store;
   final http.Client _httpClient;
@@ -25,10 +51,9 @@ class KtuberDownloaderService {
   final int _chunkSizeBytes;
   final Future<Directory> Function() _directoryProvider;
 
-  final Map<String, StreamSubscription<List<int>>> _activeSubscriptions = {};
-  final Map<String, Completer<void>> _activeCompleters = {};
-  final Map<String, Future<void>> _activeFutures = {};
-  final Set<String> _cancelledTaskIds = {};
+  final _jobs = <String, _Transfer>{};
+  final _formats = <String, StreamFormat>{};
+  int _running = 0;
   int _lastTaskMillis = 0;
 
   KtuberDownloaderService({
@@ -40,9 +65,11 @@ class KtuberDownloaderService {
   }) : _store = store,
        _httpClient = httpClient ?? http.Client(),
        _innertubeClient = innertubeClient,
-       _chunkSizeBytes =
-           chunkSizeBytes > 0 ? chunkSizeBytes : defaultChunkSizeBytes,
-       _directoryProvider = directoryProvider ?? getApplicationDocumentsDirectory;
+       _chunkSizeBytes = chunkSizeBytes > 0
+           ? chunkSizeBytes
+           : defaultChunkSizeBytes,
+       _directoryProvider =
+           directoryProvider ?? getApplicationDocumentsDirectory;
 
   /// Builds a bounded `&range=start-end` URI without mangling percent-encoded
   /// YouTube signature query parameters.
@@ -131,6 +158,9 @@ class KtuberDownloaderService {
     if (!await downloadDir.exists()) {
       await downloadDir.create(recursive: true);
     }
+    if (await FileSystemEntity.isLink(downloadDir.path)) {
+      throw const FileSystemException('Invalid download directory');
+    }
     // A repeated format must never truncate an existing download, including
     // after a restart. Reserve a distinct ID and file before publishing either.
     late String taskId;
@@ -144,7 +174,11 @@ class KtuberDownloaderService {
       if (await _store.getDownload(taskId) != null) continue;
       output = File('${downloadDir.path}/$taskId.$ext');
       try {
-        await output.create(exclusive: true);
+        if (await FileSystemEntity.type(output.path, followLinks: false) !=
+            FileSystemEntityType.notFound) {
+          continue;
+        }
+        await File('${output.path}.part').create(exclusive: true);
         break;
       } on PathExistsException {
         continue;
@@ -165,36 +199,21 @@ class KtuberDownloaderService {
       isAudioOnly: isAudioOnly,
       totalBytes: initialTotal,
       downloadedBytes: 0,
-      status: DownloadStatus.downloading,
+      itag: format.itag,
+      audioTrackId: format.audioTrack?.id,
       localPath: output.path,
       createdAt: started,
     );
 
+    _formats[taskId] = format;
     try {
-      await _store.saveDownload(task);
+      return await _enqueue(_Transfer(task, onProgress));
     } catch (_) {
-      await output.delete().catchError((_) => output);
+      _formats.remove(taskId);
+      final part = File('${output.path}.part');
+      await part.delete().catchError((_) => part);
       rethrow;
     }
-    onProgress?.call(task);
-
-    final future = _executeChunkedDownload(
-      task: task,
-      format: format,
-      destinationPath: output.path,
-      onProgress: onProgress,
-    );
-    _activeFutures[taskId] = future;
-    unawaited(
-      future.whenComplete(() {
-        _activeFutures.remove(taskId);
-        _activeSubscriptions.remove(taskId);
-        _activeCompleters.remove(taskId);
-        _cancelledTaskIds.remove(taskId);
-      }),
-    );
-
-    return task;
   }
 
   /// Resolves a stream via [InnertubeClient] and downloads it using bounded
@@ -209,7 +228,7 @@ class KtuberDownloaderService {
     final client = _innertubeClient ?? InnertubeClient(httpClient: _httpClient);
     final StreamManifest manifest;
     try {
-      manifest = await client.getPlayerManifest(video.id);
+      manifest = await client.getPlayerManifest(video.id).timeout(_timeout);
     } finally {
       if (ownsClient) {
         client.dispose();
@@ -272,225 +291,428 @@ class KtuberDownloaderService {
     );
   }
 
-  /// Awaits completion of an active download task (useful in tests & queues).
-  Future<void>? waitForDownload(String taskId) => _activeFutures[taskId];
+  bool isActive(String taskId) => _jobs.containsKey(taskId);
 
-  Future<void> _executeChunkedDownload({
-    required DownloadTask task,
-    required StreamFormat format,
-    required String destinationPath,
-    void Function(DownloadTask)? onProgress,
-  }) async {
-    final file = File(destinationPath);
-    final sink = file.openWrite();
+  Future<void>? waitForDownload(String taskId) => _jobs[taskId]?.done.future;
 
-    var currentTask = task;
-    var activeUrl = format.url;
-    var totalLength = task.totalBytes;
-    var offset = 0;
-    var requestNumber = 0;
-    var hasRefreshedUrl = false;
-    var lastUpdateMs = DateTime.now().millisecondsSinceEpoch;
-
+  Future<DownloadTask> _enqueue(_Transfer job) async {
+    final id = job.task.id;
+    if (isActive(id)) throw StateError('Download is already active');
+    _jobs[id] = job;
+    job.running = _running < 2;
+    if (job.running) _running++;
+    final initial = job.task = job.task.copyWith(
+      status: job.running ? DownloadStatus.downloading : DownloadStatus.pending,
+    );
     try {
-      while (!_cancelledTaskIds.contains(task.id)) {
-        final end =
-            totalLength > 0
-                ? math.min(offset + _chunkSizeBytes - 1, totalLength - 1)
-                : offset + _chunkSizeBytes - 1;
-        final expectedChunkLen = end - offset + 1;
-        final chunkUri = buildChunkUri(
-          activeUrl,
-          offset,
-          end,
-          requestNumber: requestNumber,
-        );
+      await _store.saveDownload(initial);
+    } catch (_) {
+      _finish(job);
+      rethrow;
+    }
+    job.onProgress?.call(initial);
+    job.ready = true;
+    if (job.running) {
+      unawaited(_run(job));
+    } else {
+      _pump();
+    }
+    return initial;
+  }
 
-        final request = http.Request('GET', chunkUri);
-        request.headers['User-Agent'] = _userAgentForStreamUrl(activeUrl);
-        request.headers['Accept-Encoding'] = 'identity';
+  void _pump() {
+    for (final job in _jobs.values) {
+      if (!job.ready || job.running) continue;
+      if (_running >= 2 && !job.stopped) continue;
+      job.running = true;
+      _running++;
+      unawaited(_run(job));
+    }
+  }
 
-        final response = await _httpClient.send(request);
+  void _finish(_Transfer job) {
+    if (job.running) _running--;
+    _jobs.remove(job.task.id);
+    job.done.complete();
+    _pump();
+  }
 
-        if (_cancelledTaskIds.contains(task.id)) {
-          await response.stream.drain<void>().catchError((_) {});
-          break;
+  Future<void> pauseDownload(String taskId) async {
+    final job = _jobs[taskId];
+    if (job == null) return;
+    job.interrupt();
+    _pump();
+    await job.done.future;
+  }
+
+  Future<void> cancelDownload(String taskId) async {
+    _formats.remove(taskId);
+    final job = _jobs[taskId];
+    if (job == null) return;
+    job.cancelled = true;
+    job.interrupt();
+    _pump();
+    await job.done.future;
+  }
+
+  Future<void> resumeDownload(
+    String taskId, {
+    void Function(DownloadTask)? onProgress,
+  }) => _restart(taskId, false, onProgress);
+
+  Future<void> retryDownload(
+    String taskId, {
+    void Function(DownloadTask)? onProgress,
+  }) => _restart(taskId, true, onProgress);
+
+  Future<void> _restart(
+    String id,
+    bool retry,
+    void Function(DownloadTask)? onProgress,
+  ) async {
+    final task = await _store.getDownload(id);
+    if (task == null || isActive(id)) return;
+    if (retry
+        ? !(task.status == DownloadStatus.failed || task.isCompleted)
+        : task.status != DownloadStatus.paused) {
+      return;
+    }
+    final dir = await _directoryProvider();
+    final root = Directory('${dir.path}/downloads');
+    await root.create(recursive: true);
+    final target = task.localPath;
+    if (await FileSystemEntity.isLink(root.path) ||
+        !RegExp(r'^[\w-]+$').hasMatch(id)) {
+      throw const FileSystemException('Invalid download path');
+    }
+    // Never append to an arbitrary registry path or a shared legacy file.
+    final owned =
+        target != null &&
+        File(target).parent.path == root.path &&
+        RegExp(r'^[\w-]+\.(mp4|webm|m4a)$').hasMatch(target.split('/').last);
+    if (!retry && !owned) {
+      throw const FileSystemException('Invalid partial file');
+    }
+    final path = owned
+        ? target
+        : '${root.path}/$id.${task.isAudioOnly ? 'm4a' : 'mp4'}';
+    final part = File('$path.part');
+    final finalFile = File(path);
+    if (await FileSystemEntity.isLink(part.path) ||
+        await FileSystemEntity.isLink(path)) {
+      throw const FileSystemException('Invalid download link');
+    }
+    if ((await _store.getAllDownloads()).any(
+      (other) =>
+          other.id != id &&
+          (other.localPath == path || other.localPath == part.path),
+    )) {
+      throw const FileSystemException('Shared download path');
+    }
+    if (await finalFile.exists()) {
+      if (retry || await part.exists()) {
+        throw const FileSystemException('Download path in use');
+      }
+      // Before .part files, interrupted transfers wrote directly to the target.
+      await finalFile.rename(part.path);
+    }
+    final offset = retry || !await part.exists() ? 0 : await part.length();
+    if (task.totalBytes > 0 && offset > task.totalBytes) {
+      throw const FileSystemException('Partial file exceeds expected length');
+    }
+    await _enqueue(
+      _Transfer(
+        task.copyWith(localPath: path, downloadedBytes: offset),
+        onProgress,
+        restart: retry,
+      ),
+    );
+  }
+
+  Future<void> _publish(
+    _Transfer job,
+    DownloadStatus status, {
+    String? error,
+  }) async {
+    job.task = job.task.copyWith(status: status, errorMessage: error);
+    await _store.saveDownload(job.task);
+    if (!job.cancelled) job.onProgress?.call(job.task);
+  }
+
+  Future<void> _run(_Transfer job) async {
+    final id = job.task.id;
+    final file = File('${job.task.localPath}.part');
+    try {
+      if (!job.stopped && job.task.status == DownloadStatus.pending) {
+        await _publish(job, DownloadStatus.downloading);
+      }
+      if (!job.stopped) {
+        final format = _formats[id] ?? await _refresh(job.task);
+        if (!job.stopped) {
+          _formats[id] = format;
+          await _download(job, file, format);
         }
+      }
+      if (job.cancelled) return;
+      if (job.stopped) {
+        final length = await file.exists() ? await file.length() : 0;
+        job.task = job.task.copyWith(downloadedBytes: length);
+        await _publish(job, DownloadStatus.paused);
+        return;
+      }
+      final expected = job.task.totalBytes;
+      if (expected <= 0 || await file.length() != expected) {
+        throw const HttpException('Độ dài tệp không khớp.');
+      }
+      if (job.cancelled) return;
+      if (await File(job.task.localPath!).exists()) {
+        throw const FileSystemException('Download path in use');
+      }
+      final target = await file.rename(job.task.localPath!);
+      try {
+        await _publish(job, DownloadStatus.completed);
+        _formats.remove(id);
+      } catch (_) {
+        // A failed registry commit must not strand a target blocking retry.
+        await target.rename(file.path);
+        rethrow;
+      }
+    } catch (error) {
+      if (job.cancelled) return;
+      final message = switch (error) {
+        TimeoutException() => 'Kết nối quá thời gian chờ.',
+        HttpException() => error.message,
+        FileSystemException() => 'Không thể lưu tệp tải xuống.',
+        _ => 'Tải thất bại. Vui lòng thử lại.',
+      };
+      try {
+        await _publish(job, DownloadStatus.failed, error: message);
+      } catch (_) {
+        // A failed registry write can itself have caused the transfer failure.
+        if (!job.cancelled) job.onProgress?.call(job.task);
+      }
+    } finally {
+      if (job.cancelled) await file.delete().catchError((_) => file);
+      _finish(job);
+    }
+  }
 
-        // Refresh expired URL once on 403/410 when InnertubeClient is available
-        if ((response.statusCode == 403 || response.statusCode == 410) &&
-            !hasRefreshedUrl &&
-            _innertubeClient != null) {
-          await response.stream.drain<void>().catchError((_) {});
-          hasRefreshedUrl = true;
-          final refreshed = await _tryRefreshFormatUrl(
-            task.videoId,
-            format.itag,
+  Future<StreamFormat> _refresh(DownloadTask task) async {
+    final client = _innertubeClient ?? InnertubeClient(httpClient: _httpClient);
+    final StreamManifest manifest;
+    try {
+      manifest = await client
+          .getPlayerManifestWithOptions(task.videoId, forceRefresh: true)
+          .timeout(_timeout);
+    } finally {
+      if (_innertubeClient == null) client.dispose();
+    }
+    final match = RegExp(r'^dl_.+_(\d+)_\d+$').firstMatch(task.id);
+    final itag = task.itag ?? int.tryParse(match?[1] ?? '');
+    final formats = task.isAudioOnly
+        ? manifest.audioStreams
+        : manifest.progressiveStreams;
+    for (final format in formats) {
+      if (format.url.isEmpty) continue;
+      if (itag != null
+          ? format.itag != itag
+          : task.downloadedBytes != 0 ||
+                (!task.isAudioOnly && format.qualityLabel != task.quality)) {
+        continue;
+      }
+      if (task.audioTrackId != null &&
+          format.audioTrack?.id != task.audioTrackId) {
+        continue;
+      }
+      return format;
+    }
+    throw const HttpException('Không tìm thấy định dạng tải xuống.');
+  }
+
+  Future<http.StreamedResponse?> _send(
+    _Transfer job,
+    Uri uri,
+    String url,
+  ) async {
+    final abort = job.abort = Completer<void>();
+    final request = http.AbortableRequest(
+      'GET',
+      uri,
+      abortTrigger: abort.future,
+    );
+    request.headers['User-Agent'] = _userAgentForStreamUrl(url);
+    request.headers['Accept-Encoding'] = 'identity';
+    // Some clients do not implement AbortableRequest. Stop waiting for their
+    // headers too, and close late responses without consuming their bodies.
+    final response = _httpClient.send(request).then((response) async {
+      if (abort.isCompleted) {
+        await response.stream.listen(null).cancel();
+        return null;
+      }
+      return response;
+    });
+    try {
+      return await Future.any([
+        response,
+        abort.future.then((_) => null),
+      ]).timeout(_timeout);
+    } on TimeoutException {
+      if (!abort.isCompleted) abort.complete();
+      rethrow;
+    } on http.RequestAbortedException {
+      if (!job.stopped) rethrow;
+      return null;
+    } finally {
+      job.abort = null;
+    }
+  }
+
+  static ({int total, int? expected}) _validateResponse(
+    http.StreamedResponse response, int start, int end, int total,
+  ) {
+    if (response.statusCode == 200 && start == 0) {
+      return (total: total, expected: total > 0 ? total : response.contentLength);
+    }
+    if (response.statusCode != 206) {
+      throw HttpException('Phản hồi HTTP ${response.statusCode} không hợp lệ.');
+    }
+    final range = _range.firstMatch(response.headers['content-range'] ?? '');
+    if (range == null) {
+      throw const HttpException('Thiếu Content-Range hợp lệ.');
+    }
+    final first = int.parse(range[1]!);
+    final last = int.parse(range[2]!);
+    final size = int.parse(range[3]!);
+    if (first != start || last < first || last > end || last >= size ||
+        (total > 0 && size != total)) {
+      throw const HttpException('Content-Range không khớp.');
+    }
+    return (total: size, expected: last - first + 1);
+  }
+
+  Future<void> _download(_Transfer job, File file, StreamFormat format) async {
+    var url = format.url;
+    var total = job.task.totalBytes;
+    void useFormat(StreamFormat selected) {
+      final length =
+          selected.contentLength ??
+          extractContentLengthFromUrl(selected.url) ??
+          0;
+      if (length > 0) {
+        if (total > 0 && length != total && job.task.downloadedBytes > 0) {
+          throw const HttpException('Độ dài luồng đã thay đổi.');
+        }
+        total = length;
+      }
+      job.task = job.task.copyWith(
+        itag: selected.itag,
+        audioTrackId: selected.audioTrack?.id,
+        totalBytes: total,
+      );
+      url = selected.url;
+    }
+
+    useFormat(format);
+    final output = await file.open(
+      mode: job.restart ? FileMode.write : FileMode.append,
+    );
+    try {
+      var offset = await output.length();
+      if (offset != job.task.downloadedBytes || (total > 0 && offset > total)) {
+        throw const FileSystemException('Partial file changed');
+      }
+      var number = 0;
+      var retries = 0;
+      var refreshed = false;
+      var checkpoint = offset;
+      final clock = Stopwatch()..start();
+      var savedAt = 0;
+      var reportedAt = -350;
+      while (!job.stopped && (total <= 0 || offset < total)) {
+        final start = offset;
+        final end = total > 0
+            ? math.min(start + _chunkSizeBytes, total) - 1
+            : start + _chunkSizeBytes - 1;
+        final uri = buildChunkUri(url, start, end, requestNumber: number++);
+        final response = await _send(job, uri, url);
+        if (response == null) return;
+        try {
+          if (job.stopped) return;
+          final code = response.statusCode;
+          if ((code == 403 || code == 410) &&
+              !refreshed &&
+              (_innertubeClient != null || job.restart)) {
+            refreshed = true;
+            useFormat(await _refresh(job.task));
+            continue;
+          }
+          final range = _validateResponse(response, start, end, total);
+          total = range.total;
+          final expected = range.expected;
+          final body = job.body = StreamIterator(
+            response.stream.timeout(_timeout),
           );
-          if (refreshed != null && refreshed.isNotEmpty) {
-            activeUrl = refreshed;
-            if (totalLength == 0) {
-              totalLength = extractContentLengthFromUrl(activeUrl) ?? 0;
+          while (!job.stopped && await body.moveNext()) {
+            final bytes = body.current;
+            if (job.stopped) return;
+            if (bytes.isEmpty) continue;
+            if (expected != null && offset + bytes.length > start + expected) {
+              await output.truncate(start);
+              job.task = job.task.copyWith(downloadedBytes: start);
+              throw const HttpException('Dữ liệu vượt quá phạm vi yêu cầu.');
+            }
+            await output.writeFrom(bytes);
+            offset += bytes.length;
+            job.task = job.task.copyWith(
+              downloadedBytes: offset,
+              totalBytes: total,
+            );
+            final now = clock.elapsedMilliseconds;
+            if (now - reportedAt >= 350 || offset == total) {
+              reportedAt = now;
+              job.onProgress?.call(job.task);
+            }
+            if (offset - checkpoint >= 8 * 1024 * 1024 ||
+                now - savedAt >= 5000) {
+              await output.flush();
+              await _store.saveDownload(job.task);
+              checkpoint = offset;
+              savedAt = now;
+            }
+          }
+          if (job.stopped) return;
+          final count = offset - start;
+          final firstChunk = code == 200 && total > count && count == end + 1;
+          if (count == 0 ||
+              (!firstChunk && expected != null && count < expected)) {
+            // An incomplete response cannot prove the requested range. Retry
+            // from its original boundary, never by appending an HTTP 200.
+            await output.truncate(start);
+            await output.setPosition(start);
+            offset = start;
+            job.task = job.task.copyWith(downloadedBytes: start);
+            if (++retries > 2) {
+              throw const HttpException('Tải xuống kết thúc quá sớm.');
             }
             continue;
           }
-        }
-
-        if (response.statusCode != 200 && response.statusCode != 206) {
-          await response.stream.drain<void>().catchError((_) {});
-          throw HttpException(
-            'Chunk download failed with HTTP ${response.statusCode}',
-            uri: chunkUri,
-          );
-        }
-
-        // Discover total size from Content-Range header if unknown
-        if (totalLength == 0) {
-          final contentRange = response.headers['content-range'];
-          if (contentRange != null) {
-            final match = _contentRangeTotalRegex.firstMatch(contentRange);
-            if (match != null) {
-              totalLength = int.tryParse(match.group(1)!) ?? 0;
-            }
-          }
-          if (totalLength > 0) {
-            currentTask = currentTask.copyWith(totalBytes: totalLength);
-            await _store.saveDownload(currentTask);
-            if (!_cancelledTaskIds.contains(task.id)) {
-              onProgress?.call(currentTask);
-            }
+          retries = 0;
+          // An exact bounded response without a total may only be chunk one.
+          if (total <= 0 && count != end - start + 1) total = offset;
+          job.task = job.task.copyWith(totalBytes: total);
+        } finally {
+          final body = job.body;
+          job.body = null;
+          if (body == null) {
+            await response.stream.listen(null).cancel();
+          } else {
+            await body.cancel();
           }
         }
-
-        int chunkBytesRead = 0;
-        final completer = Completer<void>();
-        _activeCompleters[task.id] = completer;
-
-        late final StreamSubscription<List<int>> sub;
-        sub = response.stream.listen(
-          (chunk) {
-            if (_cancelledTaskIds.contains(task.id)) {
-              unawaited(sub.cancel());
-              if (!completer.isCompleted) completer.complete();
-              return;
-            }
-            sink.add(chunk);
-            chunkBytesRead += chunk.length;
-            final receivedTotal = offset + chunkBytesRead;
-
-            final nowMs = DateTime.now().millisecondsSinceEpoch;
-            if (nowMs - lastUpdateMs >= 350 ||
-                (totalLength > 0 && receivedTotal >= totalLength)) {
-              lastUpdateMs = nowMs;
-              currentTask = currentTask.copyWith(
-                downloadedBytes: receivedTotal,
-                totalBytes: totalLength,
-              );
-              // Report live progress to UI without overlapping async disk writes;
-              // durable storage is awaited cleanly at chunk boundaries & completion.
-              onProgress?.call(currentTask);
-            }
-          },
-          onDone: () {
-            if (!completer.isCompleted) completer.complete();
-          },
-          onError: (Object err, StackTrace st) {
-            if (!completer.isCompleted) completer.completeError(err, st);
-          },
-          cancelOnError: true,
-        );
-
-        _activeSubscriptions[task.id] = sub;
-        if (_cancelledTaskIds.contains(task.id)) {
-          _activeSubscriptions.remove(task.id);
-          unawaited(sub.cancel());
-          if (!completer.isCompleted) completer.complete();
-        }
-        await completer.future;
-        _activeSubscriptions.remove(task.id);
-        _activeCompleters.remove(task.id);
-
-        if (_cancelledTaskIds.contains(task.id)) {
-          break;
-        }
-
-        offset += chunkBytesRead;
-        requestNumber++;
-
-        currentTask = currentTask.copyWith(
-          downloadedBytes: offset,
-          totalBytes: totalLength > 0 ? totalLength : offset,
-        );
-        await _store.saveDownload(currentTask);
-        if (!_cancelledTaskIds.contains(task.id)) onProgress?.call(currentTask);
-
-        // Stop on EOF
-        if (chunkBytesRead == 0) break;
-        if (totalLength > 0 && offset >= totalLength) break;
-        if (totalLength == 0 && chunkBytesRead < expectedChunkLen) break;
       }
-
-      if (!_cancelledTaskIds.contains(task.id)) await sink.flush();
-      await sink.close();
-      // Cancellation may have arrived during either the flush or close.
-      if (_cancelledTaskIds.contains(task.id)) {
-        await file.delete().catchError((_) => file);
-        return;
-      }
-
-      currentTask = currentTask.copyWith(
-        downloadedBytes: offset,
-        totalBytes: totalLength > 0 ? totalLength : offset,
-        status: DownloadStatus.completed,
-      );
-      await _store.saveDownload(currentTask);
-      if (!_cancelledTaskIds.contains(task.id)) onProgress?.call(currentTask);
-    } catch (_) {
-      await sink.close().catchError((_) {});
-      if (await file.exists()) {
-        await file.delete().catchError((_) => file);
-      }
-      if (!_cancelledTaskIds.contains(task.id)) {
-        final failedTask = currentTask.copyWith(status: DownloadStatus.failed);
-        // A failed registry write may itself have triggered this cleanup.
-        try {
-          await _store.saveDownload(failedTask);
-        } on FileSystemException {
-          // Keep the previous registry intact and report failure to the UI.
-        }
-        if (!_cancelledTaskIds.contains(task.id)) onProgress?.call(failedTask);
-      }
-    }
-  }
-
-  Future<String?> _tryRefreshFormatUrl(String videoId, int itag) async {
-    try {
-      final manifest = await _innertubeClient!.getPlayerManifestWithOptions(
-        videoId,
-        forceRefresh: true,
-      );
-      for (final f in [
-        ...manifest.videoStreams,
-        ...manifest.audioStreams,
-        ...manifest.progressiveStreams,
-      ]) {
-        if (f.itag == itag && f.url.isNotEmpty) {
-          return f.url;
-        }
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  void cancelDownload(String taskId) {
-    _cancelledTaskIds.add(taskId);
-    final sub = _activeSubscriptions.remove(taskId);
-    if (sub != null) {
-      unawaited(sub.cancel());
-    }
-    final completer = _activeCompleters.remove(taskId);
-    if (completer != null && !completer.isCompleted) {
-      completer.complete();
+      await output.flush();
+    } finally {
+      await output.close();
     }
   }
 }
@@ -499,8 +721,5 @@ final downloaderServiceProvider = Provider<KtuberDownloaderService>((ref) {
   final store = ref.watch(downloadsStoreProvider);
   final innertube = InnertubeClient();
   ref.onDispose(innertube.dispose);
-  return KtuberDownloaderService(
-    store: store,
-    innertubeClient: innertube,
-  );
+  return KtuberDownloaderService(store: store, innertubeClient: innertube);
 });

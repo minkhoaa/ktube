@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:ktuber/features/library/providers/downloads_provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ktuber/core/download/download_task.dart';
@@ -14,6 +16,7 @@ import 'package:ktuber/core/storage/downloads_store.dart';
 
 class MockDownloadsStore implements DownloadsStore {
   final Map<String, DownloadTask> _tasks = {};
+  int commits = 0;
 
   @override
   Future<List<DownloadTask>> getAllDownloads() async {
@@ -22,6 +25,7 @@ class MockDownloadsStore implements DownloadsStore {
 
   @override
   Future<void> saveDownload(DownloadTask task) async {
+    commits++;
     _tasks[task.id] = task;
   }
 
@@ -37,6 +41,333 @@ class MockDownloadsStore implements DownloadsStore {
 }
 
 void main() {
+  group('integrity and download lifecycle', () {
+    late Directory dir;
+    late MockDownloadsStore store;
+    late KtuberDownloaderService service;
+    late Future<http.StreamedResponse> Function(String range) respond;
+    const video = VideoItem(
+      id: 'v',
+      title: 'Video',
+      author: 'A',
+      duration: '1:00',
+      thumbnailUrl: '',
+    );
+
+    Future<DownloadTask> start({void Function(DownloadTask)? progress}) =>
+        service.startDownload(
+          video: video,
+          format: const StreamFormat(
+            itag: 18,
+            mimeType: 'video/mp4',
+            url: 'https://test.invalid/file',
+            contentLength: 6,
+          ),
+          isAudioOnly: false,
+          onProgress: progress,
+        );
+
+    http.StreamedResponse segment(String range, List<int> bytes) =>
+        http.StreamedResponse(
+          Stream.value(bytes),
+          206,
+          headers: {'content-range': 'bytes $range/6'},
+        );
+
+    setUp(() async {
+      dir = await Directory.systemTemp.createTemp('ktuber_integrity');
+      store = MockDownloadsStore();
+      service = KtuberDownloaderService(
+        store: store,
+        chunkSizeBytes: 3,
+        directoryProvider: () async => dir,
+        httpClient: MockClient.streaming(
+          (request, _) => respond(request.url.queryParameters['range']!),
+        ),
+      );
+    });
+    tearDown(() => dir.delete(recursive: true));
+
+    test(
+      'empty 200 retries are bounded and never publish completed media',
+      () async {
+        var attempts = 0;
+        respond = (_) async {
+          attempts++;
+          return http.StreamedResponse(const Stream.empty(), 200);
+        };
+        final task = await start();
+        await service.waitForDownload(task.id);
+        expect(attempts, inInclusiveRange(2, 4));
+        expect(
+          (await store.getDownload(task.id))!.status,
+          DownloadStatus.failed,
+        );
+        expect(await File(task.localPath!).exists(), isFalse);
+        respond = (range) async => segment(range, [1, 2, 3]);
+        await service.retryDownload(task.id);
+        await service.waitForDownload(task.id);
+        expect(
+          (await store.getDownload(task.id))!.status,
+          DownloadStatus.completed,
+        );
+        expect(await File(task.localPath!).readAsBytes(), [1, 2, 3, 1, 2, 3]);
+      },
+    );
+
+    for (final invalid in [
+      'bytes 2-4/6',
+      'bytes 3-5/9',
+      'bytes 3-6/6',
+      'missing',
+      'HTTP 200',
+    ]) {
+      test('rejects $invalid at offset 3', () async {
+        respond = (range) async => range == '0-2'
+            ? segment(range, [0, 1, 2])
+            : http.StreamedResponse(
+                Stream.value([3, 4, 5]),
+                invalid == 'HTTP 200' ? 200 : 206,
+                headers: {'content-range': invalid},
+              );
+        final task = await start();
+        await service.waitForDownload(task.id);
+        expect(
+          (await store.getDownload(task.id))!.status,
+          DownloadStatus.failed,
+        );
+        expect(await File(task.localPath!).exists(), isFalse);
+        expect(await File('${task.localPath}.part').readAsBytes(), [0, 1, 2]);
+      });
+    }
+
+    for (final size in [2, 4]) {
+      test(
+        'range body of $size bytes cannot stand in for three bytes',
+        () async {
+          respond = (range) async => segment(range, List.filled(size, 1));
+          final task = await start();
+          await service.waitForDownload(task.id);
+          expect(
+            (await store.getDownload(task.id))!.status,
+            DownloadStatus.failed,
+          );
+          expect(await File(task.localPath!).exists(), isFalse);
+        },
+      );
+    }
+
+    test(
+      'pauses mid-stream and resumes at actual partial file length',
+      () async {
+        final received = Completer<void>();
+        final stream = StreamController<List<int>>()..add([0, 1]);
+        respond = (_) async => http.StreamedResponse(
+          stream.stream,
+          206,
+          headers: {'content-range': 'bytes 0-2/6'},
+        );
+        final task = await start(
+          progress: (update) {
+            if (update.downloadedBytes == 2 && !received.isCompleted) {
+              received.complete();
+            }
+          },
+        );
+        await received.future.timeout(const Duration(seconds: 2));
+        await service
+            .pauseDownload(task.id)
+            .timeout(const Duration(seconds: 2));
+        await stream.close();
+        final paused = (await store.getDownload(task.id))!;
+        expect(paused.status, DownloadStatus.paused);
+        expect(paused.downloadedBytes, 2);
+        expect(await File(task.localPath!).exists(), isFalse);
+        final part = File('${task.localPath}.part');
+        expect(await part.readAsBytes(), [0, 1]);
+        await store.saveDownload(paused.copyWith(downloadedBytes: 1));
+        final requests = <String>[];
+        respond = (range) async {
+          requests.add(range);
+          return segment(range, range == '2-4' ? [2, 3, 4] : [5]);
+        };
+        await service.resumeDownload(task.id);
+        await service.waitForDownload(task.id);
+        expect(requests, ['2-4', '5-5']);
+        expect(await File(task.localPath!).readAsBytes(), [0, 1, 2, 3, 4, 5]);
+        expect(await part.exists(), isFalse);
+        expect(
+          (await store.getDownload(task.id))!.status,
+          DownloadStatus.completed,
+        );
+      },
+    );
+
+    test('pause also interrupts waiting for HTTP headers', () async {
+      final waiting = Completer<void>();
+      final lateReply = Completer<http.StreamedResponse>();
+      respond = (_) {
+        waiting.complete();
+        return lateReply.future;
+      };
+      final task = await start();
+      await waiting.future.timeout(const Duration(seconds: 2));
+      await service.pauseDownload(task.id).timeout(const Duration(seconds: 2));
+      lateReply.complete(segment('0-2', [0, 1, 2]));
+      final saved = await store.getDownload(task.id);
+      expect(saved!.status, DownloadStatus.paused);
+      expect(saved.downloadedBytes, 0);
+      expect(await File(task.localPath!).exists(), isFalse);
+    });
+
+    test(
+      'a fresh service resolves the persisted format and appends after restart',
+      () async {
+        final directory = await Directory('${dir.path}/downloads').create();
+        final file = File('${directory.path}/recovered.mp4');
+        await File('${file.path}.part').writeAsBytes([1, 2, 3]);
+        final registry = LocalDownloadsStore(
+          directoryProvider: () async => dir,
+        );
+        await registry.saveDownload(
+          DownloadTask(
+            id: 'recovered',
+            videoId: 'v',
+            title: 'Video',
+            quality: '360p',
+            itag: 18,
+            totalBytes: 6,
+            localPath: file.path,
+            status: DownloadStatus.paused,
+          ),
+        );
+        final ranges = <String>[];
+        final httpClient = MockClient.streaming((request, _) async {
+          if (request.url.path.endsWith('/player')) {
+            final response = jsonEncode({
+              'playabilityStatus': {'status': 'OK'},
+              'streamingData': {
+                'formats': [
+                  {
+                    'itag': 18,
+                    'mimeType': 'video/mp4',
+                    'contentLength': '6',
+                    'url': 'https://test.invalid/new?clen=6',
+                  },
+                ],
+              },
+            });
+            return http.StreamedResponse(
+              Stream.value(utf8.encode(response)),
+              200,
+            );
+          }
+          final range = request.url.queryParameters['range']!;
+          ranges.add(range);
+          return segment(range, [4, 5, 6]);
+        });
+        final restarted = KtuberDownloaderService(
+          store: LocalDownloadsStore(directoryProvider: () async => dir),
+          directoryProvider: () async => dir,
+          httpClient: httpClient,
+        );
+        await restarted.resumeDownload('recovered');
+        await restarted.waitForDownload('recovered');
+        expect(ranges, ['3-5']);
+        expect(
+          (await registry.getDownload('recovered'))!.status,
+          DownloadStatus.completed,
+        );
+        expect(await file.readAsBytes(), [1, 2, 3, 4, 5, 6]);
+      },
+    );
+
+    test(
+      'two transfers run, third remains pending and starts when a slot opens',
+      () async {
+        final release = Completer<void>();
+        final bothStarted = Completer<void>();
+        var active = 0;
+        var peak = 0;
+        respond = (range) async {
+          active++;
+          if (active > peak) peak = active;
+          if (active == 2 && !bothStarted.isCompleted) bothStarted.complete();
+          await release.future;
+          active--;
+          return segment(range, [0, 1, 2]);
+        };
+        final tasks = [await start(), await start(), await start()];
+        await bothStarted.future.timeout(const Duration(seconds: 2));
+        expect(
+          (await store.getDownload(tasks.last.id))!.status,
+          DownloadStatus.pending,
+        );
+        release.complete();
+        for (final task in tasks) {
+          await service.waitForDownload(task.id);
+          expect(
+            (await store.getDownload(task.id))!.status,
+            DownloadStatus.completed,
+          );
+        }
+        expect(peak, 2);
+        // No registry checkpoint per small range.
+        expect(store.commits, 7);
+      },
+    );
+
+    test(
+      'startup pauses orphaned partials and fails missing or oversized media',
+      () async {
+        for (final (id, length) in [
+          ('valid', 2),
+          ('missing', 0),
+          ('oversize', 8),
+        ]) {
+          final path = '${dir.path}/$id.mp4';
+          if (length > 0) {
+            await File('$path.part').writeAsBytes(List.filled(length, 1));
+          }
+          await store.saveDownload(
+            DownloadTask(
+              id: id,
+              videoId: 'v',
+              title: 'Video',
+              quality: '360p',
+              totalBytes: 6,
+              localPath: path,
+              downloadedBytes: 1,
+              status: id == 'missing'
+                  ? DownloadStatus.pending
+                  : DownloadStatus.downloading,
+            ),
+          );
+        }
+        final scope = ProviderContainer(
+          overrides: [
+            downloadsStoreProvider.overrideWithValue(store),
+            downloaderServiceProvider.overrideWithValue(service),
+          ],
+        );
+        addTearDown(scope.dispose);
+        final loaded = Completer<void>();
+        scope.listen(downloadsProvider, (_, state) {
+          if (!state.isLoading && !loaded.isCompleted) loaded.complete();
+        });
+        await loaded.future.timeout(const Duration(seconds: 2));
+        final valid = (await store.getDownload('valid'))!;
+        expect(valid.status, DownloadStatus.paused);
+        expect(valid.downloadedBytes, 2);
+        for (final id in ['missing', 'oversize']) {
+          final failed = (await store.getDownload(id))!;
+          expect(failed.status, DownloadStatus.failed);
+          expect(failed.errorMessage, isNotEmpty);
+        }
+      },
+    );
+  });
+
   group('DownloadTask Model Tests', () {
     test('DownloadTask calculates progress and format size correctly', () {
       var task = const DownloadTask(
@@ -157,7 +488,8 @@ void main() {
         final slice = payload.sublist(start, end + 1);
         return http.StreamedResponse(
           Stream.value(slice),
-          200,
+          206,
+          headers: {'content-range': 'bytes $start-$end/${payload.length}'},
           contentLength: slice.length,
         );
       });

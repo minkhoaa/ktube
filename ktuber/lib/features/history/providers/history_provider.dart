@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/storage/watch_history_store.dart';
 import '../../../core/innertube/models/history_item.dart';
 import '../../../core/innertube/models/video_item.dart';
 
@@ -39,35 +41,77 @@ class HistoryState {
 }
 
 class HistoryNotifier extends StateNotifier<HistoryState> {
-  HistoryNotifier() : super(const HistoryState());
+  HistoryNotifier([WatchHistoryStore? store])
+    : _store = store ?? WatchHistoryStore(),
+      super(const HistoryState()) {
+    _sync(_store.load());
+  }
+
+  final WatchHistoryStore _store;
+  int _revision = 0;
+
+  Future<void> _sync(Future<WatchHistory> operation) async {
+    final revision = ++_revision;
+    try {
+      final saved = await operation;
+      if (mounted && revision == _revision) {
+        state = state.copyWith(items: saved.items, isPaused: saved.isPaused);
+      }
+    } catch (error) {
+      debugPrint('Cannot persist watch history: $error');
+    }
+  }
+
+  void _change(WatchHistory Function(WatchHistory) change) {
+    final next = change((items: state.items, isPaused: state.isPaused));
+    state = state.copyWith(items: next.items, isPaused: next.isPaused);
+    _sync(_store.update(change));
+  }
 
   void addVideo(VideoItem video) => recordHistory(video);
 
   void recordHistory(VideoItem video) {
     if (state.isPaused) return;
-    final item = HistoryItem(video: video, watchedAt: DateTime.now());
-    final list = [item, ...state.items.where((i) => i.video.id != video.id)];
-    state = state.copyWith(items: list);
+    final now = DateTime.now();
+    _change((old) {
+      if (old.isPaused) return old;
+      final previous = old.items
+          .where((i) => i.video.id == video.id)
+          .firstOrNull;
+      final item = HistoryItem(
+        video: video,
+        watchedAt: now,
+        positionMs: previous?.positionMs ?? 0,
+        durationMs: previous?.durationMs ?? 0,
+        isCompleted: previous?.isCompleted ?? false,
+      );
+      return (
+        items: [item, ...old.items.where((i) => i.video.id != video.id)],
+        isPaused: false,
+      );
+    });
   }
 
-  void removeVideo(String videoId) {
-    final list = state.items.where((i) => i.video.id != videoId).toList();
-    state = state.copyWith(items: list);
-  }
+  void removeVideo(String videoId) => _change(
+    (old) => (
+      items: old.items.where((i) => i.video.id != videoId).toList(),
+      isPaused: old.isPaused,
+    ),
+  );
 
-  void clearAll() {
-    state = state.copyWith(items: []);
-  }
+  void clearAll() =>
+      _change((old) => (items: const [], isPaused: old.isPaused));
 
-  void togglePauseHistory() {
-    state = state.copyWith(isPaused: !state.isPaused);
-  }
+  void togglePauseHistory() =>
+      _change((old) => (items: old.items, isPaused: !old.isPaused));
 
   void setSearchQuery(String query) {
     state = state.copyWith(searchQuery: query);
   }
 }
 
-final historyProvider = StateNotifierProvider<HistoryNotifier, HistoryState>((ref) {
-  return HistoryNotifier();
+final historyProvider = StateNotifierProvider<HistoryNotifier, HistoryState>((
+  ref,
+) {
+  return HistoryNotifier(ref.watch(watchHistoryStoreProvider));
 });

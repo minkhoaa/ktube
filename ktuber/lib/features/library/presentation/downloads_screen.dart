@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/download/download_task.dart';
@@ -114,18 +116,65 @@ class _DownloadRow extends ConsumerWidget {
     final hasTotal = task.totalBytes > 0;
     final progress = task.progressPercentage;
     final size = task.formattedDownloadedSize;
-    final available = task.isCompleted && task.localPath?.isNotEmpty == true;
+    final notifier = ref.read(downloadsProvider.notifier);
+    final path = task.localPath;
+    bool exists() => path != null && path.isNotEmpty && File(path).existsSync();
+    final missing = task.isCompleted && !exists();
+    final cancel =
+        task.status == DownloadStatus.pending ||
+        task.status == DownloadStatus.downloading ||
+        task.status == DownloadStatus.paused;
+
+    Future<void> run(Future<void> Function(String) action) async {
+      try {
+        await action(task.id);
+      } catch (_) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Không thể cập nhật bản tải xuống. Vui lòng thử lại.',
+              ),
+            ),
+          );
+        }
+      }
+    }
+
+    final action = switch (task.status) {
+      DownloadStatus.downloading => (
+        'Tạm dừng',
+        Icons.pause,
+        notifier.pauseDownload,
+      ),
+      DownloadStatus.paused => (
+        'Tiếp tục',
+        Icons.play_arrow,
+        notifier.resumeDownload,
+      ),
+      DownloadStatus.failed => (
+        'Thử lại',
+        Icons.refresh,
+        notifier.retryDownload,
+      ),
+      DownloadStatus.completed when missing => (
+        'Tải lại',
+        Icons.download,
+        notifier.retryDownload,
+      ),
+      _ => null,
+    };
     final detail = switch (task.status) {
       DownloadStatus.downloading =>
         hasTotal
             ? '${(progress * 100).toInt()}% · $size / ${task.formattedTotalSize}'
             : 'Đang tải · $size',
-      DownloadStatus.failed => 'Tải thất bại',
+      DownloadStatus.failed => task.errorMessage ?? 'Tải thất bại',
       DownloadStatus.pending => 'Đang chờ',
       DownloadStatus.paused => 'Đã tạm dừng · $size',
       DownloadStatus.completed =>
-        !available
-            ? 'Thiếu đường dẫn tệp'
+        missing
+            ? 'Không tìm thấy tệp đã tải.'
             : hasTotal
             ? task.formattedTotalSize
             : size,
@@ -137,9 +186,21 @@ class _DownloadRow extends ConsumerWidget {
         children: [
           Expanded(
             child: InkWell(
-              onTap: !available
+              onTap: !task.isCompleted
                   ? null
                   : () {
+                      if (!exists()) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: const Text('Không tìm thấy tệp đã tải.'),
+                            action: SnackBarAction(
+                              label: 'Tải lại',
+                              onPressed: () => run(notifier.retryDownload),
+                            ),
+                          ),
+                        );
+                        return;
+                      }
                       final video = VideoItem(
                         id: task.videoId,
                         title: task.title,
@@ -147,7 +208,12 @@ class _DownloadRow extends ConsumerWidget {
                         duration: '',
                         thumbnailUrl: task.thumbnailUrl ?? '',
                       );
-                      openWatch(context, ref, video, localPath: task.localPath!);
+                      openWatch(
+                        context,
+                        ref,
+                        video,
+                        localPath: task.localPath!,
+                      );
                     },
               child: LibraryMediaRow(
                 title: task.title,
@@ -171,45 +237,60 @@ class _DownloadRow extends ConsumerWidget {
               ),
             ),
           ),
-          IconButton(
-            tooltip: 'Xóa bản tải xuống',
-            icon: const Icon(Icons.delete_outline, color: libraryMuted),
-            onPressed: () async {
-              final remove = await showDialog<bool>(
-                context: context,
-                builder: (ctx) => AlertDialog(
-                  scrollable: true,
-                  title: const Text('Xóa bản tải xuống?'),
-                  content: Text(task.title),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, false),
-                      child: const Text('Hủy'),
-                    ),
-                    TextButton(
-                      onPressed: () => Navigator.pop(ctx, true),
-                      child: const Text('Xóa'),
-                    ),
-                  ],
+          Column(
+            children: [
+              if (action != null)
+                IconButton(
+                  tooltip: action.$1,
+                  icon: Icon(action.$2, color: libraryMuted),
+                  onPressed: () => run(action.$3),
                 ),
-              );
-              if (context.mounted && remove == true) {
-                try {
-                  await ref
-                      .read(downloadsProvider.notifier)
-                      .removeDownload(task.id);
-                } catch (_) {
-                  if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text(
-                        'Không thể xóa bản tải xuống. Vui lòng thử lại.',
+              IconButton(
+                tooltip: cancel ? 'Hủy tải xuống' : 'Xóa bản tải xuống',
+                icon: Icon(
+                  cancel ? Icons.close : Icons.delete_outline,
+                  color: libraryMuted,
+                ),
+                onPressed: () async {
+                  final remove = await showDialog<bool>(
+                    context: context,
+                    builder: (ctx) => AlertDialog(
+                      scrollable: true,
+                      title: Text(
+                        cancel ? 'Hủy tải xuống?' : 'Xóa bản tải xuống?',
                       ),
+                      content: Text(task.title),
+                      actions: [
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx, false),
+                          child: Text(cancel ? 'Không' : 'Hủy'),
+                        ),
+                        TextButton(
+                          onPressed: () => Navigator.pop(ctx, true),
+                          child: Text(cancel ? 'Hủy tải xuống' : 'Xóa'),
+                        ),
+                      ],
                     ),
                   );
-                }
-              }
-            },
+                  if (context.mounted && remove == true) {
+                    try {
+                      await ref
+                          .read(downloadsProvider.notifier)
+                          .removeDownload(task.id);
+                    } catch (_) {
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Không thể xóa bản tải xuống. Vui lòng thử lại.',
+                          ),
+                        ),
+                      );
+                    }
+                  }
+                },
+              ),
+            ],
           ),
         ],
       ),

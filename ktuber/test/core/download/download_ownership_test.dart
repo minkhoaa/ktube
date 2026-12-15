@@ -25,7 +25,13 @@ class _BadRow extends DownloadTask {
 class _BlockedRemoval extends Fake implements DownloadsStore {
   @override
   Future<List<DownloadTask>> getAllDownloads() async => const [
-    DownloadTask(id: 'kept', videoId: 'v', quality: '720p', title: 'Keep me'),
+    DownloadTask(
+      id: 'kept',
+      videoId: 'v',
+      quality: '720p',
+      title: 'Keep me',
+      status: DownloadStatus.completed,
+    ),
   ];
   @override
   Future<void> removeDownload(String id) async =>

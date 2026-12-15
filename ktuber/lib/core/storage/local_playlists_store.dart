@@ -1,153 +1,164 @@
-import 'dart:convert';
-import 'dart:io';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../innertube/models/user_playlist.dart';
+import '../innertube/models/video_item.dart';
+import 'atomic_json_store.dart';
 
 abstract class LocalPlaylistsStore {
   Future<List<UserPlaylist>> getAllPlaylists();
   Future<UserPlaylist> createPlaylist(String title);
-  Future<void> addVideoToPlaylist(String playlistId, String videoId);
+  Future<void> renamePlaylist(String playlistId, String newTitle);
+  Future<void> deletePlaylist(String playlistId);
+  Future<void> addVideoToPlaylist(
+    String playlistId,
+    String videoId, {
+    VideoItem? video,
+  });
+  Future<void> toggleVideoInPlaylist(
+    String playlistId,
+    String videoId, {
+    VideoItem? video,
+  });
   Future<void> removeVideoFromPlaylist(String playlistId, String videoId);
+  Future<void> reorderVideos(String playlistId, int oldIndex, int newIndex);
   Future<bool> isVideoInPlaylist(String playlistId, String videoId);
 }
 
 class JsonPlaylistsStore implements LocalPlaylistsStore {
-  static const _fileName = 'playlists_registry.json';
-  final Future<Directory> Function() _directoryProvider;
-  List<UserPlaylist>? _cache;
+  JsonPlaylistsStore({DirectoryProvider? directoryProvider})
+    : _store = AtomicJsonStore(
+        'playlists_registry.json',
+        directoryProvider: directoryProvider,
+        defaults: _defaults,
+        decode: (json) => {
+          ..._defaults(),
+          for (final row in json as List)
+            row['id'] as String: UserPlaylist.fromMap(row),
+        },
+        encode: (lists) => [for (final list in lists.values) list.toMap()],
+      );
 
-  JsonPlaylistsStore({Future<Directory> Function()? directoryProvider})
-    : _directoryProvider =
-          directoryProvider ?? getApplicationDocumentsDirectory;
+  final AtomicJsonStore<Map<String, UserPlaylist>> _store;
 
-  Future<File> _getFile() async =>
-      File('${(await _directoryProvider()).path}/$_fileName');
-
-  List<UserPlaylist> _defaults() => [
-    UserPlaylist(
-      id: 'watch_later',
-      title: 'Xem sau',
-      isDefault: true,
-      videoIds: const [],
-    ),
-    UserPlaylist(
-      id: 'liked_videos',
-      title: 'Video đã thích',
-      isDefault: true,
-      videoIds: const [],
-    ),
-  ];
+  static Map<String, UserPlaylist> _defaults() => {
+    for (final entry in const {
+      'watch_later': 'Xem sau',
+      'liked_videos': 'Video đã thích',
+    }.entries)
+      entry.key: UserPlaylist(
+        id: entry.key,
+        title: entry.value,
+        isDefault: true,
+        videoIds: const [],
+      ),
+  };
 
   @override
-  Future<List<UserPlaylist>> getAllPlaylists() async {
-    if (_cache != null) return List.unmodifiable(_cache!);
-    try {
-      final file = await _getFile();
-      if (await file.exists()) {
-        final records = jsonDecode(await file.readAsString()) as List;
-        _cache = records.map((record) {
-          final json = record as Map<String, dynamic>;
-          return UserPlaylist(
-            id: json['id'] as String,
-            title: json['title'] as String,
-            isDefault: json['isDefault'] as bool? ?? false,
-            videoIds: (json['videoIds'] as List? ?? []).cast<String>(),
-            updatedAt: DateTime.tryParse(json['updatedAt'] as String? ?? ''),
-          );
-        }).toList();
-      }
-    } catch (_) {}
-    _cache ??= _defaults();
-    if (!_cache!.any((playlist) => playlist.id == 'watch_later')) {
-      _cache!.insert(0, _defaults()[0]);
-    }
-    if (!_cache!.any((playlist) => playlist.id == 'liked_videos')) {
-      _cache!.insert(1, _defaults()[1]);
-    }
-    await _save();
-    return List.unmodifiable(_cache!);
-  }
+  Future<List<UserPlaylist>> getAllPlaylists() async =>
+      List.unmodifiable((await _store.read()).values);
 
-  Future<void> _save() async {
-    try {
-      final file = await _getFile();
-      await file.parent.create(recursive: true);
-      await file.writeAsString(
-        jsonEncode(
-          _cache!
-              .map(
-                (playlist) => {
-                  'id': playlist.id,
-                  'title': playlist.title,
-                  'isDefault': playlist.isDefault,
-                  'videoIds': playlist.videoIds,
-                  'updatedAt': playlist.updatedAt.toIso8601String(),
-                },
-              )
-              .toList(),
-        ),
-      );
-    } catch (_) {}
+  String _title(String title) {
+    if (title.trim().isEmpty) {
+      throw ArgumentError('Playlist title cannot be empty');
+    }
+    return title.trim();
   }
 
   @override
   Future<UserPlaylist> createPlaylist(String title) async {
-    final normalizedTitle = title.trim();
-    if (normalizedTitle.isEmpty) {
-      throw ArgumentError('Playlist title cannot be empty');
-    }
-    await getAllPlaylists();
-    final playlist = UserPlaylist(
-      id: 'playlist_${DateTime.now().microsecondsSinceEpoch}',
-      title: normalizedTitle,
-      isDefault: false,
-      videoIds: const [],
-    );
-    _cache!.add(playlist);
-    await _save();
+    late UserPlaylist playlist;
+    await _store.update((lists) {
+      playlist = UserPlaylist(
+        id: 'playlist_${DateTime.now().microsecondsSinceEpoch}',
+        title: _title(title),
+        isDefault: false,
+        videoIds: const [],
+      );
+      return {...lists, playlist.id: playlist};
+    });
     return playlist;
   }
 
-  @override
-  Future<void> addVideoToPlaylist(String playlistId, String videoId) async {
-    await getAllPlaylists();
-    final index = _cache!.indexWhere((playlist) => playlist.id == playlistId);
-    if (index < 0) return;
-    final playlist = _cache![index];
-    if (playlist.videoIds.contains(videoId)) return;
-    _cache![index] = playlist.copyWith(
-      videoIds: [...playlist.videoIds, videoId],
-      updatedAt: DateTime.now(),
-    );
-    await _save();
-  }
+  Future<void> _edit(String id, UserPlaylist? Function(UserPlaylist) change) =>
+      _store.update((lists) {
+        final list = lists[id];
+        if (list == null) throw ArgumentError('Unknown playlist: $id');
+        final updated = change(list);
+        if (list.isDefault &&
+            (updated == null || updated.title != list.title)) {
+          throw ArgumentError('Cannot change a default playlist');
+        }
+        if (updated == null) return {...lists}..remove(id);
+        return {...lists, id: updated.copyWith(updatedAt: DateTime.now())};
+      });
 
   @override
-  Future<void> removeVideoFromPlaylist(
-    String playlistId,
-    String videoId,
-  ) async {
-    await getAllPlaylists();
-    final index = _cache!.indexWhere((playlist) => playlist.id == playlistId);
-    if (index < 0) return;
-    final playlist = _cache![index];
-    if (!playlist.videoIds.contains(videoId)) return;
-    _cache![index] = playlist.copyWith(
-      videoIds: playlist.videoIds.where((id) => id != videoId).toList(),
-      updatedAt: DateTime.now(),
+  Future<void> renamePlaylist(String playlistId, String newTitle) =>
+      _edit(playlistId, (list) => list.copyWith(title: _title(newTitle)));
+
+  @override
+  Future<void> deletePlaylist(String playlistId) =>
+      _edit(playlistId, (_) => null);
+
+  UserPlaylist _add(UserPlaylist list, String id, VideoItem? video) {
+    if (video != null && video.id != id) {
+      throw ArgumentError('Video ID mismatch');
+    }
+    return list.copyWith(
+      videoIds: list.videoIds.contains(id)
+          ? list.videoIds
+          : [...list.videoIds, id],
+      entries: {
+        ...list.entries,
+        if (video != null)
+          id: PlaylistVideoEntry.fromVideo(
+            video,
+            addedAt: list.entries[id]?.addedAt,
+          ),
+      },
     );
-    await _save();
   }
+
+  UserPlaylist _remove(UserPlaylist list, String id) => list.copyWith(
+    videoIds: [...list.videoIds]..remove(id),
+    entries: {...list.entries}..remove(id),
+  );
+
+  @override
+  Future<void> addVideoToPlaylist(
+    String playlistId,
+    String videoId, {
+    VideoItem? video,
+  }) => _edit(playlistId, (list) => _add(list, videoId, video));
+
+  @override
+  Future<void> toggleVideoInPlaylist(
+    String playlistId,
+    String videoId, {
+    VideoItem? video,
+  }) => _edit(
+    playlistId,
+    (list) => list.videoIds.contains(videoId)
+        ? _remove(list, videoId)
+        : _add(list, videoId, video),
+  );
+
+  @override
+  Future<void> removeVideoFromPlaylist(String playlistId, String videoId) =>
+      _edit(playlistId, (list) => _remove(list, videoId));
+
+  @override
+  Future<void> reorderVideos(String playlistId, int oldIndex, int newIndex) =>
+      _edit(playlistId, (list) {
+        final ids = [...list.videoIds];
+        final moved = ids.removeAt(oldIndex);
+        ids.insert(newIndex, moved);
+        return list.copyWith(videoIds: ids);
+      });
 
   @override
   Future<bool> isVideoInPlaylist(String playlistId, String videoId) async =>
-      (await getAllPlaylists()).any(
-        (playlist) =>
-            playlist.id == playlistId && playlist.videoIds.contains(videoId),
-      );
+      (await _store.read())[playlistId]?.videoIds.contains(videoId) ?? false;
 }
 
 final localPlaylistsStoreProvider = Provider<LocalPlaylistsStore>(

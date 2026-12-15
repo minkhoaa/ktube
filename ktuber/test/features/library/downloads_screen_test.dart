@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/core/download/download_task.dart';
+import 'package:ktuber/core/download/ktuber_downloader_service.dart';
 import 'package:ktuber/core/innertube/models/stream_manifest.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/player/player_state.dart';
@@ -26,7 +29,112 @@ class MockDownloadsStore implements DownloadsStore {
   Future<DownloadTask?> getDownload(String id) async => null;
 }
 
+class _Transfers extends Fake implements KtuberDownloaderService {
+  final calls = <String>[];
+  @override
+  bool isActive(String taskId) => true;
+  @override
+  Future<void> pauseDownload(String taskId) async => calls.add('pause:$taskId');
+  @override
+  Future<void> resumeDownload(
+    String taskId, {
+    void Function(DownloadTask)? onProgress,
+  }) async => calls.add('resume:$taskId');
+  @override
+  Future<void> retryDownload(
+    String taskId, {
+    void Function(DownloadTask)? onProgress,
+  }) async => calls.add('retry:$taskId');
+  @override
+  Future<void> cancelDownload(String taskId) async =>
+      calls.add('cancel:$taskId');
+}
+
 void main() {
+  testWidgets('pause, resume, retry and cancel dispatch to the selected task', (
+    tester,
+  ) async {
+    final service = _Transfers();
+    final store = MockDownloadsStore([
+      for (final status in [
+        DownloadStatus.downloading,
+        DownloadStatus.paused,
+        DownloadStatus.failed,
+        DownloadStatus.pending,
+      ])
+        DownloadTask(
+          id: status.name,
+          videoId: 'v',
+          quality: '360p',
+          title: status.name,
+          status: status,
+          totalBytes: 100,
+        ),
+    ]);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          downloadsStoreProvider.overrideWithValue(store),
+          downloaderServiceProvider.overrideWithValue(service),
+        ],
+        child: const MaterialApp(home: DownloadsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final tooltip in ['Tạm dừng', 'Tiếp tục', 'Thử lại']) {
+      await tester.tap(find.byTooltip(tooltip));
+      await tester.pump();
+    }
+    await tester.tap(find.byTooltip('Hủy tải xuống').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Hủy tải xuống'));
+    await tester.pumpAndSettle();
+    expect(service.calls, [
+      'pause:downloading',
+      'resume:paused',
+      'retry:failed',
+      'cancel:pending',
+    ]);
+    expect(find.text('pending'), findsNothing);
+  });
+
+  testWidgets('missing media cannot play and can be redownloaded or deleted', (
+    tester,
+  ) async {
+    final spy = _SpyOfflinePlayerNotifier();
+    final service = _Transfers();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          playerProvider.overrideWith((ref) => spy),
+          downloaderServiceProvider.overrideWithValue(service),
+          downloadsStoreProvider.overrideWithValue(
+            MockDownloadsStore([
+              const DownloadTask(
+                id: 'gone',
+                videoId: 'v',
+                title: 'Missing',
+                quality: '720p',
+                localPath: '/missing/ktuber-file.mp4',
+                status: DownloadStatus.completed,
+              ),
+            ]),
+          ),
+        ],
+        child: const MaterialApp(home: DownloadsScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Missing'));
+    await tester.pumpAndSettle();
+    expect(spy.lastOfflineVideo, isNull);
+    expect(find.text('Không tìm thấy tệp đã tải.'), findsWidgets);
+    expect(find.byTooltip('Xóa bản tải xuống'), findsOneWidget);
+    await tester.tap(find.byTooltip('Tải lại'));
+    await tester.pump();
+    expect(service.calls, ['retry:gone']);
+  });
+
   testWidgets('DownloadsScreen renders empty state when no downloads', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
@@ -72,6 +180,7 @@ void main() {
       ProviderScope(
         overrides: [
           downloadsStoreProvider.overrideWithValue(MockDownloadsStore(tasks)),
+          downloaderServiceProvider.overrideWithValue(_Transfers()),
         ],
         child: const MaterialApp(
           home: DownloadsScreen(),
@@ -221,8 +330,11 @@ void main() {
   });
 
   testWidgets('Tapping a completed download calls playOfflineVideo, expands player, and restores Downloads on Back', (tester) async {
+    final directory = Directory.systemTemp.createTempSync('offline_playback');
+    addTearDown(() => directory.deleteSync(recursive: true));
+    final media = File('${directory.path}/video.mp4')..writeAsBytesSync([1]);
     final tasks = [
-      const DownloadTask(
+      DownloadTask(
         id: 'd_offline_1',
         videoId: 'vid_offline_1',
         title: 'Offline Video Ready',
@@ -231,7 +343,7 @@ void main() {
         status: DownloadStatus.completed,
         totalBytes: 12000000,
         downloadedBytes: 12000000,
-        localPath: '/data/user/0/com.ktuber.ktuber/files/downloads/vid_offline_1_22.mp4',
+        localPath: media.path,
       ),
     ];
     final spyNotifier = _SpyOfflinePlayerNotifier();
@@ -274,7 +386,7 @@ void main() {
     expect(spyNotifier.lastOfflineVideo?.id, 'vid_offline_1');
     expect(
       spyNotifier.lastLocalPath,
-      '/data/user/0/com.ktuber.ktuber/files/downloads/vid_offline_1_22.mp4',
+      media.path,
     );
     expect(container.read(playerExpandedProvider), isTrue);
     // The Watch route covers Downloads until Back, preserving its list.

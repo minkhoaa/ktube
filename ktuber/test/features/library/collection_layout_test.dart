@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/download/download_task.dart';
+import 'package:ktuber/core/download/ktuber_downloader_service.dart';
 import 'package:ktuber/core/innertube/models/channel_detail.dart';
 import 'package:ktuber/features/channel/providers/channel_provider.dart';
 import 'package:ktuber/core/innertube/models/subscribed_channel.dart';
@@ -46,6 +47,11 @@ class _Channel extends StateNotifier<ChannelState> implements ChannelNotifier {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ActiveService extends Fake implements KtuberDownloaderService {
+  @override
+  bool isActive(String taskId) => true;
+}
+
 class _Store implements DownloadsStore {
   @override
   Future<List<DownloadTask>> getAllDownloads() async => [
@@ -82,7 +88,18 @@ class _Lists extends StateNotifier<List<UserPlaylist>>
           id: 'local',
           title: 'Danh sách riêng',
           isDefault: false,
-          videoIds: ['example'],
+          videoIds: ['saved', 'example'],
+          entries: {
+            'saved': PlaylistVideoEntry.fromVideo(
+              const VideoItem(
+                id: 'saved',
+                title: 'Metadata only',
+                author: 'Local',
+                duration: '0:30',
+                thumbnailUrl: '',
+              ),
+            ),
+          },
         ),
       ]);
   @override
@@ -129,6 +146,7 @@ Future<void> mount(
   final container = ProviderContainer(
     overrides: [
       downloadsStoreProvider.overrideWithValue(_Store()),
+      downloaderServiceProvider.overrideWithValue(_ActiveService()),
       userPlaylistsProvider.overrideWith((_) => _Lists()),
       subscriptionsProvider.overrideWith((_) => _Subs()),
       channelProvider('chn').overrideWith((_) => _Channel()),
@@ -256,7 +274,10 @@ void main() {
       await t.tap(find.text('Danh sách riêng'));
       await t.pumpAndSettle();
       final playlist = t.widget<PlaylistScreen>(find.byType(PlaylistScreen));
-      expect(playlist.initialPlaylist?.videos.single.id, video.id);
+      final videos = playlist.initialPlaylist!.videos;
+      expect(videos.first.title, 'Metadata only');
+      expect(videos.last.id, video.id);
+      expect(videos.last.title, video.title);
     },
   );
   testWidgets('History removes a single row without opening playback', (

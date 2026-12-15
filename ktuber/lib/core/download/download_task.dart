@@ -12,6 +12,9 @@ class DownloadTask {
   final int downloadedBytes;
   final DownloadStatus status;
   final String? localPath;
+  final int? itag;
+  final String? audioTrackId;
+  final String? errorMessage;
   final DateTime? _createdAt;
 
   const DownloadTask({
@@ -26,6 +29,9 @@ class DownloadTask {
     this.downloadedBytes = 0,
     this.status = DownloadStatus.pending,
     this.localPath,
+    this.itag,
+    this.audioTrackId,
+    this.errorMessage,
     DateTime? createdAt,
   }) : _createdAt = createdAt;
 
@@ -95,6 +101,9 @@ class DownloadTask {
     int? downloadedBytes,
     DownloadStatus? status,
     String? localPath,
+    int? itag,
+    String? audioTrackId,
+    String? errorMessage,
     DateTime? createdAt,
   }) {
     return DownloadTask(
@@ -109,6 +118,9 @@ class DownloadTask {
       downloadedBytes: downloadedBytes ?? this.downloadedBytes,
       status: status ?? this.status,
       localPath: localPath ?? this.localPath,
+      itag: itag ?? this.itag,
+      audioTrackId: audioTrackId ?? this.audioTrackId,
+      errorMessage: errorMessage ?? (status == null ? this.errorMessage : null),
       createdAt: createdAt ?? this.createdAt,
     );
   }
@@ -126,6 +138,9 @@ class DownloadTask {
       'downloadedBytes': downloadedBytes,
       'status': status.name,
       'localPath': localPath,
+      'itag': itag,
+      'audioTrackId': audioTrackId,
+      'errorMessage': errorMessage,
       'createdAt': createdAt?.toIso8601String(),
     };
   }
@@ -147,6 +162,9 @@ class DownloadTask {
         orElse: () => DownloadStatus.pending,
       ),
       localPath: map['localPath'] as String?,
+      itag: map['itag'] as int?,
+      audioTrackId: map['audioTrackId'] as String?,
+      errorMessage: map['errorMessage'] as String?,
       createdAt: timestamp is String ? DateTime.tryParse(timestamp) : null,
     );
   }

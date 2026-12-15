@@ -719,7 +719,14 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                                 .toggleVideoInPlaylist(
                                   'liked_videos',
                                   video.id,
+                                  video: video,
                                 );
+                          } catch (_) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(content: Text('Không thể lưu lượt thích.')),
+                              );
+                            }
                           } finally {
                             if (mounted) {
                               setState(() => _pendingLikes.remove(video.id));
@@ -748,7 +755,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                             backgroundColor: Colors.transparent,
                             isScrollControlled: true,
                             builder: (_) =>
-                                SaveToPlaylistBottomSheet(videoId: video.id),
+                                SaveToPlaylistBottomSheet(videoId: video.id, video: video),
                           );
                         },
                         onSubscribe: () {

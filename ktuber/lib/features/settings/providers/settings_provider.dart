@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/storage/settings_store.dart';
+
 class SettingsState {
   final ThemeMode themeMode;
   final String defaultWifiQuality;
@@ -26,37 +28,72 @@ class SettingsState {
     return SettingsState(
       themeMode: themeMode ?? this.themeMode,
       defaultWifiQuality: defaultWifiQuality ?? this.defaultWifiQuality,
-      defaultCellularQuality: defaultCellularQuality ?? this.defaultCellularQuality,
-      prioritizeVietnameseDub: prioritizeVietnameseDub ?? this.prioritizeVietnameseDub,
+      defaultCellularQuality:
+          defaultCellularQuality ?? this.defaultCellularQuality,
+      prioritizeVietnameseDub:
+          prioritizeVietnameseDub ?? this.prioritizeVietnameseDub,
       doubleTapSeekSeconds: doubleTapSeekSeconds ?? this.doubleTapSeekSeconds,
     );
   }
+
+  factory SettingsState.fromMap(Map<String, Object?> map) => SettingsState(
+    themeMode: ThemeMode.values.byName(map['themeMode'] as String),
+    defaultWifiQuality: map['defaultWifiQuality'] as String,
+    defaultCellularQuality: map['defaultCellularQuality'] as String,
+    prioritizeVietnameseDub: map['prioritizeVietnameseDub'] as bool,
+    doubleTapSeekSeconds: map['doubleTapSeekSeconds'] as int,
+  );
 }
 
 class SettingsNotifier extends StateNotifier<SettingsState> {
-  SettingsNotifier() : super(const SettingsState());
+  SettingsNotifier([SettingsStore? store])
+    : _store = store ?? SettingsStore(),
+      super(const SettingsState()) {
+    _sync(_store.load());
+  }
+
+  final SettingsStore _store;
+  int _revision = 0;
+
+  Future<void> _sync(Future<Map<String, Object?>> operation) async {
+    final revision = ++_revision;
+    try {
+      final values = await operation;
+      if (!mounted || revision != _revision) return;
+      state = SettingsState.fromMap(values);
+    } catch (error) {
+      debugPrint('Cannot persist settings: $error');
+    }
+  }
 
   void setThemeMode(ThemeMode mode) {
     state = state.copyWith(themeMode: mode);
+    _sync(_store.save({'themeMode': mode.name}));
   }
 
   void setDefaultWifiQuality(String quality) {
     state = state.copyWith(defaultWifiQuality: quality);
+    _sync(_store.save({'defaultWifiQuality': quality}));
   }
 
   void setDefaultCellularQuality(String quality) {
     state = state.copyWith(defaultCellularQuality: quality);
+    _sync(_store.save({'defaultCellularQuality': quality}));
   }
 
   void toggleVietnameseDub(bool value) {
     state = state.copyWith(prioritizeVietnameseDub: value);
+    _sync(_store.save({'prioritizeVietnameseDub': value}));
   }
 
   void setDoubleTapSeekSeconds(int seconds) {
     state = state.copyWith(doubleTapSeekSeconds: seconds);
+    _sync(_store.save({'doubleTapSeekSeconds': seconds}));
   }
 }
 
-final settingsProvider = StateNotifierProvider<SettingsNotifier, SettingsState>((ref) {
-  return SettingsNotifier();
-});
+final settingsProvider = StateNotifierProvider<SettingsNotifier, SettingsState>(
+  (ref) {
+    return SettingsNotifier(ref.watch(settingsStoreProvider));
+  },
+);

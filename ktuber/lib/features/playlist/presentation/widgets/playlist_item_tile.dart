@@ -47,7 +47,7 @@ class PlaylistItemTile extends StatelessWidget {
       await showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
-        builder: (_) => SaveToPlaylistBottomSheet(videoId: video.id),
+        builder: (_) => SaveToPlaylistBottomSheet(videoId: video.id, video: video),
       );
     } else if (choice == 'copy') {
       final messenger = ScaffoldMessenger.of(context);
