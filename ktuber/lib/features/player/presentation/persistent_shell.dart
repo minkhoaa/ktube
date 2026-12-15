@@ -1,7 +1,14 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/deep_link_handler.dart';
+import '../../../core/navigation/tab_reselect.dart';
 import '../../../core/player/pip_controller.dart';
 import '../../../core/theme/yt_theme.dart';
+import '../../channel/presentation/channel_screen.dart';
+import '../../playlist/presentation/playlist_screen.dart';
+import '../../shorts/providers/shorts_provider.dart';
 import '../providers/player_provider.dart';
 import 'miniplayer_view.dart';
 import 'video_player_view.dart';
@@ -21,6 +28,10 @@ class PersistentShell extends ConsumerStatefulWidget {
 class _PersistentShellState extends ConsumerState<PersistentShell>
     with SingleTickerProviderStateMixin {
   final Set<int> _mountedTabs = {};
+  final _history = <int>[];
+  OverlayEntry? _pipOverlay;
+  late final StreamSubscription<YouTubeLink> _links;
+  MediaQueryData? _browserMedia;
   late final _navigators = List.generate(
     widget.tabs.length,
     (_) => GlobalKey<NavigatorState>(),
@@ -32,9 +43,91 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
   )..addStatusListener((_) => setState(() {}));
 
   @override
+  void initState() {
+    super.initState();
+    _history.add(ref.read(activeTabIndexProvider));
+    final system = ref.read(pipControllerProvider);
+    _links = system.deepLinks.links.listen(_openLink);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) system.getInitialDeepLink();
+    });
+  }
+
+  @override
   void dispose() {
+    _links.cancel();
+    _removePipOverlay();
     _expansion.dispose();
     super.dispose();
+  }
+
+  void _removePipOverlay() {
+    _pipOverlay?.remove();
+    _pipOverlay?.dispose();
+    _pipOverlay = null;
+  }
+
+  void _openLink(YouTubeLink link) {
+    ref.read(playerFullscreenProvider.notifier).state = false;
+    if (link.type == YouTubeLinkType.shorts) {
+      _navigators[1].currentState?.popUntil((route) => route.isFirst);
+      ref.read(shortsProvider.notifier).openLinkedShort(link.id);
+      ref.read(activeTabIndexProvider.notifier).state = 1;
+      _collapse();
+      return;
+    }
+    // A browse link must not start Shorts audio underneath the pushed page.
+    if (ref.read(activeTabIndexProvider) == 1 &&
+        (link.type != YouTubeLinkType.video || link.playlistId != null)) {
+      ref.read(activeTabIndexProvider.notifier).state = 0;
+    }
+    if (link.type == YouTubeLinkType.video) {
+      if (link.playlistId != null) {
+        _pushInActiveTab(PlaylistScreen(playlistId: link.playlistId));
+      }
+      ref.read(playerProvider.notifier).playLinkedVideo(link.id, link.start);
+      ref.read(playerExpandedProvider.notifier).state = true;
+    } else {
+      _collapse();
+      _pushInActiveTab(
+        link.type == YouTubeLinkType.channel
+            ? ChannelScreen(channelId: link.id)
+            : PlaylistScreen(playlistId: link.id),
+      );
+    }
+  }
+
+  void _selectTab(int index) {
+    if (index != ref.read(activeTabIndexProvider)) {
+      ref.read(activeTabIndexProvider.notifier).state = index;
+      return;
+    }
+    final nav = _navigators[index].currentState!;
+    if (nav.canPop()) {
+      nav.popUntil((route) => route.isFirst);
+    } else {
+      ref.read(tabReselectCounterProvider(index).notifier).state++;
+    }
+  }
+
+  void _back() {
+    final current = ref.read(activeTabIndexProvider);
+    final nav = _navigators[current].currentState;
+    if (ref.read(playerFullscreenProvider)) {
+      ref.read(playerFullscreenProvider.notifier).state = false;
+    } else if (ref.read(isInPipModeProvider) &&
+        ref.read(playerProvider).currentVideo != null) {
+      return;
+    } else if (ref.read(playerExpandedProvider)) {
+      _collapse();
+    } else if (nav != null && nav.canPop()) {
+      // Let Search cancel an in-progress draft before leaving its route.
+      nav.maybePop();
+    } else if (_history.length > 1 || current != 0) {
+      _history.removeLast();
+      ref.read(activeTabIndexProvider.notifier).state =
+          _history.lastOrNull ?? 0;
+    }
   }
 
   void _dragWatch(double? distance) {
@@ -72,12 +165,10 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
           excluding: !interactive,
           child: ExcludeSemantics(
             excluding: !interactive,
+            // This contributes the nested route's canPop to the root route.
+            // Only the shell's PopScope dispatches Back, never both scopes.
             child: NavigatorPopHandler<Object?>(
               enabled: interactive,
-              // Disabled handlers also receive pop callbacks from other scopes.
-              onPopWithResult: interactive
-                  ? (_) => key.currentState?.maybePop()
-                  : null,
               child: Navigator(
                 key: key,
                 onGenerateRoute: (settings) => MaterialPageRoute<void>(
@@ -94,15 +185,31 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<bool>(isInPipModeProvider, (previous, next) {
-      if (next &&
-          previous != true &&
-          ref.read(playerProvider).currentVideo != null) {
-        final navigator = Navigator.maybeOf(context);
-        if (navigator != null && navigator.canPop()) {
-          final shellRoute = ModalRoute.of(context);
-          navigator.popUntil((route) => route == shellRoute || route.isFirst);
-        }
+    ref.listen(activeTabIndexProvider, (_, index) {
+      _history
+        ..remove(index)
+        ..add(index);
+    });
+    ref.listen(isInPipModeProvider, (_, pip) {
+      if (!pip) {
+        _removePipOverlay();
+      } else if (ref.read(playerProvider).currentVideo != null &&
+          ModalRoute.of(context)?.isCurrent == false) {
+        // Move the same surface above root sheets without dismissing them.
+        final entry = OverlayEntry(
+          opaque: true,
+          builder: (_) => VideoPlayerView.pipSurface,
+        );
+        _pipOverlay = entry;
+        Overlay.of(context, rootOverlay: true).insert(entry);
+      }
+    });
+    final videoPresent = playerProvider.select((s) => s.currentVideo != null);
+    ref.listen(videoPresent, (_, hasVideo) {
+      if (!hasVideo) {
+        _removePipOverlay();
+        ref.read(playerFullscreenProvider.notifier).state = false;
+        _collapse();
       }
     });
 
@@ -113,10 +220,9 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
         _expansion.animateBack(0, curve: Curves.easeOutCubic);
       }
     });
+    final fullscreen = ref.watch(playerFullscreenProvider);
     final expanded = ref.watch(playerExpandedProvider);
-    final hasVideo = ref.watch(
-      playerProvider.select((s) => s.currentVideo != null),
-    );
+    final hasVideo = ref.watch(videoPresent);
     final pip = ref.watch(isInPipModeProvider) && hasVideo;
     final covered = expanded || pip;
     // Watch keeps the sole texture until the last frame of the reverse animation.
@@ -125,7 +231,10 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     final currentIndex = ref.watch(activeTabIndexProvider);
     _mountedTabs.add(currentIndex);
 
-    final media = MediaQuery.of(context);
+    // Android resizes the window in PiP. Keep the offstage routes' viewport
+    // stable so their scroll positions are not clamped to the tiny window.
+    if (!pip) _browserMedia = MediaQuery.of(context);
+    final media = _browserMedia ?? MediaQuery.of(context);
     final miniHeight = hasVideo ? MiniplayerView.heightOf(context) : 0.0;
     // Lift the dock with the keyboard unless it would crowd out the search bar.
     final liftDock =
@@ -176,9 +285,10 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     );
 
     return PopScope(
-      canPop: !covered,
+      canPop:
+          !fullscreen && !covered && _history.length <= 1 && currentIndex == 0,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && expanded && !pip) _collapse();
+        if (!didPop) _back();
       },
       child: Scaffold(
         resizeToAvoidBottomInset: false,
@@ -187,7 +297,16 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
           children: [
             Offstage(
               offstage: hidden,
-              child: IgnorePointer(ignoring: covered, child: browser),
+              child: OverflowBox(
+                minWidth: pip ? media.size.width : null,
+                maxWidth: pip ? media.size.width : null,
+                minHeight: pip ? media.size.height : null,
+                maxHeight: pip ? media.size.height : null,
+                child: MediaQuery(
+                  data: media,
+                  child: IgnorePointer(ignoring: covered, child: browser),
+                ),
+              ),
             ),
             if (hasVideo)
               Offstage(
@@ -214,7 +333,9 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
         ? const AlwaysStoppedAnimation(1)
         : _expansion;
     return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      padding: EdgeInsets.only(
+        bottom: pip ? 0 : MediaQuery.viewInsetsOf(context).bottom,
+      ),
       child: SlideTransition(
         position: Tween(
           begin: const Offset(0, 1),
@@ -223,7 +344,7 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
         child: FadeTransition(
           opacity: CurveTween(curve: const Interval(0, .22)).animate(progress),
           child: VideoPlayerView(
-            isVisible: visible,
+            isVisible: visible && _pipOverlay == null,
             onCollapse: _collapse,
             onBrowse: _pushInActiveTab,
             onDrag: _dragWatch,
@@ -248,10 +369,7 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
         selectedLabelStyle: YtTheme.navLabel,
         unselectedLabelStyle: YtTheme.navLabel,
         currentIndex: currentIndex,
-        onTap: (index) {
-          if (index == currentIndex) return;
-          ref.read(activeTabIndexProvider.notifier).state = index;
-        },
+        onTap: _selectTab,
         backgroundColor: YtTheme.background,
         selectedItemColor: YtTheme.primaryText,
         unselectedItemColor: YtTheme.secondaryText,
@@ -266,6 +384,11 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
             icon: Icon(Icons.bolt_outlined),
             activeIcon: Icon(Icons.bolt),
             label: 'Shorts',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.subscriptions_outlined),
+            activeIcon: Icon(Icons.subscriptions),
+            label: 'Kênh đăng ký',
           ),
           BottomNavigationBarItem(
             icon: Icon(Icons.video_library_outlined),

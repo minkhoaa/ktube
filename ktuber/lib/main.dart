@@ -6,6 +6,7 @@ import 'features/player/presentation/persistent_shell.dart';
 import 'features/feed/presentation/feed_screen.dart';
 import 'features/shorts/presentation/shorts_screen.dart';
 import 'features/library/presentation/library_screen.dart';
+import 'features/subscriptions/presentation/subscriptions_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -27,7 +28,12 @@ class KTuberApp extends StatelessWidget {
         child: child!,
       ),
       home: const PersistentShell(
-        tabs: [FeedScreen(), ShortsScreen(), LibraryScreen()],
+        tabs: [
+          FeedScreen(),
+          ShortsScreen(),
+          SubscriptionsScreen(),
+          LibraryScreen(),
+        ],
       ),
     );
   }

@@ -169,6 +169,7 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
         'preferVietnameseAudio': preferVietnameseAudio,
         'autoPlay': autoPlay,
         'loop': loop,
+        'startPositionMs': startPositionMs,
         'localUri': localUri,
       }),
     );

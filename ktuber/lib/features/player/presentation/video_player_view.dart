@@ -48,6 +48,11 @@ Future<void> _enterPip(BuildContext context, WidgetRef ref) async {
 }
 
 class VideoPlayerView extends ConsumerStatefulWidget {
+  static const pipSurface = SizedBox.expand(
+    key: ValueKey('pip_full_bleed_surface'),
+    child: _VideoTextureSurface(isVisible: true),
+  );
+
   final VoidCallback onCollapse;
   /// Pushes a browsing page into the selected tab, not the root Navigator.
   final ValueChanged<Widget>? onBrowse;
@@ -79,47 +84,45 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
   // Keep immediate feedback only until the local playlist write finishes.
   final Map<String, bool> _pendingLikes = {};
 
-  bool _isFullscreen = false;
   double _drag = 0;
   String? _lastVideoId;
+  bool _landscape = false;
 
   @override
-  void didUpdateWidget(covariant VideoPlayerView oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isVisible && !widget.isVisible && _isFullscreen) {
-      _isFullscreen = false;
-      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-    }
+  void initState() {
+    super.initState();
+    ref.listenManual(playerFullscreenProvider, (_, fullscreen) {
+      _applyFullscreen(fullscreen);
+    }, fireImmediately: true);
+  }
+
+  void _applyFullscreen(bool fullscreen) {
+    if (_landscape == fullscreen) return;
+    _landscape = fullscreen;
+    SystemChrome.setPreferredOrientations(
+      fullscreen
+          ? [DeviceOrientation.landscapeLeft, DeviceOrientation.landscapeRight]
+          : [DeviceOrientation.portraitUp],
+    );
+    SystemChrome.setEnabledSystemUIMode(
+      fullscreen ? SystemUiMode.immersiveSticky : SystemUiMode.edgeToEdge,
+    );
   }
 
   @override
   void dispose() {
     _scrollController.dispose();
-    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _applyFullscreen(false);
     super.dispose();
   }
 
-  void _toggleFullscreen() {
-    setState(() {
-      _isFullscreen = !_isFullscreen;
-      if (_isFullscreen) {
-        SystemChrome.setPreferredOrientations([
-          DeviceOrientation.landscapeLeft,
-          DeviceOrientation.landscapeRight,
-        ]);
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
-      } else {
-        SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-        SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-      }
-    });
-  }
+  void _toggleFullscreen() =>
+      ref.read(playerFullscreenProvider.notifier).update((value) => !value);
 
   void _handleCollapse() {
-    if (_isFullscreen) {
-      _toggleFullscreen();
+    if (ref.read(playerFullscreenProvider)) {
+      ref.read(playerFullscreenProvider.notifier).state = false;
+      return;
     }
     widget.onCollapse();
   }
@@ -595,25 +598,11 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
   Widget build(BuildContext context) {
     // Watch ONLY low-frequency structural fields here. High-frequency position /
     // buffer ticks are completely isolated inside _LivePlayerSeekBar & _LiveCaptionOverlay.
-    final isInPipMode = ref.watch(isInPipModeProvider);
-    if (isInPipMode) {
-      return ColoredBox(
-        key: const ValueKey('pip_full_bleed_surface'),
-        color: Colors.black,
-        child: SizedBox.expand(
-          child: _VideoPlayerViewport(
-            key: _viewportKey,
-            isFullscreen: true,
-            isPipMode: true,
-            isVisible: widget.isVisible,
-            onToggleFullscreen: _toggleFullscreen,
-            onCollapse: _handleCollapse,
-            onOptionsTap: () {},
-            onNext: () {},
-            onPrevious: () {},
-          ),
-        ),
-      );
+    final isFullscreen = ref.watch(playerFullscreenProvider);
+    if (ref.watch(isInPipModeProvider)) {
+      return widget.isVisible
+          ? VideoPlayerView.pipSurface
+          : const SizedBox.shrink();
     }
 
     final video = ref.watch(playerProvider.select((s) => s.currentVideo));
@@ -662,7 +651,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
 
     final videoSurface = _VideoPlayerViewport(
       key: _viewportKey,
-      isFullscreen: _isFullscreen,
+      isFullscreen: isFullscreen,
       isVisible: widget.isVisible,
       onToggleFullscreen: _toggleFullscreen,
       onCollapse: _handleCollapse,
@@ -678,7 +667,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
       },
     );
 
-    if (_isFullscreen) {
+    if (isFullscreen) {
       return Container(color: Colors.black, child: videoSurface);
     }
 
@@ -711,6 +700,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
             if (video != null)
               Expanded(
                 child: CustomScrollView(
+                  key: PageStorageKey('watch-${video.id}'),
                   controller: _scrollController,
                   slivers: [
                     // Video Metadata & Action Buttons
@@ -1038,7 +1028,6 @@ class _CommentPreview extends ConsumerWidget {
 
 class _VideoPlayerViewport extends ConsumerWidget {
   final bool isFullscreen;
-  final bool isPipMode;
   final bool isVisible;
   final VoidCallback onToggleFullscreen;
   final VoidCallback onCollapse;
@@ -1049,7 +1038,6 @@ class _VideoPlayerViewport extends ConsumerWidget {
   const _VideoPlayerViewport({
     super.key,
     required this.isFullscreen,
-    this.isPipMode = false,
     required this.isVisible,
     required this.onToggleFullscreen,
     required this.onCollapse,
@@ -1060,25 +1048,10 @@ class _VideoPlayerViewport extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final videoWidth = ref.watch(playerProvider.select((s) => s.videoWidth));
-    final videoHeight = ref.watch(playerProvider.select((s) => s.videoHeight));
-    final videoAspect = (videoWidth > 0 && videoHeight > 0)
-        ? (videoWidth / videoHeight).clamp(0.25, 4.0)
-        : 16 / 9;
-
-    if (isPipMode) {
-      return SizedBox.expand(
-        child: _VideoTextureSurface(
-          videoAspect: videoAspect,
-          isVisible: isVisible,
-        ),
-      );
-    }
-
     final stack = Stack(
       fit: StackFit.expand,
       children: [
-        _VideoTextureSurface(videoAspect: videoAspect, isVisible: isVisible),
+        _VideoTextureSurface(isVisible: isVisible),
         _ConnectedPlayerControlsOverlay(
           isFullscreen: isFullscreen,
           isVisible: isVisible,
@@ -1109,16 +1082,17 @@ class _VideoPlayerViewport extends ConsumerWidget {
 /// thumbnail poster that smoothly fades out (~100 ms) ONLY once
 /// [isFirstFrameRendered] becomes true (eliminates startup black flash).
 class _VideoTextureSurface extends ConsumerWidget {
-  final double videoAspect;
   final bool isVisible;
 
-  const _VideoTextureSurface({
-    required this.videoAspect,
-    required this.isVisible,
-  });
+  const _VideoTextureSurface({required this.isVisible});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final videoWidth = ref.watch(playerProvider.select((s) => s.videoWidth));
+    final videoHeight = ref.watch(playerProvider.select((s) => s.videoHeight));
+    final videoAspect = (videoWidth > 0 && videoHeight > 0)
+        ? (videoWidth / videoHeight).clamp(0.25, 4.0)
+        : 16 / 9;
     final textureId = ref.watch(playerProvider.select((s) => s.textureId));
     final isFirstFrameRendered = ref.watch(
       playerProvider.select((s) => s.isFirstFrameRendered),

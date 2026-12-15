@@ -11,7 +11,7 @@ void main() {
   });
 
   testWidgets(
-    'KTuberApp initializes and displays PersistentShell root with 3 tabs and top Search button',
+    'KTuberApp initializes and displays PersistentShell root with 4 tabs and top Search button',
     (tester) async {
       await tester.pumpWidget(
         ProviderScope(
@@ -26,7 +26,8 @@ void main() {
       final bottomNav = tester.widget<BottomNavigationBar>(
         find.byType(BottomNavigationBar),
       );
-      expect(bottomNav.items, hasLength(3));
+      expect(bottomNav.items, hasLength(4));
+      expect(find.text('Kênh đăng ký'), findsOneWidget);
       expect(find.text('Trang chủ'), findsOneWidget);
       expect(find.text('Shorts'), findsOneWidget);
       expect(find.text('Thư viện'), findsOneWidget);
@@ -64,7 +65,7 @@ void main() {
         child: MaterialApp(
           theme: theme,
           home: const PersistentShell(
-            tabs: [SizedBox(), SizedBox(), SizedBox()],
+            tabs: [SizedBox(), SizedBox(), SizedBox(), SizedBox()],
           ),
         ),
       ),
@@ -78,6 +79,8 @@ void main() {
     expect(widget.unselectedFontSize, 10.5);
     expect(find.byIcon(Icons.home), findsOneWidget);
     expect(find.byIcon(Icons.bolt_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.subscriptions_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.video_library_outlined), findsOneWidget);
     await tester.tap(find.text('Shorts'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 90));

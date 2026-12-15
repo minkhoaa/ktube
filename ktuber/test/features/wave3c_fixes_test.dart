@@ -89,6 +89,7 @@ void main() {
                   SizedBox(key: ValueKey('tab0')),
                   SizedBox(key: ValueKey('tab1')),
                   SizedBox(key: ValueKey('tab2')),
+                  SizedBox(key: ValueKey('tab3')),
                 ],
               ),
             ),
@@ -238,6 +239,14 @@ void main() {
         expect(autoPipCalls.last['width'], 1920);
         expect(autoPipCalls.last['height'], 1080);
 
+        final settings = container.read(settingsProvider.notifier);
+        settings.setAutoPipEnabled(false);
+        await Future<void>.delayed(Duration.zero);
+        expect(autoPipCalls.last['enabled'], isFalse);
+        settings.setAutoPipEnabled(true);
+        await Future<void>.delayed(Duration.zero);
+        expect(autoPipCalls.last['enabled'], isTrue);
+
         // Pause -> disables auto-PiP
         await notifier.pause();
         await Future<void>.delayed(Duration.zero);
@@ -250,8 +259,10 @@ void main() {
         expect(autoPipCalls.last['width'], 1920);
         expect(autoPipCalls.last['height'], 1080);
 
-        // Collapse -> disables auto-PiP
+        // Collapse -> disables auto-PiP and exits fullscreen
+        container.read(playerFullscreenProvider.notifier).state = true;
         container.read(playerExpandedProvider.notifier).state = false;
+        expect(container.read(playerFullscreenProvider), isFalse);
         await Future<void>.delayed(Duration.zero);
         expect(autoPipCalls.last['enabled'], isFalse);
 
@@ -260,14 +271,17 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(autoPipCalls.last['enabled'], isTrue);
 
+        container.read(playerFullscreenProvider.notifier).state = true;
         await notifier.stop();
         await Future<void>.delayed(Duration.zero);
+        expect(container.read(playerFullscreenProvider), isFalse);
+        expect(container.read(playerExpandedProvider), isFalse);
         expect(autoPipCalls.last['enabled'], isFalse);
       },
     );
 
     testWidgets(
-      'PiP with no video keeps tabs visible, entering PiP with active video dismisses covering modal sheets, and deactivates isShortsActiveProvider',
+      'PiP with no video keeps tabs visible, entering PiP with active video hides covering modal sheets, and deactivates isShortsActiveProvider',
       (tester) async {
         const pipChannel = MethodChannel('com.ktuber/system_player');
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -308,6 +322,7 @@ void main() {
                   ),
                   const SizedBox(key: ValueKey('tab1')),
                   const SizedBox(key: ValueKey('tab2')),
+                  const SizedBox(key: ValueKey('tab3')),
                 ],
               ),
             ),
@@ -357,7 +372,7 @@ void main() {
         await tester.pump();
         expect(container.read(isShortsActiveProvider), isTrue);
 
-        // Enter PiP -> modal sheet is dismissed AND isShortsActiveProvider becomes false!
+        // Enter PiP -> modal sheet remains hidden AND isShortsActiveProvider becomes false!
         await emitNativePip(true);
         await tester.pumpAndSettle();
         expect(find.text('Covering Sheet'), findsNothing);
@@ -410,6 +425,7 @@ void main() {
                   SizedBox(key: ValueKey('tab0')),
                   SizedBox(key: ValueKey('tab1')),
                   SizedBox(key: ValueKey('tab2')),
+                  SizedBox(key: ValueKey('tab3')),
                 ],
               ),
             ),
@@ -671,6 +687,7 @@ void main() {
                     ),
                   ),
                 ),
+                const SizedBox(),
                 const SizedBox(),
                 const SizedBox(),
               ],

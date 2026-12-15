@@ -100,7 +100,7 @@ void main() {
           ),
         ],
         child: const MaterialApp(
-          home: PersistentShell(tabs: [Text('home'), SizedBox(), SizedBox()]),
+          home: PersistentShell(tabs: [Text('home'), SizedBox(), SizedBox(), SizedBox()]),
         ),
       ),
     );

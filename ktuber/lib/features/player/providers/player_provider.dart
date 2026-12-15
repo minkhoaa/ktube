@@ -32,6 +32,8 @@ final activeTabIndexProvider = StateProvider<int>((ref) => 0);
 /// Tracks whether the full-screen Watch player overlay is expanded.
 final playerExpandedProvider = StateProvider<bool>((ref) => false);
 
+final playerFullscreenProvider = StateProvider<bool>((ref) => false);
+
 /// True ONLY when the Shorts tab (index 1) is active and NOT covered by
 /// the expanded Watch VideoPlayerView or active PiP mode.
 final isShortsActiveProvider = Provider<bool>((ref) {
@@ -113,7 +115,11 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
        _pipController = pipController ?? ref.read(pipControllerProvider),
        super(_initialStateFrom(playerService)) {
     _stateSub = _playerService.stateStream.listen(_syncFromServiceState);
-    _ref.listen<bool>(playerExpandedProvider, (_, _) {
+    _ref.listen(settingsProvider.select((s) => s.autoPipEnabled), (_, _) {
+      _syncAutoPip();
+    });
+    _ref.listen<bool>(playerExpandedProvider, (_, expanded) {
+      if (!expanded) _ref.read(playerFullscreenProvider.notifier).state = false;
       _syncAutoPip();
     });
     if (!state.isOffline &&
@@ -137,7 +143,10 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   void _syncAutoPip() {
     if (!mounted) return;
     final isExpanded = _ref.read(playerExpandedProvider);
-    final shouldEnable = state.isPlaying && isExpanded;
+    final shouldEnable =
+        state.isPlaying &&
+        isExpanded &&
+        _ref.read(settingsProvider).autoPipEnabled;
     final hasDims = state.videoWidth > 0 && state.videoHeight > 0;
     final width = hasDims ? state.videoWidth : 16;
     final height = hasDims ? state.videoHeight : 9;
@@ -677,6 +686,17 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     return _playOnline(video);
   }
 
+  Future<void> playLinkedVideo(String id, Duration start) => _playOnline(
+    VideoItem(
+      id: id,
+      title: 'Video · $id',
+      author: '',
+      duration: '',
+      thumbnailUrl: 'https://i.ytimg.com/vi/$id/hqdefault.jpg',
+    ),
+    startPositionMs: start.inMilliseconds,
+  );
+
   Future<void> _playOnline(
     VideoItem video, {
     bool forceRefresh = false,
@@ -924,6 +944,8 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     _autoNextRejectionRetries = 0;
     _clearStaleTrackRefs();
     setSleepTimer(null);
+    _ref.read(playerExpandedProvider.notifier).state = false;
+    _ref.read(playerFullscreenProvider.notifier).state = false;
     await _playerService.stop();
     if (!mounted || generation != _playGeneration) return;
     state = KtuberPlayerState(

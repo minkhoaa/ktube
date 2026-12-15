@@ -9,6 +9,7 @@ class SettingsState {
   final String defaultCellularQuality;
   final bool prioritizeVietnameseDub;
   final int doubleTapSeekSeconds;
+  final bool autoPipEnabled;
 
   const SettingsState({
     this.themeMode = ThemeMode.dark,
@@ -16,6 +17,7 @@ class SettingsState {
     this.defaultCellularQuality = '480p',
     this.prioritizeVietnameseDub = true,
     this.doubleTapSeekSeconds = 10,
+    this.autoPipEnabled = true,
   });
 
   SettingsState copyWith({
@@ -24,6 +26,7 @@ class SettingsState {
     String? defaultCellularQuality,
     bool? prioritizeVietnameseDub,
     int? doubleTapSeekSeconds,
+    bool? autoPipEnabled,
   }) {
     return SettingsState(
       themeMode: themeMode ?? this.themeMode,
@@ -33,6 +36,7 @@ class SettingsState {
       prioritizeVietnameseDub:
           prioritizeVietnameseDub ?? this.prioritizeVietnameseDub,
       doubleTapSeekSeconds: doubleTapSeekSeconds ?? this.doubleTapSeekSeconds,
+      autoPipEnabled: autoPipEnabled ?? this.autoPipEnabled,
     );
   }
 
@@ -42,6 +46,7 @@ class SettingsState {
     defaultCellularQuality: map['defaultCellularQuality'] as String,
     prioritizeVietnameseDub: map['prioritizeVietnameseDub'] as bool,
     doubleTapSeekSeconds: map['doubleTapSeekSeconds'] as int,
+    autoPipEnabled: map['autoPipEnabled'] as bool? ?? true,
   );
 }
 
@@ -84,6 +89,11 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
   void toggleVietnameseDub(bool value) {
     state = state.copyWith(prioritizeVietnameseDub: value);
     _sync(_store.save({'prioritizeVietnameseDub': value}));
+  }
+
+  void setAutoPipEnabled(bool value) {
+    state = state.copyWith(autoPipEnabled: value);
+    _sync(_store.save({'autoPipEnabled': value}));
   }
 
   void setDoubleTapSeekSeconds(int seconds) {

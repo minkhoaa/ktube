@@ -63,6 +63,7 @@ void main() {
                 tabs: [
                   FeedScreen(),
                   ShortsScreen(),
+                  SizedBox(),
                   SizedBox(key: ValueKey('library_tab')),
                 ],
               ),
@@ -155,6 +156,7 @@ void main() {
                   ),
                   const SizedBox(),
                   const SizedBox(),
+                  const SizedBox(),
                 ],
               ),
             ),
@@ -206,6 +208,7 @@ void main() {
                   SizedBox(key: ValueKey('tab0')),
                   SizedBox(key: ValueKey('tab1')),
                   SizedBox(key: ValueKey('tab2')),
+                  SizedBox(key: ValueKey('tab3')),
                 ],
               ),
             ),
@@ -644,6 +647,7 @@ void main() {
                 tabs: [
                   SizedBox(key: ValueKey('home_tab')),
                   ShortsScreen(),
+                  SizedBox(),
                   SizedBox(key: ValueKey('library_tab')),
                 ],
               ),

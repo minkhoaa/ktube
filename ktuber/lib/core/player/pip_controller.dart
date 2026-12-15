@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../navigation/deep_link_handler.dart';
 
 class PipController {
+  final deepLinks = DeepLinkHandler();
   static const MethodChannel _defaultChannel = MethodChannel(
     'com.ktuber/system_player',
   );
@@ -30,6 +32,10 @@ class PipController {
   Stream<bool> get pipModeStream => _pipModeController.stream;
 
   Future<dynamic> _handleMethodCall(MethodCall call) async {
+    if (call.method == 'onDeepLink') {
+      deepLinks.receive(call.arguments);
+      return true;
+    }
     if (call.method == 'onPipModeChanged') {
       final args = call.arguments;
       final bool next;
@@ -44,6 +50,18 @@ class PipController {
       return true;
     }
     return null;
+  }
+
+  Future<void> getInitialDeepLink() async {
+    try {
+      deepLinks.receive(
+        await _channel.invokeMethod<Object?>('getInitialDeepLink'),
+      );
+    } on MissingPluginException {
+      // No Android intent bridge on other platforms.
+    } on PlatformException {
+      // A failed initial intent must not prevent subsequent live links.
+    }
   }
 
   void _setPipMode(bool inPip) {
@@ -146,6 +164,7 @@ class PipController {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    deepLinks.dispose();
     if (identical(_activeHandlers[_channel.name], this)) {
       _activeHandlers.remove(_channel.name);
       try {

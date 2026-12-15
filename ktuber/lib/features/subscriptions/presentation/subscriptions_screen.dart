@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/tab_reselect.dart';
 import '../../../core/innertube/models/subscribed_channel.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../auth/presentation/google_login_webview.dart';
@@ -93,6 +94,7 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    scrollToTopOnReselect(ref, 2);
     final state = ref.watch(subscriptionsProvider);
     final videos = _active == _Filter.today
         ? state.feedVideos.where(_today).toList()
@@ -119,6 +121,7 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                 child: CircularProgressIndicator(color: Color(0xffff0033)),
               )
             : CustomScrollView(
+                primary: true,
                 slivers: [
                   if (state.channels.isNotEmpty)
                     SliverToBoxAdapter(

@@ -57,8 +57,19 @@ class MainActivity : FlutterActivity() {
 
     private var lastNotifiedPipMode: Boolean? = null
     private var notificationPermissionRequested: Boolean = false
+    private var pendingDeepLink: String? = null
+    private var deepLinkReady = false
+
+    private fun deepLink(intent: Intent): String? = when (intent.action) {
+        Intent.ACTION_VIEW -> intent.dataString
+        Intent.ACTION_SEND -> if (intent.type == "text/plain") {
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        } else null
+        else -> null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        pendingDeepLink = deepLink(intent)
         super.onCreate(savedInstanceState)
         maybeLaunchBenchmarkFromIntent(intent)
     }
@@ -67,6 +78,10 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         maybeLaunchBenchmarkFromIntent(intent)
+        deepLink(intent)?.let { link ->
+            if (deepLinkReady) systemChannel?.invokeMethod("onDeepLink", link)
+            else pendingDeepLink = link
+        }
     }
 
     override fun onResume() {
@@ -117,6 +132,11 @@ class MainActivity : FlutterActivity() {
         systemChannel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SYSTEM_PLAYER_CHANNEL).also { channel ->
             channel.setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getInitialDeepLink" -> {
+                        deepLinkReady = true
+                        result.success(pendingDeepLink)
+                        pendingDeepLink = null
+                    }
                     "isPipSupported" -> {
                         val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)

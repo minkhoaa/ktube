@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/tab_reselect.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../../core/player/pip_controller.dart';
 import '../providers/feed_provider.dart';
@@ -251,6 +252,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
 
   @override
   Widget build(BuildContext context) {
+    scrollToTopOnReselect(ref, 0, _scrollController);
     ref.listen<int>(activeTabIndexProvider, (previous, next) {
       if (next != 0) {
         _cancelIdlePrefetch();

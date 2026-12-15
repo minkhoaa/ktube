@@ -549,6 +549,9 @@ void main() {
         expect(focus.hasFocus, isTrue);
         await tester.sendKeyEvent(LogicalKeyboardKey.enter);
         await tester.pumpAndSettle();
+        expect(scope.read(playerFullscreenProvider), isFalse);
+        expect(scope.read(playerExpandedProvider), isTrue);
+        await back(tester);
         expect(find.byType(SearchScreen), findsOneWidget);
       },
     );
@@ -625,6 +628,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
         await back(tester);
+        expect(scope.read(playerExpandedProvider), isTrue);
+        expect(scope.read(playerFullscreenProvider), isFalse);
+        await back(tester);
         expect(tester.element(find.byType(SearchScreen)), same(source));
         expect(scope.read(playerProvider).isPlaying, isTrue);
         expect(scope.read(playerExpandedProvider), isFalse);
@@ -663,7 +669,7 @@ void main() {
     );
 
     testWidgets(
-      'PiP over Watch dismisses root sheets without mounting another surface',
+      'PiP over Watch preserves root sheets without mounting another surface',
       (tester) async {
         await start(tester);
         await play(tester, find.textContaining('Result #').hitTestable().first);
@@ -691,8 +697,9 @@ void main() {
           );
           expect(scope.read(playerProvider).currentVideo?.id, id);
           expect(find.byType(SearchScreen), findsNothing);
-          expect(find.text('Tùy chọn trình phát'), findsNothing);
+          expect(find.text('Tùy chọn trình phát'), enabled ? findsNothing : findsOneWidget);
         }
+        await back(tester);
         expect(scope.read(playerExpandedProvider), isTrue);
         await back(tester);
         expect(find.byType(SearchScreen), findsOneWidget);
@@ -736,6 +743,11 @@ void main() {
         await back(tester);
         expect(find.byType(LibraryScreen), findsOneWidget);
       }
+      final library = PrimaryScrollController.of(tester.element(find.byType(LibraryScreen)));
+      expect(library.offset, greaterThan(0));
+      await tester.tap(find.text('Thư viện'));
+      await tester.pumpAndSettle();
+      expect(library.offset, 0);
       await tester.tap(find.text('Trang chủ'));
       await tester.pumpAndSettle();
       expect(tester.element(find.byType(SearchScreen)), same(source));
@@ -804,7 +816,7 @@ void main() {
       expect(tester.element(find.byType(SearchScreen)), same(search));
     });
 
-    testWidgets('system Back restores Search query, offset and identity', (
+    testWidgets('system Back and PiP restore Search query, offset and identity', (
       tester,
     ) async {
       await start(tester);
@@ -816,6 +828,18 @@ void main() {
       expect(before, greaterThan(0));
       await play(tester, target);
       await back(tester);
+      for (final enabled in [true, false]) {
+        await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+          'com.ktuber/system_player',
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall('onPipModeChanged', enabled),
+          ),
+          (_) {},
+        );
+        await tester.pumpAndSettle();
+        expect(scope.read(isInPipModeProvider), enabled);
+        singleTexture(tester);
+      }
       expect(find.byType(SearchScreen), findsOneWidget);
       expect(tester.element(find.byType(SearchScreen)), same(source));
       expect(tester.getTopLeft(target), top);
@@ -912,7 +936,7 @@ void main() {
     );
   });
 
-  group('Top-bar Search across Feed, Shorts, Library & 3-tab PersistentShell', () {
+  group('Top-bar Search across Feed, Shorts, Library & 4-tab PersistentShell', () {
     testWidgets(
       'FeedScreen & LibraryScreen open SearchScreen from top AppBar Search button and Feed cancels pending idle prefetch',
       (tester) async {
@@ -938,11 +962,12 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // BottomNavigationBar has strictly 3 tabs, NO bottom Search tab
+        // BottomNavigationBar has strictly 4 tabs, NO bottom Search tab
         final bottomNav = tester.widget<BottomNavigationBar>(
           find.byType(BottomNavigationBar),
         );
-        expect(bottomNav.items, hasLength(3));
+        expect(bottomNav.items, hasLength(4));
+        expect(find.text('Kênh đăng ký'), findsOneWidget);
         expect(find.text('Trang chủ'), findsOneWidget);
         expect(find.text('Shorts'), findsOneWidget);
         expect(find.text('Thư viện'), findsOneWidget);
@@ -968,7 +993,7 @@ void main() {
         expect(find.byType(SearchScreen), findsNothing);
         expect(find.byType(FeedScreen), findsOneWidget);
 
-        // Switch to Library tab (index 2) and tap top AppBar Search icon
+        // Switch to Library tab (index 3) and tap top AppBar Search icon
         await tester.tap(find.text('Thư viện'));
         await tester.pumpAndSettle();
         expect(find.byType(LibraryScreen), findsOneWidget);

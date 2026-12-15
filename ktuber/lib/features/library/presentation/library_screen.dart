@@ -1,6 +1,7 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/tab_reselect.dart';
 import '../../../core/innertube/models/user_playlist.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -12,7 +13,7 @@ import '../../playlist/providers/user_playlists_provider.dart';
 import '../../search/presentation/search_screen.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../sound_effects/presentation/equalizer_screen.dart';
-import '../../subscriptions/presentation/subscriptions_screen.dart';
+import '../../player/providers/player_provider.dart';
 import '../../trending/presentation/trending_screen.dart';
 import '../providers/downloads_provider.dart';
 import 'downloads_screen.dart';
@@ -28,6 +29,7 @@ class LibraryScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    scrollToTopOnReselect(ref, 3);
     final history = ref.watch(historyProvider.select((s) => s.items));
     final lists = ref.watch(userPlaylistsProvider);
     final downloads = ref.watch(
@@ -128,6 +130,7 @@ class LibraryScreen extends ConsumerWidget {
       body: SafeArea(
         top: false,
         child: ListView(
+          primary: true,
           padding: const EdgeInsets.only(bottom: 16),
           children: [
             const _Profile(),
@@ -183,10 +186,12 @@ class LibraryScreen extends ConsumerWidget {
               const DownloadsScreen(),
               count: downloads?.toString(),
             ),
-            route(
-              Icons.subscriptions_outlined,
-              'Kênh đã đăng ký',
-              const SubscriptionsScreen(),
+            ListTile(
+              minTileHeight: 50,
+              leading: const Icon(Icons.subscriptions_outlined),
+              title: const Text('Kênh đã đăng ký'),
+              trailing: const Icon(Icons.chevron_right, color: libraryMuted),
+              onTap: () => ref.read(activeTabIndexProvider.notifier).state = 2,
             ),
             route(
               Icons.trending_up_rounded,

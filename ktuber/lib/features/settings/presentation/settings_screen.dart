@@ -263,6 +263,12 @@ class SettingsScreen extends ConsumerWidget {
                     .read(settingsProvider.notifier)
                     .toggleVietnameseDub(val),
               ),
+              SwitchListTile(
+                secondary: const Icon(Icons.picture_in_picture_alt_outlined),
+                title: const Text('Tự động mở cửa sổ nổi (PiP)'),
+                value: settings.autoPipEnabled,
+                onChanged: ref.read(settingsProvider.notifier).setAutoPipEnabled,
+              ),
               const Divider(color: Color(0x14ffffff), height: 20),
 
               // Section: Data & Cache

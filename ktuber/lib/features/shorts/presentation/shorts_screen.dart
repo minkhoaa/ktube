@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/tab_reselect.dart';
 import '../../../core/innertube/models/shorts_item.dart';
 import '../../../core/player/pip_controller.dart';
 import '../../../core/player/player_state.dart';
@@ -315,6 +316,13 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(tabReselectCounterProvider(1), (_, _) {
+      if (_pageController.hasClients && ref.read(shortsProvider).items.length > 1) {
+        _pageController.jumpToPage(0);
+      } else {
+        ref.read(shortsProvider.notifier).loadFeed();
+      }
+    });
     ref.listen<int>(activeTabIndexProvider, (previous, next) {
       if (next != 1) {
         _lastActiveTab = next;

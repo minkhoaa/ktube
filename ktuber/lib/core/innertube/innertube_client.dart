@@ -939,8 +939,26 @@ class InnertubeClient {
     return [];
   }
 
+  Future<String> _resolveHandle(String handle) async {
+    final response = await _httpClient.post(
+      InnertubeContext.endpointUri('navigation/resolve_url'),
+      headers: _getHeaders(InnertubeClientType.web),
+      body: jsonEncode(InnertubeContext.buildWebPayload(
+        additional: {'url': 'https://www.youtube.com/$handle'},
+        visitorData: _visitorData,
+      )),
+    );
+    final json = await _decodeResponseJson(response.bodyBytes);
+    final id = json['endpoint']?['browseEndpoint']?['browseId'];
+    if (id is! String || !id.startsWith('UC')) {
+      throw const FormatException('Unknown channel handle');
+    }
+    return id;
+  }
+
   // Fetch Channel Details via WEB /browse
   Future<ChannelDetail> fetchChannel(String channelId) async {
+    if (channelId.startsWith('@')) channelId = await _resolveHandle(channelId);
     final payload = InnertubeContext.buildWebPayload(
       additional: {'browseId': channelId},
       visitorData: _visitorData,

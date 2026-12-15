@@ -82,6 +82,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   StreamSubscription<KtuberPlayerState>? _watchSub;
   bool _userPaused = false;
   bool _yieldPendingFeedToWatch = false;
+  bool _pendingLinkedShort = false;
 
   // Unlike a deliberate trip to Shorts, returning from a minimized Watch
   // while the feed is pending must preserve background audio even across Search.
@@ -340,6 +341,21 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     }
   }
 
+  void openLinkedShort(String id) {
+    _pendingLinkedShort = !state.isActive;
+    _yieldPendingFeedToWatch = false;
+    final items = [...state.items];
+    if (items.isEmpty || items[state.currentIndex].videoId != id) {
+      items.insert(state.currentIndex, ShortsItem(videoId: id, title: 'Shorts'));
+    }
+    state = state.copyWith(
+      items: items,
+      isLoading: false,
+      clearErrorMessage: true,
+    );
+    setIndex(state.currentIndex);
+  }
+
   Future<void> loadFeed() async {
     if (state.isLoading) return;
     _yieldPendingFeedToWatch = false;
@@ -352,7 +368,12 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
       final pendingTexture = existing == null ? _initializeTexture() : null;
       final shorts = await _client.fetchShortsFeed();
       final texId = existing ?? await pendingTexture;
-      if (!mounted) return;
+      // A shared Short can supersede an outstanding feed request.
+      if (!mounted || !state.isLoading) return;
+      if (shorts.isEmpty && state.items.isNotEmpty) {
+        state = state.copyWith(isLoading: false);
+        return;
+      }
 
       _clearPreparedTracking();
       state = state.copyWith(
@@ -377,7 +398,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         await _playCurrentShort();
       }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || !state.isLoading) return;
       state = state.copyWith(isLoading: false, errorMessage: e.toString());
     }
   }
@@ -429,7 +450,10 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     _yieldPendingFeedToWatch = false;
     state = state.copyWith(isActive: true);
 
-    if (fromWatchCollapse &&
+    // An explicit Shorts link takes audio even when it also collapses Watch.
+    final passiveReturn = fromWatchCollapse && !_pendingLinkedShort;
+    _pendingLinkedShort = false;
+    if (passiveReturn &&
         (_playerService.state.isPlaying || _playerService.state.isLoading)) {
       _yieldPendingFeedToWatch = state.isLoading;
       state = state.copyWith(isPlaying: false);
