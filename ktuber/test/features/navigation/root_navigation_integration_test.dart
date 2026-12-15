@@ -6,6 +6,49 @@ import 'package:ktuber/features/shorts/presentation/shorts_screen.dart';
 
 void main() {
   testWidgets(
+    'each tab retains its own stack and Back only pops the active one',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: PersistentShell(
+              tabs: [
+                for (var i = 0; i < 3; i++)
+                  Builder(
+                    builder: (context) => TextButton(
+                      onPressed: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => Text('page $i'),
+                        ),
+                      ),
+                      child: Text('open $i'),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(find.text('open 2', skipOffstage: false), findsNothing);
+      await tester.tap(find.text('open 0'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Thư viện'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('open 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('page 2'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('open 2'), findsOneWidget);
+      await tester.tap(find.text('Trang chủ'));
+      await tester.pumpAndSettle();
+      expect(find.text('page 0'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('open 0'), findsOneWidget);
+    },
+  );
+  testWidgets(
     'PersistentShell renders 3 YouTube-style tabs (Trang chủ, Shorts, Thư viện) without bottom Search tab',
     (tester) async {
       await tester.pumpWidget(

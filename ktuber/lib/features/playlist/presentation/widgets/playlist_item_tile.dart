@@ -21,6 +21,7 @@ class PlaylistItemTile extends StatelessWidget {
   Future<void> _more(BuildContext context) async {
     final choice = await showModalBottomSheet<String>(
       context: context,
+      useRootNavigator: true,
       showDragHandle: true,
       backgroundColor: const Color(0xff212121),
       builder: (sheet) => SafeArea(
@@ -46,6 +47,7 @@ class PlaylistItemTile extends StatelessWidget {
     if (choice == 'save') {
       await showModalBottomSheet<void>(
         context: context,
+        useRootNavigator: true,
         isScrollControlled: true,
         builder: (_) => SaveToPlaylistBottomSheet(videoId: video.id, video: video),
       );

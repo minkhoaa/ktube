@@ -23,6 +23,7 @@ import 'package:ktuber/features/channel/presentation/channel_screen.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
 import 'package:ktuber/features/library/presentation/downloads_screen.dart';
 import 'package:ktuber/features/library/presentation/library_screen.dart';
+import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
 import 'package:ktuber/features/player/presentation/persistent_shell.dart';
 import 'package:ktuber/features/player/presentation/video_player_view.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
@@ -31,7 +32,9 @@ import 'package:ktuber/features/playlist/providers/user_playlists_provider.dart'
 import 'package:ktuber/features/search/presentation/search_screen.dart';
 import 'package:ktuber/features/search/presentation/widgets/search_filter_bottom_sheet.dart';
 import 'package:ktuber/features/search/providers/search_provider.dart';
+import 'package:ktuber/features/settings/presentation/settings_screen.dart';
 import 'package:ktuber/features/shorts/providers/shorts_provider.dart';
+import 'package:ktuber/features/sound_effects/presentation/equalizer_screen.dart';
 import 'package:ktuber/main.dart';
 
 class _InMemorySearchHistoryStore implements SearchHistoryStore {
@@ -472,6 +475,18 @@ void main() {
       expect(textures.where((w) => w.textureId == 11), hasLength(1));
     }
 
+    void docked(WidgetTester tester) {
+      final mini = find.byType(MiniplayerView);
+      expect(mini.hitTestable(), findsOneWidget);
+      expect(
+        tester.getBottomLeft(mini).dy,
+        tester.getTopLeft(find.byType(BottomNavigationBar)).dy,
+      );
+      expect(find.byType(VideoPlayerView, skipOffstage: false), findsOneWidget);
+      expect(scope.read(playerExpandedProvider), isFalse);
+      singleTexture(tester);
+    }
+
     Future<void> play(WidgetTester tester, Finder target) async {
       await tester.tap(target);
       for (final ms in [0, 16, 64, 300]) {
@@ -617,7 +632,7 @@ void main() {
     );
 
     testWidgets(
-      'root Watch > Channel > child Watch > Back Channel > Back root Watch',
+      'Home > Watch > Channel > Watch > Back Channel > Back Home with dock',
       (tester) async {
         await start(tester);
         await tester.binding.handlePopRoute();
@@ -639,17 +654,16 @@ void main() {
         await back(tester);
         expect(tester.element(find.byType(ChannelScreen)), same(channel));
         await back(tester);
-        expect(find.byType(VideoPlayerView), findsOneWidget);
+        docked(tester);
         expect(scope.read(playerProvider).currentVideo?.id, 'Upload_0');
         expect(backend.playedMainIds, ['Home_0', 'Upload_0']);
-        await back(tester);
         expect(find.byType(FeedScreen), findsOneWidget);
         expect(scope.read(playerExpandedProvider), isFalse);
       },
     );
 
     testWidgets(
-      'PiP over pushed Watch returns one surface to shell, including after exit',
+      'PiP over Watch dismisses root sheets without mounting another surface',
       (tester) async {
         await start(tester);
         await play(tester, find.textContaining('Result #').hitTestable().first);
@@ -676,15 +690,97 @@ void main() {
             enabled ? findsOneWidget : findsNothing,
           );
           expect(scope.read(playerProvider).currentVideo?.id, id);
-          expect(find.byType(SearchScreen, skipOffstage: false), findsNothing);
+          expect(find.byType(SearchScreen), findsNothing);
           expect(find.text('Tùy chọn trình phát'), findsNothing);
         }
         expect(scope.read(playerExpandedProvider), isTrue);
         await back(tester);
-        expect(find.byType(FeedScreen), findsOneWidget);
+        expect(find.byType(SearchScreen), findsOneWidget);
+        docked(tester);
         expect(backend.playedMainIds, hasLength(1));
       },
     );
+
+    testWidgets('Library settings and equalizer share the dock and active tab stack', (tester) async {
+      await start(tester);
+      final source = tester.element(find.byType(SearchScreen));
+      await play(tester, find.textContaining('Result #').hitTestable().first);
+      await back(tester);
+      await tester.tap(find.text('Thư viện'));
+      await tester.pumpAndSettle();
+      await tester.drag(
+        find.descendant(
+          of: find.byType(LibraryScreen),
+          matching: find.byType(ListView),
+        ).first,
+        const Offset(0, -600),
+      );
+      await tester.pumpAndSettle();
+      for (final (label, screen) in [
+        ('Cài đặt KTuber', SettingsScreen),
+        ('Bộ Cân Bằng Âm Thanh (EQ)', EqualizerScreen),
+      ]) {
+        await tester.ensureVisible(find.text(label));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+        expect(find.byType(screen), findsOneWidget);
+        docked(tester);
+        await tester.tap(find.byType(MiniplayerView));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byTooltip('Tìm kiếm'));
+        await tester.pumpAndSettle();
+        docked(tester);
+        await back(tester);
+        expect(find.byType(screen), findsOneWidget);
+        await back(tester);
+        expect(find.byType(LibraryScreen), findsOneWidget);
+      }
+      await tester.tap(find.text('Trang chủ'));
+      await tester.pumpAndSettle();
+      expect(tester.element(find.byType(SearchScreen)), same(source));
+      docked(tester);
+    });
+
+    testWidgets('Watch Search and playlist shortcuts browse with the dock and keep the first Search intact', (tester) async {
+      await start(tester);
+      final source = tester.element(find.byType(SearchScreen));
+      final target = find.textContaining('Result #').hitTestable().first;
+      final offset = Scrollable.of(tester.element(target)).position.pixels;
+      await play(tester, target);
+      await tester.tap(find.byTooltip('Tìm kiếm'));
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      docked(tester);
+      expect(tester.getBottomLeft(find.byType(BottomNavigationBar)).dy, 500);
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        isEmpty,
+      );
+      tester.view.resetViewInsets();
+      await tester.enterText(find.byType(TextField), 'another');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      await back(tester);
+      expect(tester.element(find.byType(SearchScreen)), same(source));
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'navigation',
+      );
+      expect(Scrollable.of(tester.element(target)).position.pixels, offset);
+      await tester.tap(find.byType(MiniplayerView));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Lưu'));
+      await tester.tap(find.text('Lưu'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Mở danh sách phát'));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlaylistScreen), findsOneWidget);
+      docked(tester);
+      await back(tester);
+      expect(tester.element(find.byType(SearchScreen)), same(source));
+    });
 
     testWidgets('invalid offline source offers redownload without leaving Downloads', (
       tester,
@@ -725,8 +821,15 @@ void main() {
       expect(tester.getTopLeft(target), top);
       expect(pos.pixels, before);
       expect(client.searchCalls, hasLength(1));
-      expect(scope.read(searchProvider).submittedQuery, 'navigation');
-      expect(scope.read(playerExpandedProvider), isFalse);
+      expect(
+        ProviderScope.containerOf(source).read(searchProvider).submittedQuery,
+        'navigation',
+      );
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'navigation',
+      );
+      docked(tester);
       await back(tester);
       expect(find.byType(FeedScreen), findsOneWidget);
       expect(backend.playedMainIds, hasLength(1));
@@ -762,6 +865,7 @@ void main() {
         expect(before, greaterThan(0));
         await play(tester, target);
         await back(tester);
+        docked(tester);
         expect(tester.element(find.byType(PlaylistScreen)), same(playlist));
         expect(pos.pixels, before);
         await back(tester);
@@ -784,6 +888,7 @@ void main() {
               .first,
         );
         await tester.pumpAndSettle();
+        docked(tester);
         final channel = tester.element(find.byType(ChannelScreen));
         await tester.drag(find.byType(NestedScrollView), const Offset(0, -480));
         await tester.pumpAndSettle();
@@ -795,10 +900,12 @@ void main() {
         await play(tester, target);
         await tester.tap(find.byTooltip('Thu nhỏ'));
         await tester.pumpAndSettle();
+        docked(tester);
         expect(tester.element(find.byType(ChannelScreen)), same(channel));
         expect(tester.getTopLeft(target), top);
         expect(pos.pixels, before);
         await back(tester);
+        docked(tester);
         expect(tester.element(find.byType(SearchScreen)), same(source));
         expect(backend.playedMainIds, hasLength(2));
       },
@@ -999,6 +1106,8 @@ void main() {
 
         // Tap video result -> pointerDown prefetches, tap plays Watch video,
         // expands player above Search, and Shorts does NOT resume!
+        await tester.ensureVisible(find.text('Flutter Riverpod Deep Dive'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Flutter Riverpod Deep Dive'));
         await tester.pumpAndSettle();
 
@@ -1753,10 +1862,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
 
-        final container = ProviderScope.containerOf(
-          tester.element(find.byType(PersistentShell, skipOffstage: false)),
-        );
-        final firstNotifier = container.read(searchProvider.notifier);
+        final firstNotifier = ProviderScope.containerOf(
+          tester.element(find.byType(SearchScreen)),
+        ).read(searchProvider.notifier);
 
         // Press Back, pump only 50ms (mid-300ms MaterialPageRoute pop animation!)
         await tester.tap(find.byIcon(Icons.arrow_back));
@@ -1771,12 +1879,12 @@ void main() {
           ),
         );
         await tester.pump();
-        // Verify autoDispose did NOT dispose SearchNotifier mid-pop (same instance reused!)
-        expect(
-          identical(container.read(searchProvider.notifier), firstNotifier),
-          isTrue,
-        );
         await tester.pumpAndSettle();
+        expect(
+          ProviderScope.containerOf(tester.element(find.byType(SearchScreen)))
+              .read(searchProvider.notifier),
+          isNot(same(firstNotifier)),
+        );
 
         // SearchScreen #2 MUST start clean in editing/history mode with empty box & no active filter!
         expect(find.byType(SearchScreen), findsOneWidget);
@@ -1971,7 +2079,7 @@ void main() {
 
         final mainPausesBeforePip = backend.pauseMainCalls;
         const codec = StandardMethodCodec();
-        // Enter PiP -> PersistentShell pops SearchScreen
+        // Enter PiP -> PersistentShell hides browsing content
         await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .handlePlatformMessage(
           'com.ktuber/system_player',

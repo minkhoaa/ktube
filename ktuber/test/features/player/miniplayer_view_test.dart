@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
+import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 
@@ -51,6 +52,39 @@ bool _expanded(WidgetTester tester) => ProviderScope.containerOf(
 ).read(playerExpandedProvider);
 
 void main() {
+  testWidgets(
+    'Next is disabled without related videos and plays in place at 320dp',
+    (tester) async {
+      final player = await _pump(tester, scale: 1.6);
+      final next = find.widgetWithIcon(IconButton, Icons.skip_next_rounded);
+      expect(tester.widget<IconButton>(next).onPressed, isNull);
+      player.update(
+        _initial.copyWith(
+          watchNextData: WatchNextResponse(
+            videoId: sampleVideo.id,
+            title: sampleVideo.title,
+            description: '',
+            channelTitle: sampleVideo.author,
+            channelId: 'channel',
+            relatedVideos: const [
+              VideoItem(
+                id: 'next',
+                title: 'Next',
+                author: 'Author',
+                duration: '3:12',
+                thumbnailUrl: '',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.tap(next);
+      expect(player.actions, ['next']);
+      expect(_expanded(tester), isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'keyboard can expand the mini-player without pausing or stopping',
     (tester) async {
@@ -239,6 +273,11 @@ class FakePlayerNotifier extends StateNotifier<KtuberPlayerState>
   FakePlayerNotifier(super.state);
   final actions = <String>[];
   void update(KtuberPlayerState value) => state = value;
+  @override
+  Future<void> playVideo(VideoItem video, {String? localUri}) async {
+    actions.add(video.id);
+  }
+
   @override
   Future<void> pause() async {
     actions.add('pause');

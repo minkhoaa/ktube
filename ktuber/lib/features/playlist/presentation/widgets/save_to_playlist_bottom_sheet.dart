@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/innertube/models/user_playlist.dart';
 import '../../../../core/innertube/models/video_item.dart';
 import '../../providers/user_playlists_provider.dart';
 
@@ -8,11 +9,13 @@ class SaveToPlaylistBottomSheet extends ConsumerStatefulWidget {
   final String videoId;
 
   final VideoItem? video;
+  final ValueChanged<UserPlaylist>? onOpenPlaylist;
 
   const SaveToPlaylistBottomSheet({
     super.key,
     required this.videoId,
     this.video,
+    this.onOpenPlaylist,
   });
 
   @override
@@ -83,29 +86,46 @@ class _SaveToPlaylistBottomSheetState
                 style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
               ),
               for (final playlist in playlists)
-                CheckboxListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(playlist.title),
-                  value: playlist.videoIds.contains(widget.videoId),
-                  onChanged: (_) async {
-                    try {
-                      await ref
-                          .read(userPlaylistsProvider.notifier)
-                          .toggleVideoInPlaylist(
-                            playlist.id,
-                            widget.videoId,
-                            video: widget.video,
-                          );
-                    } catch (_) {
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Không thể lưu vào danh sách phát.'),
-                          ),
-                        );
-                      }
-                    }
-                  },
+                Row(
+                  children: [
+                    Expanded(
+                      child: CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(playlist.title),
+                        value: playlist.videoIds.contains(widget.videoId),
+                        onChanged: (_) async {
+                          try {
+                            await ref
+                                .read(userPlaylistsProvider.notifier)
+                                .toggleVideoInPlaylist(
+                                  playlist.id,
+                                  widget.videoId,
+                                  video: widget.video,
+                                );
+                          } catch (_) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Không thể lưu vào danh sách phát.',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                      ),
+                    ),
+                    if (widget.onOpenPlaylist != null)
+                      IconButton(
+                        tooltip: 'Mở danh sách phát',
+                        icon: const Icon(Icons.playlist_play),
+                        onPressed: () {
+                          Navigator.pop(context);
+                          widget.onOpenPlaylist!(playlist);
+                        },
+                      ),
+                  ],
                 ),
               ListTile(
                 contentPadding: EdgeInsets.zero,

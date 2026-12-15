@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/innertube/models/playlist_detail.dart';
+import '../../../../core/innertube/models/user_playlist.dart';
 import '../../../../core/innertube/models/video_item.dart';
 import '../../player/presentation/watch_navigation.dart';
 import '../../player/providers/player_provider.dart';
@@ -21,6 +22,34 @@ class PlaylistScreen extends ConsumerWidget {
     this.onPlayAll,
     this.onShuffle,
   });
+
+  factory PlaylistScreen.local(
+    UserPlaylist list,
+    Map<String, VideoItem> history,
+  ) {
+    VideoItem? savedVideo(String id) => list.entries[id] ?? history[id];
+    final detail = PlaylistDetail(
+      id: list.id,
+      title: list.title,
+      author: 'Trên thiết bị',
+      thumbnailUrl: list.videoIds.isEmpty
+          ? null
+          : savedVideo(list.videoIds.first)?.thumbnailUrl,
+      videoCountText: '${list.videoCount} video',
+      videos: [
+        for (final id in list.videoIds)
+          savedVideo(id) ??
+              VideoItem(
+                id: id,
+                title: 'Video · $id',
+                author: '',
+                duration: '',
+                thumbnailUrl: '',
+              ),
+      ],
+    );
+    return PlaylistScreen(initialPlaylist: detail);
+  }
 
   void _openVideo(BuildContext context, WidgetRef ref, VideoItem video) {
     openWatch(context, ref, video);

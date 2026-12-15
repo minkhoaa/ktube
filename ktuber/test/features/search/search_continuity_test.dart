@@ -7,6 +7,7 @@ import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/search_filter.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/storage/search_history_store.dart';
+import 'package:ktuber/features/player/presentation/persistent_shell.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/search/presentation/search_screen.dart';
 import 'package:ktuber/features/search/providers/search_provider.dart';
@@ -85,6 +86,39 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 100));
   }
+
+  testWidgets('nested Back cancels a draft before leaving the Search route', (
+    t,
+  ) async {
+    client = _Results();
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          innertubeClientProvider.overrideWithValue(client),
+          searchHistoryStoreProvider.overrideWithValue(
+            MockSearchHistoryStore(),
+          ),
+        ],
+        child: const MaterialApp(
+          home: PersistentShell(tabs: [Text('home'), SizedBox(), SizedBox()]),
+        ),
+      ),
+    );
+    Navigator.of(
+      t.element(find.text('home')),
+    ).push(MaterialPageRoute<void>(builder: (_) => SearchScreen.session()));
+    await t.pumpAndSettle();
+    await submit(t, 'saved');
+    await t.pumpAndSettle();
+    await t.enterText(find.byType(TextField), 'draft');
+    await t.pumpAndSettle();
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('saved 0'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('home'), findsOneWidget);
+  });
 
   for (final q in ['ok', 'offline']) {
     testWidgets('Search shows $q while history save is pending', (t) async {

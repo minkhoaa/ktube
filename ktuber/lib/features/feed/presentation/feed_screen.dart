@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../../core/player/pip_controller.dart';
 import '../providers/feed_provider.dart';
+import '../../player/presentation/watch_navigation.dart';
 import '../../player/providers/player_provider.dart';
 import '../../search/presentation/search_screen.dart';
 import 'widgets/feed_skeleton.dart';
@@ -179,7 +180,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     try {
       await Navigator.of(
         context,
-      ).push(MaterialPageRoute<void>(builder: (_) => const SearchScreen()));
+      ).push(MaterialPageRoute<void>(builder: (_) => SearchScreen.session()));
     } finally {
       _isSearchOpen = false;
     }
@@ -367,8 +368,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                   onTap: () {
                     if (!_canInteractWithFeed) return;
                     _cancelIdlePrefetch();
-                    ref.read(playerProvider.notifier).playVideo(video);
-                    ref.read(playerExpandedProvider.notifier).state = true;
+                    openWatch(context, ref, video);
                   },
                 );
               },

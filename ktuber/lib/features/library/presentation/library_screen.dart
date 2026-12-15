@@ -1,7 +1,6 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../../core/innertube/models/playlist_detail.dart';
 import '../../../core/innertube/models/user_playlist.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -47,31 +46,13 @@ class LibraryScreen extends ConsumerWidget {
     VideoItem? savedVideo(UserPlaylist list, String id) => list.entries[id] ?? byId[id];
     VideoItem? cover(UserPlaylist list) =>
         list.videoIds.isEmpty ? null : savedVideo(list, list.videoIds.first);
-    void openList(UserPlaylist list) {
-      final detail = PlaylistDetail(
-        id: list.id,
-        title: list.title,
-        author: 'Trên thiết bị',
-        thumbnailUrl: cover(list)?.thumbnailUrl,
-        videoCountText: '${list.videoCount} video',
-        videos: [
-          for (final id in list.videoIds)
-            savedVideo(list, id) ??
-                VideoItem(
-                  id: id,
-                  title: 'Video · $id',
-                  author: '',
-                  duration: '',
-                  thumbnailUrl: '',
-                ),
-        ],
-      );
-      _push(context, PlaylistScreen(initialPlaylist: detail));
-    }
+    void openList(UserPlaylist list) =>
+        _push(context, PlaylistScreen.local(list, byId));
 
     void showAllLists() {
       showModalBottomSheet<void>(
         context: context,
+        useRootNavigator: true,
         useSafeArea: true,
         backgroundColor: const Color(0xff212121),
         showDragHandle: true,
@@ -135,7 +116,7 @@ class LibraryScreen extends ConsumerWidget {
           IconButton(
             icon: const Icon(Icons.search),
             tooltip: 'Tìm kiếm',
-            onPressed: () => _push(context, const SearchScreen()),
+            onPressed: () => _push(context, SearchScreen.session()),
           ),
           IconButton(
             icon: const Icon(Icons.settings_outlined),
@@ -147,7 +128,7 @@ class LibraryScreen extends ConsumerWidget {
       body: SafeArea(
         top: false,
         child: ListView(
-          padding: const EdgeInsets.only(bottom: 84),
+          padding: const EdgeInsets.only(bottom: 16),
           children: [
             const _Profile(),
             _Section(
@@ -288,8 +269,7 @@ class _Profile extends ConsumerWidget {
                     if (auth.isLoggedIn) {
                       ref.read(authProvider.notifier).logout();
                     } else if (ModalRoute.of(context)?.isCurrent != false) {
-                      Navigator.push(
-                        context,
+                      Navigator.of(context, rootNavigator: true).push(
                         MaterialPageRoute<bool>(
                           builder: (_) => const GoogleLoginWebView(),
                           fullscreenDialog: true,

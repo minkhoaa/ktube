@@ -23,6 +23,7 @@ class VideoMetadataSection extends StatelessWidget {
   final VoidCallback onPiP;
   final VoidCallback? onDownload;
   final VoidCallback? onChannelTap;
+  final VoidCallback? onSearch;
   final VoidCallback? onSetSleepTimer;
 
   const VideoMetadataSection({
@@ -46,6 +47,7 @@ class VideoMetadataSection extends StatelessWidget {
     required this.onPiP,
     this.onDownload,
     this.onChannelTap,
+    this.onSearch,
     this.onSetSleepTimer,
   });
 
@@ -114,11 +116,23 @@ class VideoMetadataSection extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               spacing: 5,
               children: [
-                Text(
-                  title,
-                  style: _titleStyle,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: _titleStyle,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (onSearch != null)
+                      IconButton(
+                        tooltip: 'Tìm kiếm',
+                        onPressed: onSearch,
+                        icon: const Icon(Icons.search, color: _primary),
+                      ),
+                  ],
                 ),
                 Row(
                   children: [

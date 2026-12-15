@@ -5,7 +5,6 @@ import '../../../core/theme/yt_theme.dart';
 import '../providers/player_provider.dart';
 import 'miniplayer_view.dart';
 import 'video_player_view.dart';
-import 'watch_navigation.dart';
 
 export '../providers/player_provider.dart'
     show activeTabIndexProvider, isShortsActiveProvider;
@@ -19,18 +18,78 @@ class PersistentShell extends ConsumerStatefulWidget {
   ConsumerState<PersistentShell> createState() => _PersistentShellState();
 }
 
-class _PersistentShellState extends ConsumerState<PersistentShell> {
-  final Set<int> _mountedTabs = <int>{};
+class _PersistentShellState extends ConsumerState<PersistentShell>
+    with SingleTickerProviderStateMixin {
+  final Set<int> _mountedTabs = {};
+  late final _navigators = List.generate(
+    widget.tabs.length,
+    (_) => GlobalKey<NavigatorState>(),
+  );
+  late final _expansion = AnimationController(
+    vsync: this,
+    value: ref.read(playerExpandedProvider) ? 1 : 0,
+    duration: const Duration(milliseconds: 240),
+  )..addStatusListener((_) => setState(() {}));
 
   @override
-  void initState() {
-    super.initState();
-    if (widget.tabs.isNotEmpty) {
-      final initialIndex = ref
-          .read(activeTabIndexProvider)
-          .clamp(0, widget.tabs.length - 1);
-      _mountedTabs.add(initialIndex);
+  void dispose() {
+    _expansion.dispose();
+    super.dispose();
+  }
+
+  void _dragWatch(double? distance) {
+    // Back can dismiss the player before the gesture ends.
+    if (!ref.read(playerExpandedProvider)) return;
+    if (distance != null) {
+      _expansion.value = 1 - distance / MediaQuery.sizeOf(context).height;
+    } else if (!_expansion.isCompleted) {
+      _expansion.animateTo(
+        1,
+        duration: YtTheme.dragReturn,
+        curve: Curves.easeOutCubic,
+      );
     }
+  }
+
+  void _collapse() => ref.read(playerExpandedProvider.notifier).state = false;
+
+  void _pushInActiveTab(Widget page) {
+    final index = ref.read(activeTabIndexProvider);
+    _navigators[index].currentState!.push(
+      MaterialPageRoute<void>(builder: (_) => page),
+    );
+  }
+
+  Widget _tab(int index, {required bool active, required bool covered}) {
+    final key = _navigators[index];
+    final interactive = active && !covered;
+    return Offstage(
+      key: ValueKey('shell_tab_$index'),
+      offstage: !active,
+      child: TickerMode(
+        enabled: interactive,
+        child: ExcludeFocus(
+          excluding: !interactive,
+          child: ExcludeSemantics(
+            excluding: !interactive,
+            child: NavigatorPopHandler<Object?>(
+              enabled: interactive,
+              // Disabled handlers also receive pop callbacks from other scopes.
+              onPopWithResult: interactive
+                  ? (_) => key.currentState?.maybePop()
+                  : null,
+              child: Navigator(
+                key: key,
+                onGenerateRoute: (settings) => MaterialPageRoute<void>(
+                  settings: settings,
+                  builder: (_) => widget.tabs[index],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   @override
@@ -47,144 +106,174 @@ class _PersistentShellState extends ConsumerState<PersistentShell> {
       }
     });
 
-    final isExpanded = ref.watch(playerExpandedProvider);
-    final ownsSurface = ref.watch(pushedWatchProvider.select((s) => s == null));
-    final isInPipMode = ref.watch(isInPipModeProvider);
+    ref.listen(playerExpandedProvider, (_, expanded) {
+      if (expanded) {
+        _expansion.animateTo(1, curve: Curves.easeOutCubic);
+      } else {
+        _expansion.animateBack(0, curve: Curves.easeOutCubic);
+      }
+    });
+    final expanded = ref.watch(playerExpandedProvider);
     final hasVideo = ref.watch(
       playerProvider.select((s) => s.currentVideo != null),
     );
-    final isPipVideoActive = isInPipMode && hasVideo;
-    final showFullPlayer = isExpanded || isPipVideoActive;
-    final showMiniplayer = hasVideo && ownsSurface && !showFullPlayer;
-    final rawIndex = ref.watch(activeTabIndexProvider);
-    final currentIndex = widget.tabs.isEmpty
-        ? 0
-        : rawIndex.clamp(0, widget.tabs.length - 1);
+    final pip = ref.watch(isInPipModeProvider) && hasVideo;
+    final covered = expanded || pip;
+    // Watch keeps the sole texture until the last frame of the reverse animation.
+    final watchVisible = covered || !_expansion.isDismissed;
+    final hidden = pip || _expansion.isCompleted;
+    final currentIndex = ref.watch(activeTabIndexProvider);
+    _mountedTabs.add(currentIndex);
 
-    if (widget.tabs.isNotEmpty) {
-      _mountedTabs.add(currentIndex);
-    }
+    final media = MediaQuery.of(context);
+    final miniHeight = hasVideo ? MiniplayerView.heightOf(context) : 0.0;
+    // Lift the dock with the keyboard unless it would crowd out the search bar.
+    final liftDock =
+        media.size.height - media.viewInsets.bottom >=
+        media.padding.top +
+            kToolbarHeight +
+            kBottomNavigationBarHeight +
+            miniHeight;
+
+    // The dock participates in layout, so all routes keep their bottom edge
+    // above it and their viewport stays the same size while Watch animates.
+    final dock = SlideTransition(
+      position: Tween(
+        begin: Offset.zero,
+        end: const Offset(0, 1),
+      ).animate(_expansion),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (hasVideo)
+            if (hidden)
+              SizedBox(height: miniHeight)
+            else
+              MiniplayerView(showSurface: !watchVisible),
+          _bottomBar(currentIndex),
+        ],
+      ),
+    );
+    final browser = Column(
+      children: [
+        Expanded(
+          child: MediaQuery(
+            data: media
+                .removePadding(removeBottom: true)
+                .removeViewInsets(removeBottom: liftDock),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                for (final i in _mountedTabs)
+                  _tab(i, active: i == currentIndex, covered: covered),
+              ],
+            ),
+          ),
+        ),
+        ExcludeFocus(excluding: covered, child: dock),
+        if (liftDock) SizedBox(height: media.viewInsets.bottom),
+      ],
+    );
 
     return PopScope(
-      canPop: !showFullPlayer,
+      canPop: !covered,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && isExpanded && !isPipVideoActive) {
-          ref.read(playerExpandedProvider.notifier).state = false;
-        }
+        if (!didPop && expanded && !pip) _collapse();
       },
       child: Scaffold(
+        resizeToAvoidBottomInset: false,
         body: Stack(
           fit: StackFit.expand,
           children: [
-            for (int i = 0; i < widget.tabs.length; i++)
-              if (_mountedTabs.contains(i))
-                Offstage(
-                  key: ValueKey('shell_tab_$i'),
-                  offstage: currentIndex != i || isPipVideoActive,
-                  child: TickerMode(
-                    enabled: currentIndex == i && !showFullPlayer,
-                    // Offstage hides pixels, not focus; the expanded player
-                    // also obscures the mounted tab's accessibility tree.
-                    child: ExcludeFocus(
-                      excluding: currentIndex != i || showFullPlayer,
-                      child: ExcludeSemantics(
-                        excluding: showFullPlayer,
-                        child: Padding(
-                          padding: EdgeInsets.only(
-                            bottom: i == 0 && showMiniplayer
-                                ? MiniplayerView.heightOf(context)
-                                : 0,
-                          ),
-                          child: widget.tabs[i],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-            // A pushed Watch owns the sole surface until its route returns.
-            // Otherwise MiniplayerView mounts Texture ONLY when
-            // collapsed (!showFullPlayer), while VideoPlayerView mounts Texture
-            // ONLY when expanded or in PiP (isVisible == true). At most ONE
-            // Texture(textureId) for the main slot is ever mounted in the tree.
-            if (showMiniplayer)
-              const Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: MiniplayerView(),
-              ),
-            if (hasVideo && ownsSurface)
-              Positioned.fill(
-                child: Offstage(
-                  offstage: !showFullPlayer,
-                  child: TickerMode(
-                    enabled: showFullPlayer,
-                    child: ExcludeFocus(
-                      excluding: !showFullPlayer,
-                      child: VideoPlayerView(
-                        isVisible: showFullPlayer,
-                        onCollapse: () {
-                          ref.read(playerExpandedProvider.notifier).state =
-                              false;
-                        },
-                      ),
+            Offstage(
+              offstage: hidden,
+              child: IgnorePointer(ignoring: covered, child: browser),
+            ),
+            if (hasVideo)
+              Offstage(
+                offstage: !watchVisible,
+                child: TickerMode(
+                  enabled: watchVisible,
+                  child: ExcludeFocus(
+                    excluding: !covered,
+                    child: IgnorePointer(
+                      ignoring: !covered,
+                      child: _watch(visible: watchVisible, pip: pip),
                     ),
                   ),
                 ),
               ),
           ],
         ),
-        bottomNavigationBar: showFullPlayer
-            ? null
-            : DecoratedBox(
-                position: DecorationPosition.foreground,
-                decoration: const BoxDecoration(
-                  border: Border(
-                    top: BorderSide(color: Color(0x1affffff), width: 0.5),
-                  ),
-                ),
-                child: SafeArea(
-                  top: false,
-                  bottom: false,
-                  child: BottomNavigationBar(
-                    elevation: 0,
-                    selectedFontSize: 10.5,
-                    unselectedFontSize: 10.5,
-                    selectedLabelStyle: YtTheme.navLabel,
-                    unselectedLabelStyle: YtTheme.navLabel,
-                    currentIndex: currentIndex,
-                    onTap: (index) {
-                      if (index == currentIndex) return;
-                      setState(() {
-                        _mountedTabs.add(index);
-                      });
-                      ref.read(activeTabIndexProvider.notifier).state = index;
-                    },
-                    backgroundColor: YtTheme.background,
-                    selectedItemColor: YtTheme.primaryText,
-                    unselectedItemColor: YtTheme.secondaryText,
-                    type: BottomNavigationBarType.fixed,
-                    items: const [
-                      BottomNavigationBarItem(
-                        icon: Icon(Icons.home_outlined),
-                        activeIcon: Icon(Icons.home),
-                        label: 'Trang chủ',
-                      ),
-                      BottomNavigationBarItem(
-                        icon: Icon(Icons.bolt_outlined),
-                        activeIcon: Icon(Icons.bolt),
-                        label: 'Shorts',
-                      ),
-                      BottomNavigationBarItem(
-                        icon: Icon(Icons.video_library_outlined),
-                        activeIcon: Icon(Icons.video_library),
-                        label: 'Thư viện',
-                      ),
-                    ],
-                  ),
-                ),
-              ),
       ),
     );
   }
+
+  Widget _watch({required bool visible, required bool pip}) {
+    final Animation<double> progress = pip
+        ? const AlwaysStoppedAnimation(1)
+        : _expansion;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: SlideTransition(
+        position: Tween(
+          begin: const Offset(0, 1),
+          end: Offset.zero,
+        ).animate(progress),
+        child: FadeTransition(
+          opacity: CurveTween(curve: const Interval(0, .22)).animate(progress),
+          child: VideoPlayerView(
+            isVisible: visible,
+            onCollapse: _collapse,
+            onBrowse: _pushInActiveTab,
+            onDrag: _dragWatch,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _bottomBar(int currentIndex) => DecoratedBox(
+    position: DecorationPosition.foreground,
+    decoration: const BoxDecoration(
+      border: Border(top: BorderSide(color: Color(0x1affffff), width: 0.5)),
+    ),
+    child: SafeArea(
+      top: false,
+      bottom: false,
+      child: BottomNavigationBar(
+        elevation: 0,
+        selectedFontSize: 10.5,
+        unselectedFontSize: 10.5,
+        selectedLabelStyle: YtTheme.navLabel,
+        unselectedLabelStyle: YtTheme.navLabel,
+        currentIndex: currentIndex,
+        onTap: (index) {
+          if (index == currentIndex) return;
+          ref.read(activeTabIndexProvider.notifier).state = index;
+        },
+        backgroundColor: YtTheme.background,
+        selectedItemColor: YtTheme.primaryText,
+        unselectedItemColor: YtTheme.secondaryText,
+        type: BottomNavigationBarType.fixed,
+        items: const [
+          BottomNavigationBarItem(
+            icon: Icon(Icons.home_outlined),
+            activeIcon: Icon(Icons.home),
+            label: 'Trang chủ',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.bolt_outlined),
+            activeIcon: Icon(Icons.bolt),
+            label: 'Shorts',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.video_library_outlined),
+            activeIcon: Icon(Icons.video_library),
+            label: 'Thư viện',
+          ),
+        ],
+      ),
+    ),
+  );
 }

@@ -11,6 +11,12 @@ import 'widgets/search_history_view.dart';
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
 
+  // Multiple tabs and Watch can each have a live Search route.
+  static Widget session() => ProviderScope(
+    overrides: [searchProvider.overrideWith(SearchNotifier.new)],
+    child: const SearchScreen(),
+  );
+
   @override
   ConsumerState<SearchScreen> createState() => _SearchScreenState();
 }
@@ -18,28 +24,7 @@ class SearchScreen extends ConsumerStatefulWidget {
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
   final FocusNode _focusNode = FocusNode();
-  bool _needsSessionReset = false;
   PageStorageBucket _resultPosition = PageStorageBucket();
-
-  @override
-  void initState() {
-    super.initState();
-    final existing = ref.read(searchProvider);
-    if (existing.query.isNotEmpty ||
-        !existing.showSuggestions ||
-        existing.hasSearched ||
-        existing.results.isNotEmpty ||
-        existing.filter.hasActiveFilters ||
-        existing.isLoading ||
-        existing.error != null) {
-      _needsSessionReset = true;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        _needsSessionReset = false;
-        ref.read(searchProvider.notifier).clear();
-      });
-    }
-  }
 
   @override
   void dispose() {
@@ -51,21 +36,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   // Focus alone can be Tab traversal. Only an explicit tap or an actual
   // edit should replace results and cancel any pending search.
   void _handleSearchBarTap() {
-    if (_needsSessionReset) return;
     if (!ref.read(searchProvider).showSuggestions) {
       ref.read(searchProvider.notifier).enterEditingMode(_controller.text);
       _focusNode.requestFocus();
     }
-  }
-
-  bool _canCancelEditing(
-    SearchState searchState,
-    bool effectiveShowSuggestions,
-  ) {
-    return !_needsSessionReset &&
-        effectiveShowSuggestions &&
-        searchState.hasSearched &&
-        searchState.submittedQuery.isNotEmpty;
   }
 
   void _cancelEditingToResults() {
@@ -115,6 +89,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
@@ -308,16 +283,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       if (loading) _resultPosition = PageStorageBucket();
     });
     final searchState = ref.watch(searchProvider);
-    final effectiveShowSuggestions = _needsSessionReset
-        ? true
-        : searchState.showSuggestions;
-    final effectiveSuggestionsState = _needsSessionReset
-        ? SearchState(history: searchState.history)
-        : searchState;
-    final canCancelEditing = _canCancelEditing(
-      searchState,
-      effectiveShowSuggestions,
-    );
+    final canCancelEditing =
+        searchState.showSuggestions &&
+        searchState.hasSearched &&
+        searchState.submittedQuery.isNotEmpty;
 
     return PopScope(
       canPop: !canCancelEditing,
@@ -349,7 +318,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             },
           ),
           title: Padding(
-            padding: EdgeInsets.only(right: effectiveShowSuggestions ? 12 : 4),
+            padding: EdgeInsets.only(
+              right: searchState.showSuggestions ? 12 : 4,
+            ),
             child: Container(
               constraints: const BoxConstraints(minHeight: 38),
               decoration: BoxDecoration(
@@ -408,7 +379,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
           ),
           actions: [
-            if (!effectiveShowSuggestions)
+            if (!searchState.showSuggestions)
               IconButton(
                 key: const ValueKey('search_filter_button'),
                 tooltip: searchState.filter.hasActiveFilters
@@ -440,8 +411,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         ),
         body: SafeArea(
           top: false,
-          child: effectiveShowSuggestions
-              ? _buildSuggestionsBody(effectiveSuggestionsState)
+          child: searchState.showSuggestions
+              ? _buildSuggestionsBody(searchState)
               : LayoutBuilder(
                   builder: (context, bounds) {
                     // During IME dismissal the available landscape height can

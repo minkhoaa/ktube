@@ -48,6 +48,7 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
   Future<void> _allChannels(List<SubscribedChannel> channels) async {
     final chosen = await showModalBottomSheet<SubscribedChannel>(
       context: context,
+      useRootNavigator: true,
       useSafeArea: true,
       showDragHandle: true,
       backgroundColor: const Color(0xff212121),
@@ -177,8 +178,10 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                                     false) {
                                   return;
                                 }
-                                final success = await Navigator.push(
+                                final success = await Navigator.of(
                                   context,
+                                  rootNavigator: true,
+                                ).push(
                                   MaterialPageRoute<bool>(
                                     builder: (_) => const GoogleLoginWebView(),
                                     fullscreenDialog: true,

@@ -1,4 +1,5 @@
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,9 +11,12 @@ import '../../../../core/player/player_state.dart';
 import '../../channel/presentation/channel_screen.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
+import '../../history/providers/history_provider.dart';
 import '../../library/providers/downloads_provider.dart';
+import '../../playlist/presentation/playlist_screen.dart';
 import '../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 import '../../playlist/providers/user_playlists_provider.dart';
+import '../../search/presentation/search_screen.dart';
 import '../../settings/providers/settings_provider.dart';
 import '../../subscriptions/providers/subscriptions_provider.dart';
 import '../providers/player_provider.dart';
@@ -45,6 +49,11 @@ Future<void> _enterPip(BuildContext context, WidgetRef ref) async {
 
 class VideoPlayerView extends ConsumerStatefulWidget {
   final VoidCallback onCollapse;
+  /// Pushes a browsing page into the selected tab, not the root Navigator.
+  final ValueChanged<Widget>? onBrowse;
+
+  /// Downward travel in pixels, or null to spring back.
+  final ValueChanged<double?>? onDrag;
 
   /// When false (kept mounted offstage inside PersistentShell while collapsed
   /// to Miniplayer), high-frequency seekbar/caption listeners are suspended AND
@@ -55,6 +64,8 @@ class VideoPlayerView extends ConsumerStatefulWidget {
   const VideoPlayerView({
     super.key,
     required this.onCollapse,
+    this.onBrowse,
+    this.onDrag,
     this.isVisible = true,
   });
 
@@ -69,6 +80,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
   final Map<String, bool> _pendingLikes = {};
 
   bool _isFullscreen = false;
+  double _drag = 0;
   String? _lastVideoId;
 
   @override
@@ -110,6 +122,15 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
       _toggleFullscreen();
     }
     widget.onCollapse();
+  }
+
+  void _browse(Widget page) {
+    _handleCollapse();
+    if (widget.onBrowse != null) {
+      widget.onBrowse!(page);
+    } else {
+      Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+    }
   }
 
   String? _formatTelemetrySummary(Map<String, dynamic>? telemetry) {
@@ -665,7 +686,27 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
       color: const Color(0xFF0F0F0F),
       child: SafeArea(
         child: _WatchBody(
-          viewport: videoSurface,
+          viewport: Listener(
+            onPointerCancel: (_) => _drag = 0,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              dragStartBehavior: DragStartBehavior.down,
+              onVerticalDragStart: (_) => _drag = 0,
+              onVerticalDragUpdate: (details) {
+                _drag = (_drag + details.delta.dy).clamp(0.0, double.infinity);
+                widget.onDrag?.call(_drag);
+              },
+              onVerticalDragCancel: () => widget.onDrag?.call(null),
+              onVerticalDragEnd: (details) {
+                if (_drag >= 100 || (details.primaryVelocity ?? 0) > 600) {
+                  _handleCollapse();
+                } else {
+                  widget.onDrag?.call(null);
+                }
+              },
+              child: videoSurface,
+            ),
+          ),
           children: [
             if (video != null)
               Expanded(
@@ -675,11 +716,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                     // Video Metadata & Action Buttons
                     SliverToBoxAdapter(
                       child: VideoMetadataSection(
+                        onSearch: () => _browse(SearchScreen.session()),
                         onChannelTap: () {
-                          final channelId =
-                              watchNext?.channelId.isNotEmpty == true
-                              ? watchNext!.channelId
-                              : video.channelId;
+                          final channelId = resolvedChannelId;
                           if (channelId == null || channelId.isEmpty) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
@@ -688,12 +727,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                             );
                             return;
                           }
-                          Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) =>
-                                  ChannelScreen(channelId: channelId),
-                            ),
-                          );
+                          _browse(ChannelScreen(channelId: channelId));
                         },
                         title: watchNext?.title.isNotEmpty == true
                             ? watchNext!.title
@@ -724,7 +758,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                           } catch (_) {
                             if (context.mounted) {
                               ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(content: Text('Không thể lưu lượt thích.')),
+                                const SnackBar(
+                                  content: Text('Không thể lưu lượt thích.'),
+                                ),
                               );
                             }
                           } finally {
@@ -754,8 +790,20 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                             context: context,
                             backgroundColor: Colors.transparent,
                             isScrollControlled: true,
-                            builder: (_) =>
-                                SaveToPlaylistBottomSheet(videoId: video.id, video: video),
+                            builder: (_) => SaveToPlaylistBottomSheet(
+                              videoId: video.id,
+                              video: video,
+                              onOpenPlaylist: (list) {
+                                if (!mounted) return;
+                                final history = ref.read(historyProvider).items;
+                                _browse(
+                                  PlaylistScreen.local(list, {
+                                    for (final item in history)
+                                      item.video.id: item.video,
+                                  }),
+                                );
+                              },
+                            ),
                           );
                         },
                         onSubscribe: () {

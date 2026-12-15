@@ -11,6 +11,9 @@ import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/core/storage/downloads_store.dart';
 import 'package:ktuber/features/library/presentation/downloads_screen.dart';
 import 'package:ktuber/features/player/presentation/widgets/download_quality_dialog.dart';
+import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
+import 'package:ktuber/features/player/presentation/persistent_shell.dart';
+import 'package:ktuber/features/player/presentation/video_player_view.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 
 class MockDownloadsStore implements DownloadsStore {
@@ -355,19 +358,25 @@ void main() {
           playerProvider.overrideWith((ref) => spyNotifier),
         ],
         child: MaterialApp(
-          home: Builder(
-            builder: (context) => Scaffold(
-              body: ElevatedButton(
-                onPressed: () {
-                  Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => const DownloadsScreen(),
-                    ),
-                  );
-                },
-                child: const Text('Open Downloads'),
+          home: PersistentShell(
+            tabs: [
+              Builder(
+                builder: (context) => Scaffold(
+                  body: ElevatedButton(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const DownloadsScreen(),
+                        ),
+                      );
+                    },
+                    child: const Text('Open Downloads'),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(),
+              const SizedBox(),
+            ],
           ),
         ),
       ),
@@ -389,13 +398,14 @@ void main() {
       media.path,
     );
     expect(container.read(playerExpandedProvider), isTrue);
-    // The Watch route covers Downloads until Back, preserving its list.
+    expect(find.byType(VideoPlayerView), findsOneWidget);
     expect(find.byType(DownloadsScreen), findsNothing);
     expect(find.text('Open Downloads'), findsNothing);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.byType(DownloadsScreen), findsOneWidget);
-    expect(find.text('Offline Video Ready'), findsOneWidget);
+    expect(find.byType(MiniplayerView).hitTestable(), findsOneWidget);
+    expect(find.widgetWithText(DownloadsScreen, 'Offline Video Ready'), findsOneWidget);
     expect(container.read(playerExpandedProvider), isFalse);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

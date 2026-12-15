@@ -7,7 +7,9 @@ import '../../../core/theme/yt_theme.dart';
 import '../providers/player_provider.dart';
 
 class MiniplayerView extends ConsumerWidget {
-  const MiniplayerView({super.key});
+  const MiniplayerView({super.key, this.showSurface = true});
+
+  final bool showSurface;
 
   static double heightOf(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
@@ -35,7 +37,10 @@ class MiniplayerView extends ConsumerWidget {
     );
     final videoWidth = ref.watch(playerProvider.select((s) => s.videoWidth));
     final videoHeight = ref.watch(playerProvider.select((s) => s.videoHeight));
-    final showTexture = !isExpanded && textureId != null;
+    final showTexture = showSurface && !isExpanded && textureId != null;
+    final next = ref.watch(
+      playerProvider.select((s) => s.watchNextData?.relatedVideos.firstOrNull),
+    );
 
     void expand() => ref.read(playerExpandedProvider.notifier).state = true;
     void close() {
@@ -61,10 +66,9 @@ class MiniplayerView extends ConsumerWidget {
             bottom: false,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                // Measure inside SafeArea. Reserve both controls, then let
-                // metadata have at least half the remaining narrow viewport.
-                final content = constraints.maxWidth - 2 * 44 - 10;
-                final posterWidth = (content / 2).clamp(0.0, 106.0);
+                // Shrink the poster before sacrificing the title or touch targets.
+                final content = constraints.maxWidth - 3 * 44 - 10;
+                final posterWidth = (content - 64).clamp(0.0, 106.0);
                 return _MiniBar(
                   height: height,
                   onExpand: expand,
@@ -177,6 +181,18 @@ class MiniplayerView extends ConsumerWidget {
                       SizedBox.square(
                         dimension: 44,
                         child: IconButton(
+                          onPressed: next == null
+                              ? null
+                              : () => ref
+                                    .read(playerProvider.notifier)
+                                    .playVideo(next),
+                          tooltip: 'Video tiếp theo',
+                          icon: const Icon(Icons.skip_next_rounded),
+                        ),
+                      ),
+                      SizedBox.square(
+                        dimension: 44,
+                        child: IconButton(
                           onPressed: close,
                           tooltip: 'Đóng trình phát',
                           icon: const Icon(
@@ -256,7 +272,7 @@ class _MiniProgress extends ConsumerWidget {
 }
 
 // Keep one surface mounted while tracking the finger. Only change the
-// playback route once the gesture commits, never during a cancelled drag.
+// player state once the gesture commits, never during a cancelled drag.
 class _SwipeMiniplayer extends StatefulWidget {
   const _SwipeMiniplayer({
     super.key,
@@ -318,7 +334,7 @@ class _SwipeMiniplayerState extends State<_SwipeMiniplayer>
         },
         onVerticalDragUpdate: (details) {
           _travel += details.delta.dy;
-          _offset.value = (_travel * 0.4).clamp(-22.0, 22.0);
+          _offset.value = _travel / (1 + _travel.abs() / 48);
         },
         onVerticalDragCancel: _settle,
         onVerticalDragEnd: _finish,

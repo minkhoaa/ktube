@@ -241,7 +241,7 @@ void main() {
         // 2. Expanded (isExpanded == true): VideoPlayerView mounts Texture(11),
         //    MiniplayerView is unmounted -> strictly 1 total!
         container.read(playerExpandedProvider.notifier).state = true;
-        await tester.pump();
+        await tester.pumpAndSettle();
 
         expect(find.byType(MiniplayerView, skipOffstage: false), findsNothing);
         expect(
@@ -255,7 +255,7 @@ void main() {
 
         // 3. Collapse again -> back to MiniplayerView only (still strictly 1 total!)
         container.read(playerExpandedProvider.notifier).state = false;
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(find.byType(Texture, skipOffstage: false), findsOneWidget);
         expect(
           find.descendant(

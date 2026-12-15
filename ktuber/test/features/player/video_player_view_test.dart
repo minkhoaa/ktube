@@ -168,6 +168,7 @@ Future<void> _watch(
   WidgetTester tester,
   _Player player, {
   _Comments? client,
+  VoidCallback? onCollapse,
 }) async {
   tester.view.physicalSize = const Size(400, 800);
   tester.view.devicePixelRatio = 1;
@@ -181,7 +182,7 @@ Future<void> _watch(
         pipControllerProvider.overrideWithValue(_Pip()),
       ],
       child: MaterialApp(
-        home: Scaffold(body: VideoPlayerView(onCollapse: () {})),
+        home: Scaffold(body: VideoPlayerView(onCollapse: onCollapse ?? () {})),
       ),
     ),
   );
@@ -189,6 +190,21 @@ Future<void> _watch(
 }
 
 void main() {
+  testWidgets('only a non-fullscreen video accepts a short downward fling', (
+    tester,
+  ) async {
+    var collapses = 0;
+    await _watch(tester, _Player(), onCollapse: () => collapses++);
+    final video = find.byType(PlayerControlsOverlay);
+    await tester.fling(video, const Offset(0, 70), 1200);
+    await tester.pumpAndSettle();
+    expect(collapses, 1);
+    await tester.tap(find.byIcon(Icons.fullscreen_rounded));
+    await tester.pumpAndSettle();
+    await tester.drag(video, const Offset(0, 150));
+    await tester.pumpAndSettle();
+    expect(collapses, 1);
+  });
   testWidgets(
     'Watch reuses pending comments only for the same video and ignores late A after B',
     (tester) async {

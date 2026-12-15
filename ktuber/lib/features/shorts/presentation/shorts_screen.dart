@@ -119,7 +119,7 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
     }
   }
 
-  Future<void> _openSearch() => _openPage(const SearchScreen());
+  Future<void> _openSearch() => _openPage(SearchScreen.session());
   Future<void> _openPage(Widget page) async {
     if (_isSearchOpen || ModalRoute.of(context)?.isCurrent == false) return;
     final intent = ++_intent;
@@ -274,6 +274,7 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
                   .loadInitialComments(watchNext.commentContinuationToken!);
               showModalBottomSheet(
                 context: context,
+                useRootNavigator: true,
                 isScrollControlled: true,
                 backgroundColor: Colors.transparent,
                 builder: (ctx) {
@@ -336,7 +337,8 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
         _lastActiveTab = currentTab;
         _lastExpanded = currentExpanded;
         _lastInPip = currentInPip;
-        if (next && _isSearchOpen) {
+        if (next &&
+            (_isSearchOpen || ModalRoute.of(context)?.isCurrent == false)) {
           return;
         }
         ref
@@ -351,114 +353,103 @@ class _ShortsScreenState extends ConsumerState<ShortsScreen> {
     final item = index >= 0 && index < shortsState.items.length
         ? shortsState.items[index]
         : null;
-    final hasMiniPlayer =
-        ref.exists(playerProvider) &&
-        ref.watch(playerProvider.select((p) => p.currentVideo != null));
-    final scaler = MediaQuery.textScalerOf(context);
-    // Match MiniplayerView, including large-text growth above its 60dp base.
-    final miniHeight = ((scaler.scale(13.5) + scaler.scale(12)) * 1.2 + 10)
-        .ceilToDouble()
-        .clamp(60.0, double.infinity);
     const shadow = [
       Shadow(color: Colors.black87, blurRadius: 4, offset: Offset(0, 1)),
     ];
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Padding(
-        padding: EdgeInsets.only(bottom: hasMiniPlayer ? miniHeight : 0),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            _buildContent(context, shortsState),
-            if (item != null &&
-                shortsState.isFirstFrameRendered &&
-                shortsState.activeVideoId == item.videoId)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: MediaQuery.paddingOf(context).bottom,
-                child: _ShortProgress(videoId: item.videoId),
-              ),
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          _buildContent(context, shortsState),
+          if (item != null &&
+              shortsState.isFirstFrameRendered &&
+              shortsState.activeVideoId == item.videoId)
             Positioned(
-              top: 0,
-              right: 0,
               left: 0,
-              child: SafeArea(
-                bottom: false,
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 6, 4, 0),
-                  child: Row(
-                    children: [
-                      const Expanded(
-                        child: Text(
-                          'Shorts',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                            shadows: shadow,
-                          ),
+              right: 0,
+              bottom: MediaQuery.paddingOf(context).bottom,
+              child: _ShortProgress(videoId: item.videoId),
+            ),
+          Positioned(
+            top: 0,
+            right: 0,
+            left: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 6, 4, 0),
+                child: Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Shorts',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.bold,
+                          color: Colors.white,
+                          shadows: shadow,
                         ),
                       ),
+                    ),
+                    SizedBox.square(
+                      dimension: 44,
+                      child: IconButton(
+                        key: const ValueKey('shorts_search_button'),
+                        icon: const Icon(
+                          Icons.search,
+                          color: Colors.white,
+                          shadows: shadow,
+                        ),
+                        tooltip: 'Tìm kiếm',
+                        onPressed: _openSearch,
+                      ),
+                    ),
+                    if (item != null)
                       SizedBox.square(
                         dimension: 44,
-                        child: IconButton(
-                          key: const ValueKey('shorts_search_button'),
+                        child: PopupMenuButton<String>(
+                          tooltip: 'Tùy chọn Shorts',
+                          color: const Color(0xff212121),
                           icon: const Icon(
-                            Icons.search,
+                            Icons.more_vert,
                             color: Colors.white,
                             shadows: shadow,
                           ),
-                          tooltip: 'Tìm kiếm',
-                          onPressed: _openSearch,
+                          onSelected: (action) {
+                            if (!_isOnCard(item)) return;
+                            if (action == 'copy') {
+                              _share(item);
+                            } else {
+                              _openChannel(item);
+                            }
+                          },
+                          itemBuilder: (_) => const [
+                            PopupMenuItem(
+                              value: 'copy',
+                              child: Text(
+                                'Sao chép liên kết',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                            ),
+                            PopupMenuItem(
+                              value: 'channel',
+                              child: Text(
+                                'Mở kênh',
+                                style: TextStyle(color: Colors.white),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      if (item != null)
-                        SizedBox.square(
-                          dimension: 44,
-                          child: PopupMenuButton<String>(
-                            tooltip: 'Tùy chọn Shorts',
-                            color: const Color(0xff212121),
-                            icon: const Icon(
-                              Icons.more_vert,
-                              color: Colors.white,
-                              shadows: shadow,
-                            ),
-                            onSelected: (action) {
-                              if (!_isOnCard(item)) return;
-                              if (action == 'copy') {
-                                _share(item);
-                              } else {
-                                _openChannel(item);
-                              }
-                            },
-                            itemBuilder: (_) => const [
-                              PopupMenuItem(
-                                value: 'copy',
-                                child: Text(
-                                  'Sao chép liên kết',
-                                  style: TextStyle(color: Colors.white),
-                                ),
-                              ),
-                              PopupMenuItem(
-                                value: 'channel',
-                                child: Text(
-                                  'Mở kênh',
-                                  style: TextStyle(color: Colors.white),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }

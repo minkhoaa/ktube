@@ -102,7 +102,7 @@ void main() {
 
         // Expand player & tap PiP action button -> sends exact 1080x1920
         container.read(playerExpandedProvider.notifier).state = true;
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(container.read(isInPipModeProvider), isFalse);
         expect(container.read(playerExpandedProvider), isTrue);
         expect(find.byType(VideoPlayerView), findsOneWidget);
@@ -136,7 +136,7 @@ void main() {
 
         // Collapse to Miniplayer so we also verify entering PiP from collapsed state hides BottomNav + Miniplayer
         container.read(playerExpandedProvider.notifier).state = false;
-        await tester.pump();
+        await tester.pumpAndSettle();
         expect(find.byType(BottomNavigationBar), findsOneWidget);
         expect(find.byType(MiniplayerView), findsOneWidget);
 
@@ -636,38 +636,44 @@ void main() {
             ...extraOverrides,
           ],
           child: MaterialApp(
-            home: Builder(
-              builder: (context) => Scaffold(
-                body: ElevatedButton(
-                  onPressed: () {
-                    if (pushTwoLevels) {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (ctx2) => Scaffold(
-                            body: ElevatedButton(
-                              onPressed: () {
-                                Navigator.of(ctx2).push(
-                                  MaterialPageRoute<void>(
-                                    builder: (_) => buildScreen(),
-                                  ),
-                                );
-                              },
-                              child: const Text('Push Nested'),
+            home: PersistentShell(
+              tabs: [
+                Builder(
+                  builder: (context) => Scaffold(
+                    body: ElevatedButton(
+                      onPressed: () {
+                        if (pushTwoLevels) {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (ctx2) => Scaffold(
+                                body: ElevatedButton(
+                                  onPressed: () {
+                                    Navigator.of(ctx2).push(
+                                      MaterialPageRoute<void>(
+                                        builder: (_) => buildScreen(),
+                                      ),
+                                    );
+                                  },
+                                  child: const Text('Push Nested'),
+                                ),
+                              ),
                             ),
-                          ),
-                        ),
-                      );
-                    } else {
-                      Navigator.of(context).push(
-                        MaterialPageRoute<void>(
-                          builder: (_) => buildScreen(),
-                        ),
-                      );
-                    }
-                  },
-                  child: const Text('Root Shell'),
+                          );
+                        } else {
+                          Navigator.of(context).push(
+                            MaterialPageRoute<void>(
+                              builder: (_) => buildScreen(),
+                            ),
+                          );
+                        }
+                      },
+                      child: const Text('Root Shell'),
+                    ),
+                  ),
                 ),
-              ),
+                const SizedBox(),
+                const SizedBox(),
+              ],
             ),
           ),
         ),
@@ -689,6 +695,8 @@ void main() {
       );
       expect(container.read(playerExpandedProvider), isFalse);
 
+      await tester.ensureVisible(find.text(tapText));
+      await tester.pumpAndSettle();
       final source = tester.element(find.text(tapText));
       await tester.tap(find.text(tapText));
       await tester.pumpAndSettle();
@@ -699,8 +707,12 @@ void main() {
       expect(find.text('Root Shell'), findsNothing);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text(tapText), findsOneWidget);
-      expect(tester.element(find.text(tapText)), same(source));
+      expect(find.byType(MiniplayerView).hitTestable(), findsOneWidget);
+      final original = find.descendant(
+        of: find.byKey(const ValueKey('shell_tab_0')),
+        matching: find.text(tapText),
+      );
+      expect(tester.element(original), same(source));
       expect(container.read(playerExpandedProvider), isFalse);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();

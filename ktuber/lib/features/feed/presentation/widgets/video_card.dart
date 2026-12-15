@@ -39,6 +39,7 @@ class VideoCard extends StatelessWidget {
   static Future<void> showActions(BuildContext context, VideoItem video) async {
     final action = await showModalBottomSheet<_Action>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: const Color(0xFF212121),
@@ -82,6 +83,7 @@ class VideoCard extends StatelessWidget {
       case _Action.save:
         await showModalBottomSheet<void>(
           context: context,
+          useRootNavigator: true,
           isScrollControlled: true,
           useSafeArea: true,
           backgroundColor: Colors.transparent,
@@ -90,6 +92,7 @@ class VideoCard extends StatelessWidget {
       case _Action.download:
         await showModalBottomSheet<void>(
           context: context,
+          useRootNavigator: true,
           isScrollControlled: true,
           useSafeArea: true,
           backgroundColor: const Color(0xFF212121),

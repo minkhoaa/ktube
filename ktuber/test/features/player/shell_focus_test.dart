@@ -71,6 +71,46 @@ Future<BuildContext?> _tab(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets(
+    'Watch follows a drag, snaps back or minimizes with one texture',
+    (t) async {
+      final state = await _shell(t);
+      final surface = find.byType(PlayerControlsOverlay);
+      final texture = find.byType(Texture, skipOffstage: false);
+      await t.tap(find.byType(MiniplayerView));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(texture, findsOneWidget);
+      expect(t.getTopLeft(surface).dy, greaterThan(0));
+      await t.pumpAndSettle();
+
+      final finger = await t.startGesture(t.getCenter(surface));
+      await finger.moveBy(const Offset(0, 60));
+      await t.pump();
+      expect(t.getTopLeft(surface).dy, closeTo(60, 1));
+      expect(texture, findsOneWidget);
+      await finger.up();
+      await t.pumpAndSettle();
+      expect(t.getTopLeft(surface).dy, 0);
+      expect(state.read(playerExpandedProvider), isTrue);
+
+      await t.drag(surface, const Offset(0, 140));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 100));
+      expect(texture, findsOneWidget);
+      expect(
+        find.descendant(of: find.byType(VideoPlayerView), matching: texture),
+        findsOneWidget,
+      );
+      await t.pumpAndSettle();
+      expect(state.read(playerExpandedProvider), isFalse);
+      expect(
+        find.descendant(of: find.byType(MiniplayerView), matching: texture),
+        findsOneWidget,
+      );
+      expect(texture, findsOneWidget);
+    },
+  );
   testWidgets('tab traversal skips the offstage player and inactive tabs', (
     t,
   ) async {
