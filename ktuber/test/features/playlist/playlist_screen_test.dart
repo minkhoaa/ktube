@@ -38,7 +38,7 @@ void main() {
 
     expect(find.text('Top Hits 2026'), findsWidgets);
     expect(find.text('Phát tất cả'), findsOneWidget);
-    expect(find.text('Phát xáo trộn'), findsOneWidget);
+    expect(find.text('Trộn bài'), findsOneWidget);
     expect(find.byType(PlaylistItemTile), findsOneWidget);
 
     await tester.tap(find.text('Phát tất cả'));

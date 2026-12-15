@@ -2,51 +2,49 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/cipher/cipher_engine.dart';
 
 void main() {
-  test('CipherEngine decrypts signature and de-throttles n-param correctly', () async {
+  test('CipherEngine leaves URLs untouched when unconfigured (no mock corruption)', () async {
     final engine = CipherEngine();
-    
-    // Mock base.js script with sample transform functions
-    const mockBaseJs = '''
-      var testActions = {
-        reverse: function(a) { a.reverse(); },
-        splice: function(a, b) { a.splice(0, b); },
-        swap: function(a, b) { var c = a[0]; a[0] = a[b % a.length]; a[b % a.length] = c; }
-      };
-      function decipher(a) {
-        a = a.split("");
-        testActions.reverse(a);
-        testActions.splice(a, 2);
-        testActions.swap(a, 3);
-        return a.join("");
-      }
-      function deThrottle(n) {
-        return n.split("").reverse().join("");
-      }
-    ''';
-    
-    await engine.initialize(mockBaseJsContent: mockBaseJs);
-    
-    final deciphered = engine.decipherSignature('abcdefghij');
-    expect(deciphered.isNotEmpty, isTrue);
-    expect(deciphered, isNot(equals('abcdefghij')));
-    
-    final deThrottled = engine.deThrottleNParam('inputNParam123');
-    expect(deThrottled, equals('321maraPNtupni'));
+    expect(engine.isReady, isFalse);
+
+    const directUrl =
+        'https://rr2---sn.googlevideo.com/videoplayback?expire=1900000000&n=abc123&itag=251';
+    expect(await engine.resolveStreamUrl(directUrl), equals(directUrl));
+    expect(engine.decipherSignature('raw_sig'), equals('raw_sig'));
+    expect(engine.deThrottleNParam('abc123'), equals('abc123'));
   });
 
-  test('CipherEngine resolves complete stream url with s and n parameters', () async {
+  test('CipherEngine transforms signature and n-param via injected pure-Dart transforms', () async {
     final engine = CipherEngine();
-    const mockBaseJs = '''
-      function decipher(a) { return "decrypted_" + a; }
-      function deThrottle(n) { return "fast_" + n; }
-    ''';
-    await engine.initialize(mockBaseJsContent: mockBaseJs);
-    
-    const testUrl = 'https://googlevideo.com/videoplayback?expire=123&s=test_sig&n=slow_token&sp=sig';
-    final resolvedUrl = await engine.resolveStreamUrl(testUrl);
-    
-    expect(resolvedUrl, contains('sig=decrypted_test_sig'));
-    expect(resolvedUrl, contains('n=fast_slow_token'));
-    expect(resolvedUrl, isNot(contains('s=test_sig')));
+    await engine.initialize(
+      signatureDecipherer: (s) => s.split('').reversed.join(),
+      nParamSolver: (n) => '${n}_solved',
+    );
+    expect(engine.isReady, isTrue);
+
+    expect(engine.decipherSignature('abcd'), equals('dcba'));
+    expect(engine.deThrottleNParam('token1'), equals('token1_solved'));
+
+    const cipheredUrl =
+        'https://googlevideo.com/videoplayback?expire=123&s=abcd&sp=sig&n=token1';
+    final resolved = await engine.resolveStreamUrl(cipheredUrl);
+    expect(resolved, contains('sig=dcba'));
+    expect(resolved, contains('n=token1_solved'));
+    expect(resolved, isNot(contains('s=abcd')));
+    expect(resolved, isNot(contains('sp=sig')));
+
+    engine.dispose();
+    expect(engine.isReady, isFalse);
+  });
+
+  test('CipherEngine unpacks encoded signatureCipher query strings', () async {
+    final engine = CipherEngine(
+      signatureDecipherer: (s) => 'dec_$s',
+    );
+    const signatureCipher =
+        's=xyz987&sp=sig&url=https%3A%2F%2Fgooglevideo.com%2Fvideoplayback%3Fitag%3D140';
+    final resolved = await engine.resolveStreamUrl(signatureCipher);
+    expect(resolved, startsWith('https://googlevideo.com/videoplayback?'));
+    expect(resolved, contains('itag=140'));
+    expect(resolved, contains('sig=dec_xyz987'));
   });
 }

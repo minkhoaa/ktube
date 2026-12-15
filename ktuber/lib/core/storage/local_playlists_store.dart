@@ -61,10 +61,12 @@ class JsonPlaylistsStore implements LocalPlaylistsStore {
       }
     } catch (_) {}
     _cache ??= _defaults();
-    if (!_cache!.any((playlist) => playlist.id == 'watch_later'))
+    if (!_cache!.any((playlist) => playlist.id == 'watch_later')) {
       _cache!.insert(0, _defaults()[0]);
-    if (!_cache!.any((playlist) => playlist.id == 'liked_videos'))
+    }
+    if (!_cache!.any((playlist) => playlist.id == 'liked_videos')) {
       _cache!.insert(1, _defaults()[1]);
+    }
     await _save();
     return List.unmodifiable(_cache!);
   }
@@ -94,8 +96,9 @@ class JsonPlaylistsStore implements LocalPlaylistsStore {
   @override
   Future<UserPlaylist> createPlaylist(String title) async {
     final normalizedTitle = title.trim();
-    if (normalizedTitle.isEmpty)
+    if (normalizedTitle.isEmpty) {
       throw ArgumentError('Playlist title cannot be empty');
+    }
     await getAllPlaylists();
     final playlist = UserPlaylist(
       id: 'playlist_${DateTime.now().microsecondsSinceEpoch}',

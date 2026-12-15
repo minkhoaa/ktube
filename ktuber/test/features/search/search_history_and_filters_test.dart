@@ -5,10 +5,9 @@ import 'package:ktuber/core/innertube/models/search_filter.dart';
 import 'package:ktuber/core/storage/search_history_store.dart';
 import 'package:ktuber/features/search/presentation/search_screen.dart';
 import 'package:ktuber/features/search/presentation/widgets/search_filter_bottom_sheet.dart';
-import 'package:ktuber/features/search/providers/search_provider.dart';
 
 class MockSearchHistoryStore implements SearchHistoryStore {
-  List<String> _history = ['flutter tutorial', 'son tung mtp', 'nhac chill'];
+  final List<String> _history = ['flutter tutorial', 'son tung mtp', 'nhac chill'];
 
   @override
   Future<List<String>> getHistory() async => List.unmodifiable(_history);

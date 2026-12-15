@@ -17,6 +17,7 @@ class _SaveToPlaylistBottomSheetState
     extends ConsumerState<SaveToPlaylistBottomSheet> {
   final _titleController = TextEditingController();
   bool _showCreate = false;
+  bool _saving = false;
 
   @override
   void dispose() {
@@ -26,16 +27,24 @@ class _SaveToPlaylistBottomSheetState
 
   Future<void> _createPlaylist() async {
     final title = _titleController.text.trim();
-    if (title.isEmpty) return;
-    final playlist = await ref
-        .read(userPlaylistsProvider.notifier)
-        .createPlaylist(title);
-    await ref
-        .read(userPlaylistsProvider.notifier)
-        .toggleVideoInPlaylist(playlist.id, widget.videoId);
-    if (mounted) {
-      _titleController.clear();
-      setState(() => _showCreate = false);
+    if (title.isEmpty || _saving) return;
+    setState(() => _saving = true);
+    try {
+      await ref
+          .read(userPlaylistsProvider.notifier)
+          .createPlaylist(title, withVideoId: widget.videoId);
+      if (mounted) {
+        _titleController.clear();
+        setState(() => _showCreate = false);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không thể lưu vào danh sách phát.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -50,60 +59,63 @@ class _SaveToPlaylistBottomSheetState
         child: Material(
           color: Theme.of(context).colorScheme.surface,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          child: Padding(
+          clipBehavior: Clip.antiAlias,
+          // A pinned title can leave the field a zero-height viewport when
+          // a landscape keyboard opens. Let it scroll with the choices.
+          child: ListView(
+            shrinkWrap: true,
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text(
-                  'Lưu vào danh sách phát',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+            children: [
+              const Text(
+                'Lưu vào danh sách phát',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              for (final playlist in playlists)
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(playlist.title),
+                  value: playlist.videoIds.contains(widget.videoId),
+                  onChanged: (_) => ref
+                      .read(userPlaylistsProvider.notifier)
+                      .toggleVideoInPlaylist(playlist.id, widget.videoId),
                 ),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final playlist in playlists)
-                        CheckboxListTile(
-                          contentPadding: EdgeInsets.zero,
-                          title: Text(playlist.title),
-                          value: playlist.videoIds.contains(widget.videoId),
-                          onChanged: (_) => ref
-                              .read(userPlaylistsProvider.notifier)
-                              .toggleVideoInPlaylist(
-                                playlist.id,
-                                widget.videoId,
-                              ),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.add),
+                title: const Text('Tạo danh sách phát mới'),
+                onTap: _saving
+                    ? null
+                    : () => setState(() => _showCreate = !_showCreate),
+              ),
+              if (_showCreate)
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _titleController,
+                        enabled: !_saving,
+                        autofocus: true,
+                        textInputAction: TextInputAction.done,
+                        onSubmitted: (_) => _createPlaylist(),
+                        decoration: const InputDecoration(
+                          hintText: 'Tên danh sách phát',
                         ),
-                      ListTile(
-                        contentPadding: EdgeInsets.zero,
-                        leading: const Icon(Icons.add),
-                        title: const Text('Tạo danh sách phát mới'),
-                        onTap: () => setState(() => _showCreate = !_showCreate),
                       ),
-                      if (_showCreate)
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _titleController,
-                                decoration: const InputDecoration(
-                                  hintText: 'Tên danh sách phát',
-                                ),
-                              ),
-                            ),
-                            IconButton(
-                              onPressed: _createPlaylist,
-                              icon: const Icon(Icons.check),
-                              tooltip: 'Tạo',
-                            ),
-                          ],
-                        ),
-                    ],
-                  ),
+                    ),
+                    ValueListenableBuilder<TextEditingValue>(
+                      valueListenable: _titleController,
+                      builder: (context, value, _) => IconButton(
+                        onPressed: _saving || value.text.trim().isEmpty
+                            ? null
+                            : _createPlaylist,
+                        icon: const Icon(Icons.check),
+                        tooltip: 'Tạo',
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+            ],
           ),
         ),
       ),

@@ -5,11 +5,13 @@ import '../../../player/presentation/widgets/related_videos_list.dart';
 class ChannelVideosTab extends StatelessWidget {
   final List<VideoItem> videos;
   final ValueChanged<VideoItem> onVideoTap;
+  final ValueChanged<VideoItem>? onVideoPointerDown;
 
   const ChannelVideosTab({
     super.key,
     required this.videos,
     required this.onVideoTap,
+    this.onVideoPointerDown,
   });
 
   @override
@@ -26,11 +28,10 @@ class ChannelVideosTab extends StatelessWidget {
       );
     }
 
-    return SingleChildScrollView(
-      child: RelatedVideosList(
-        videos: videos,
-        onVideoTap: onVideoTap,
-      ),
+    return RelatedVideosList(
+      videos: videos,
+      onVideoTap: onVideoTap,
+      onVideoPointerDown: onVideoPointerDown,
     );
   }
 }

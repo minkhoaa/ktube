@@ -5,30 +5,41 @@ import 'package:ktuber/features/player/presentation/persistent_shell.dart';
 import 'package:ktuber/features/shorts/presentation/shorts_screen.dart';
 
 void main() {
-  testWidgets('PersistentShell integrates Shorts tab in bottom navigation', (tester) async {
-    await tester.pumpWidget(
-      const ProviderScope(
-        child: MaterialApp(
-          home: PersistentShell(
-            tabs: [
-              SizedBox(key: ValueKey('feed')),
-              ShortsScreen(),
-              SizedBox(key: ValueKey('search')),
-              SizedBox(key: ValueKey('library')),
-            ],
+  testWidgets(
+    'PersistentShell renders 3 YouTube-style tabs (Trang chủ, Shorts, Thư viện) without bottom Search tab',
+    (tester) async {
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: PersistentShell(
+              tabs: [
+                SizedBox(key: ValueKey('feed')),
+                ShortsScreen(),
+                SizedBox(key: ValueKey('library')),
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
 
-    expect(find.text('Trang chủ'), findsOneWidget);
-    expect(find.text('Shorts'), findsOneWidget);
-    expect(find.text('Tìm kiếm'), findsOneWidget);
-    expect(find.text('Thư viện'), findsOneWidget);
+      final bottomNav = tester.widget<BottomNavigationBar>(
+        find.byType(BottomNavigationBar),
+      );
+      expect(bottomNav.items, hasLength(3));
+      expect(find.text('Trang chủ'), findsOneWidget);
+      expect(find.text('Shorts'), findsOneWidget);
+      expect(find.text('Thư viện'), findsOneWidget);
+      expect(find.text('Tìm kiếm'), findsNothing);
 
-    // Switch to Shorts tab
-    await tester.tap(find.text('Shorts'));
-    await tester.pump();
-    expect(find.byType(ShortsScreen), findsOneWidget);
-  });
+      // Switch to Shorts tab (index 1)
+      await tester.tap(find.text('Shorts'));
+      await tester.pump();
+      expect(find.byType(ShortsScreen), findsOneWidget);
+
+      // Switch to Library tab (index 2)
+      await tester.tap(find.text('Thư viện'));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('library')), findsOneWidget);
+    },
+  );
 }

@@ -21,65 +21,242 @@ class VideoItem {
     this.channelAvatarUrl,
   });
 
+  static String? _extractText(dynamic obj) {
+    if (obj == null) return null;
+    if (obj is String) return obj;
+    if (obj is Map) {
+      if (obj['simpleText'] is String) return obj['simpleText'] as String;
+      if (obj['content'] is String) return obj['content'] as String;
+      if (obj['runs'] is List) {
+        return (obj['runs'] as List)
+            .whereType<Map>()
+            .map((r) => r['text']?.toString() ?? '')
+            .join();
+      }
+    }
+    return null;
+  }
+
   factory VideoItem.fromRenderer(Map<String, dynamic> json) {
     final videoId = json['videoId'] as String? ?? '';
-    
-    // Title
-    String title = '';
-    if (json.containsKey('title')) {
-      final titleObj = json['title'];
-      if (titleObj is Map<String, dynamic>) {
-        if (titleObj.containsKey('runs') && (titleObj['runs'] as List).isNotEmpty) {
-          title = (titleObj['runs'][0] as Map)['text'] as String? ?? '';
-        } else if (titleObj.containsKey('simpleText')) {
-          title = titleObj['simpleText'] as String? ?? '';
-        }
-      }
-    }
+    final title = _extractText(json['title']) ?? '';
 
-    // Author / Channel
     String author = '';
     String channelId = '';
-    if (json.containsKey('ownerText')) {
-      final owner = json['ownerText'];
-      if (owner is Map && owner.containsKey('runs') && (owner['runs'] as List).isNotEmpty) {
-        author = (owner['runs'][0] as Map)['text'] as String? ?? '';
-      }
-    } else if (json.containsKey('shortBylineText')) {
-      final byline = json['shortBylineText'];
-      if (byline is Map && byline.containsKey('runs') && (byline['runs'] as List).isNotEmpty) {
-        author = (byline['runs'][0] as Map)['text'] as String? ?? '';
-      }
-    }
-
-    // Duration
-    String duration = '';
-    if (json.containsKey('lengthText')) {
-      final len = json['lengthText'];
-      if (len is Map) {
-        duration = len['simpleText'] as String? ?? '';
+    final ownerOrByline =
+        json['ownerText'] ?? json['shortBylineText'] ?? json['longBylineText'];
+    if (ownerOrByline is Map) {
+      author = _extractText(ownerOrByline) ?? '';
+      final runs = ownerOrByline['runs'];
+      if (runs is List && runs.isNotEmpty && runs.first is Map) {
+        final firstRun = runs.first as Map;
+        channelId =
+            firstRun['navigationEndpoint']?['browseEndpoint']?['browseId']
+                as String? ??
+            '';
       }
     }
 
-    // Thumbnail
+    String? channelAvatarUrl;
+    final channelThumb =
+        json['channelThumbnailSupportedRenderers']?['channelThumbnailWithLinkRenderer']?['thumbnail']?['thumbnails']
+            as List?;
+    if (channelThumb != null && channelThumb.isNotEmpty && channelThumb.last is Map) {
+      channelAvatarUrl = (channelThumb.last as Map)['url'] as String?;
+    }
+
+    final duration = _extractText(json['lengthText']) ?? '';
+
     String thumbnailUrl = '';
-    if (json.containsKey('thumbnail') && json['thumbnail'] is Map) {
-      final thumbs = json['thumbnail']['thumbnails'] as List?;
-      if (thumbs != null && thumbs.isNotEmpty) {
+    if (json['thumbnail'] is Map) {
+      final thumbs = (json['thumbnail'] as Map)['thumbnails'] as List?;
+      if (thumbs != null && thumbs.isNotEmpty && thumbs.last is Map) {
         thumbnailUrl = (thumbs.last as Map)['url'] as String? ?? '';
       }
     }
 
-    // Views
-    String? viewCount;
-    if (json.containsKey('viewCountText') && json['viewCountText'] is Map) {
-      viewCount = json['viewCountText']['simpleText'] as String?;
+    final viewCount =
+        _extractText(json['viewCountText']) ??
+        _extractText(json['shortViewCountText']);
+    final publishedTime = _extractText(json['publishedTimeText']);
+
+    return VideoItem(
+      id: videoId,
+      title: title,
+      author: author,
+      duration: duration,
+      thumbnailUrl: thumbnailUrl,
+      viewCount: viewCount,
+      publishedTime: publishedTime,
+      channelId: channelId,
+      channelAvatarUrl: channelAvatarUrl,
+    );
+  }
+
+  /// Parses YouTube's 2025/2026 `lockupViewModel` schema used across WEB `/next`,
+  /// `/browse`, and `/search` responses. Returns `null` for non-video lockups
+  /// (e.g. playlists, channels, podcasts) or entries without a valid `videoId`.
+  static VideoItem? tryFromLockupViewModel(Map<String, dynamic> vm) {
+    final contentType = vm['contentType'] as String?;
+    if (contentType != null &&
+        contentType != 'LOCKUP_CONTENT_TYPE_VIDEO' &&
+        contentType != 'LOCKUP_CONTENT_TYPE_CLIP') {
+      return null;
     }
 
-    // Published
+    final rendererContext = vm['rendererContext'] as Map?;
+    final watchVideoId =
+        rendererContext?['commandContext']?['onTap']?['innertubeCommand']?['watchEndpoint']?['videoId']
+            as String?;
+    final reelVideoId =
+        rendererContext?['commandContext']?['onTap']?['innertubeCommand']?['reelWatchEndpoint']?['videoId']
+            as String?;
+    final contentId = vm['contentId'] as String?;
+    final videoId =
+        (watchVideoId != null && watchVideoId.isNotEmpty)
+            ? watchVideoId
+            : (reelVideoId != null && reelVideoId.isNotEmpty)
+            ? reelVideoId
+            : (contentId ?? '');
+    if (videoId.isEmpty) return null;
+
+    // Thumbnail & Duration badge from contentImage.thumbnailViewModel
+    String thumbnailUrl = '';
+    String duration = '';
+    final contentImage = vm['contentImage'] as Map?;
+    final thumbVm =
+        (contentImage?['thumbnailViewModel'] ??
+                contentImage?['collectionThumbnailViewModel']?['primaryThumbnail']?['thumbnailViewModel'])
+            as Map?;
+    if (thumbVm != null) {
+      final sources = thumbVm['image']?['sources'] as List?;
+      if (sources != null) {
+        for (int i = sources.length - 1; i >= 0; i--) {
+          final entry = sources[i];
+          if (entry is Map) {
+            final url = entry['url'] as String?;
+            if (url != null && url.isNotEmpty) {
+              thumbnailUrl = url;
+              break;
+            }
+          }
+        }
+      }
+      final overlays = thumbVm['overlays'] as List?;
+      if (overlays != null) {
+        for (final overlay in overlays) {
+          if (overlay is! Map) continue;
+          // YouTube 2026 WEB uses thumbnailBottomOverlayViewModel.badges;
+          // older lockups use thumbnailOverlayBadgeViewModel.thumbnailBadges.
+          final badges =
+              (overlay['thumbnailBottomOverlayViewModel']?['badges'] ??
+                      overlay['thumbnailOverlayBadgeViewModel']?['thumbnailBadges'])
+                  as List?;
+          if (badges != null) {
+            for (final badge in badges) {
+              if (badge is! Map) continue;
+              final badgeVm = badge['thumbnailBadgeViewModel'] as Map?;
+              final text =
+                  (badgeVm?['text'] as String?) ??
+                  _extractText(badgeVm?['text']);
+              if (text != null && text.trim().isNotEmpty) {
+                duration = text.trim();
+                break;
+              }
+            }
+          }
+          if (duration.isEmpty &&
+              overlay['thumbnailOverlayTimeStatusRenderer'] is Map) {
+            final text = _extractText(
+              (overlay['thumbnailOverlayTimeStatusRenderer'] as Map)['text'],
+            );
+            if (text != null && text.trim().isNotEmpty) {
+              duration = text.trim();
+            }
+          }
+          if (duration.isNotEmpty) break;
+        }
+      }
+    }
+
+    // Metadata from metadata.lockupMetadataViewModel
+    String title = '';
+    String author = '';
+    String? viewCount;
     String? publishedTime;
-    if (json.containsKey('publishedTimeText') && json['publishedTimeText'] is Map) {
-      publishedTime = json['publishedTimeText']['simpleText'] as String?;
+    String? channelId;
+    String? channelAvatarUrl;
+
+    final metaVm = vm['metadata']?['lockupMetadataViewModel'] as Map?;
+    if (metaVm != null) {
+      title = _extractText(metaVm['title']) ?? '';
+
+      final avatarVm = metaVm['image']?['decoratedAvatarViewModel'] as Map?;
+      if (avatarVm != null) {
+        final avatarSources =
+            avatarVm['avatar']?['avatarViewModel']?['image']?['sources']
+                as List?;
+        if (avatarSources != null &&
+            avatarSources.isNotEmpty &&
+            avatarSources.last is Map) {
+          channelAvatarUrl = (avatarSources.last as Map)['url'] as String?;
+        }
+        channelId =
+            avatarVm['rendererContext']?['commandContext']?['onTap']?['innertubeCommand']?['browseEndpoint']?['browseId']
+                as String?;
+      }
+
+      final rows =
+          metaVm['metadata']?['contentMetadataViewModel']?['metadataRows']
+              as List?;
+      if (rows != null) {
+        final rowTexts = <List<String>>[];
+        for (final row in rows) {
+          if (row is! Map) continue;
+          final parts = row['metadataParts'] as List?;
+          if (parts == null) continue;
+          final texts = <String>[];
+          for (final part in parts) {
+            if (part is! Map) continue;
+            final partText = part['text'];
+            final txt = _extractText(partText);
+            if (txt != null && txt.trim().isNotEmpty) {
+              texts.add(txt.trim());
+            }
+            if (channelId == null && partText is Map) {
+              final commandRuns = partText['commandRuns'] as List?;
+              if (commandRuns != null) {
+                for (final run in commandRuns) {
+                  if (run is! Map) continue;
+                  final cid =
+                      run['onTap']?['innertubeCommand']?['browseEndpoint']?['browseId']
+                          as String?;
+                  if (cid != null && cid.isNotEmpty) {
+                    channelId = cid;
+                    break;
+                  }
+                }
+              }
+            }
+          }
+          if (texts.isNotEmpty) {
+            rowTexts.add(texts);
+          }
+        }
+
+        if (rowTexts.isNotEmpty) {
+          author = rowTexts.first.first;
+        }
+        if (rowTexts.length >= 2) {
+          final secondRow = rowTexts[1];
+          if (secondRow.isNotEmpty) {
+            viewCount = secondRow.first;
+          }
+          if (secondRow.length >= 2) {
+            publishedTime = secondRow[1];
+          }
+        }
+      }
     }
 
     return VideoItem(
@@ -91,6 +268,7 @@ class VideoItem {
       viewCount: viewCount,
       publishedTime: publishedTime,
       channelId: channelId,
+      channelAvatarUrl: channelAvatarUrl,
     );
   }
 }

@@ -1,15 +1,272 @@
-import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../../../core/innertube/models/video_item.dart';
+import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
+enum _VideoAction { save, copyLink }
+
+/// Shared related video row with pointer-down prefetch hook (scroll-guarded).
+class RelatedVideoTile extends StatelessWidget {
+  final VideoItem item;
+  final VoidCallback onTap;
+  final VoidCallback? onPointerDown;
+
+  const RelatedVideoTile({
+    super.key,
+    required this.item,
+    required this.onTap,
+    this.onPointerDown,
+  });
+
+  Future<void> _handleAction(BuildContext context, _VideoAction action) async {
+    if (action == _VideoAction.save) {
+      await showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        isScrollControlled: true,
+        builder: (_) => SaveToPlaylistBottomSheet(videoId: item.id),
+      );
+      return;
+    }
+    String status = 'Đã sao chép liên kết video';
+    try {
+      await Clipboard.setData(
+        ClipboardData(text: 'https://youtu.be/${Uri.encodeComponent(item.id)}'),
+      );
+    } on PlatformException {
+      status = 'Không thể sao chép liên kết';
+    }
+    if (context.mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(status)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: onPointerDown == null
+                ? null
+                : (_) {
+                    final scrollable = Scrollable.maybeOf(context);
+                    if (scrollable?.position.isScrollingNotifier.value ==
+                        true) {
+                      return;
+                    }
+                    onPointerDown!();
+                  },
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(8),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final thumbnailWidth = (constraints.maxWidth * .46).clamp(
+                    0.0,
+                    164.0,
+                  );
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 10,
+                    children: [
+                      SizedBox(
+                        width: thumbnailWidth,
+                        child: AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: _thumbnail(),
+                        ),
+                      ),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 4,
+                          children: [
+                            Text(
+                              item.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xfff1f1f1),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w500,
+                                height: 1.25,
+                              ),
+                            ),
+                            Text(
+                              [item.author, item.viewCount]
+                                  .whereType<String>()
+                                  .where((s) => s.isNotEmpty)
+                                  .join(' • '),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xffaaaaaa),
+                                fontSize: 12,
+                                fontFeatures: [FontFeature.tabularFigures()],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+        // An overflow tap must never trigger playback or pointer prefetch.
+        if (item.id.isNotEmpty)
+          PopupMenuButton<_VideoAction>(
+            tooltip: 'Tùy chọn video',
+            icon: const Icon(
+              Icons.more_vert,
+              size: 20,
+              color: Color(0xfff1f1f1),
+            ),
+            color: const Color(0xff212121),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            onSelected: (action) => _handleAction(context, action),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: _VideoAction.save,
+                child: Text(
+                  'Lưu vào danh sách phát',
+                  style: TextStyle(color: Color(0xfff1f1f1)),
+                ),
+              ),
+              PopupMenuItem(
+                value: _VideoAction.copyLink,
+                child: Text(
+                  'Sao chép liên kết',
+                  style: TextStyle(color: Color(0xfff1f1f1)),
+                ),
+              ),
+            ],
+          ),
+      ],
+    );
+  }
+
+  Widget _thumbnail() {
+    const placeholder = Icon(
+      Icons.video_library_rounded,
+      color: Colors.white24,
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(8),
+      child: ColoredBox(
+        color: const Color(0xff1c1c1c),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (item.thumbnailUrl.isNotEmpty)
+              CachedNetworkImage(
+                imageUrl: item.thumbnailUrl,
+                fit: BoxFit.cover,
+                errorWidget: (_, _, _) => placeholder,
+              )
+            else
+              placeholder,
+            if (item.duration.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.all(4),
+                child: Align(
+                  alignment: Alignment.bottomRight,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: const Color(0xd1000000),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        item.duration,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Virtualized sliver variant for use inside [CustomScrollView] (zero shrinkWrap).
+class RelatedVideosSliverList extends StatelessWidget {
+  final List<VideoItem> videos;
+  final ValueChanged<VideoItem> onVideoTap;
+  final ValueChanged<VideoItem>? onVideoPointerDown;
+  final EdgeInsetsGeometry padding;
+
+  const RelatedVideosSliverList({
+    super.key,
+    required this.videos,
+    required this.onVideoTap,
+    this.onVideoPointerDown,
+    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (videos.isEmpty) {
+      return const SliverToBoxAdapter(child: SizedBox.shrink());
+    }
+
+    return SliverPadding(
+      padding: padding,
+      sliver: SliverList.separated(
+        itemCount: videos.length,
+        separatorBuilder: (context, index) => const SizedBox(height: 12),
+        itemBuilder: (context, index) {
+          final item = videos[index];
+          return RelatedVideoTile(
+            item: item,
+            onTap: () => onVideoTap(item),
+            onPointerDown: onVideoPointerDown == null
+                ? null
+                : () => onVideoPointerDown!(item),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Virtualized list variant (no shrinkWrap, no nested SingleChildScrollView).
 class RelatedVideosList extends StatelessWidget {
   final List<VideoItem> videos;
   final ValueChanged<VideoItem> onVideoTap;
+  final ValueChanged<VideoItem>? onVideoPointerDown;
+  final EdgeInsetsGeometry padding;
 
   const RelatedVideosList({
     super.key,
     required this.videos,
     required this.onVideoTap,
+    this.onVideoPointerDown,
+    this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
   });
 
   @override
@@ -19,91 +276,17 @@ class RelatedVideosList extends StatelessWidget {
     }
 
     return ListView.separated(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: padding,
       itemCount: videos.length,
       separatorBuilder: (context, index) => const SizedBox(height: 12),
       itemBuilder: (context, index) {
         final item = videos[index];
-        return InkWell(
-          borderRadius: BorderRadius.circular(8),
+        return RelatedVideoTile(
+          item: item,
           onTap: () => onVideoTap(item),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Thumbnail with duration badge
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: Stack(
-                  children: [
-                    Container(
-                      width: 140,
-                      height: 80,
-                      color: Colors.white12,
-                      child: item.thumbnailUrl.isNotEmpty
-                          ? CachedNetworkImage(
-                              imageUrl: item.thumbnailUrl,
-                              fit: BoxFit.cover,
-                              errorWidget: (context, url, error) => const Icon(Icons.video_library_rounded, color: Colors.white24),
-                            )
-                          : const Icon(Icons.video_library_rounded, color: Colors.white24),
-                    ),
-                    if (item.duration.isNotEmpty)
-                      Positioned(
-                        bottom: 4,
-                        right: 4,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Colors.black87,
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Text(
-                            item.duration,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              // Title and details
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      item.title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        height: 1.25,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${item.author}${item.viewCount != null && item.viewCount!.isNotEmpty ? ' • ${item.viewCount}' : ''}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white60,
-                        fontSize: 12,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+          onPointerDown: onVideoPointerDown == null
+              ? null
+              : () => onVideoPointerDown!(item),
         );
       },
     );

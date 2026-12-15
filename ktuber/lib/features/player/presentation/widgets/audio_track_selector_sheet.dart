@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/audio_track.dart';
 
+import 'player_more_options_sheet.dart';
+
 class AudioTrackSelectorSheet extends StatelessWidget {
   final List<AudioTrack> availableTracks;
   final String? selectedTrackId;
@@ -15,63 +17,25 @@ class AudioTrackSelectorSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xFF1E1E1E),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 16, 20, 12),
-              child: Text(
-                'Bản lồng tiếng / Âm thanh',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 18,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-            ),
-            const Divider(color: Colors.white12, height: 1),
-            Flexible(
-              child: ListView.builder(
-                shrinkWrap: true,
-                itemCount: availableTracks.length,
-                itemBuilder: (context, index) {
-                  final track = availableTracks[index];
-                  final isSelected = track.id == selectedTrackId;
-                  return ListTile(
-                    title: Text(
-                      track.displayName,
-                      style: TextStyle(
-                        color: isSelected ? Colors.redAccent : Colors.white,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                      ),
-                    ),
-                    subtitle: track.isVietnamese
-                        ? const Text(
-                            'Ưu tiên tiếng Việt',
-                            style: TextStyle(color: Colors.white60, fontSize: 12),
-                          )
-                        : null,
-                    trailing: isSelected
-                        ? const Icon(Icons.check_rounded, color: Colors.redAccent)
-                        : null,
-                    onTap: () {
-                      onTrackSelected(track);
-                      Navigator.pop(context);
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
+    return PlayerSheet(
+      title: 'Bản lồng tiếng / Âm thanh',
+      children: [
+        if (availableTracks.isEmpty)
+          const PlayerOption(label: 'Không có bản âm thanh khác'),
+        for (final track in availableTracks)
+          PlayerOption(
+            label: track.displayName.trim().isEmpty
+                ? track.effectiveLanguageCode ?? track.id
+                : track.displayName,
+            detail: track.isAutoDubbed ? 'Lồng tiếng tự động' : null,
+            badge: track.isVietnamese ? 'VI' : null,
+            selected: track.id == selectedTrackId,
+            onTap: () {
+              onTrackSelected(track);
+              Navigator.pop(context);
+            },
+          ),
+      ],
     );
   }
 }

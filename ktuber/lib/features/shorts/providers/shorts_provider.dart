@@ -1,6 +1,9 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/shorts_item.dart';
+import '../../../core/player/ktuber_player_service.dart';
+import '../../../core/player/player_state.dart';
 import '../../player/providers/player_provider.dart';
 
 class ShortsState {
@@ -8,63 +11,785 @@ class ShortsState {
   final int currentIndex;
   final bool isLoading;
   final bool isPlaying;
+  final bool isActive;
+  final int? shortsTextureId;
+  final String? activeVideoId;
+  final bool isFirstFrameRendered;
+  final bool isPreDecodedHit;
+  final int videoWidth;
+  final int videoHeight;
   final String? errorMessage;
 
   const ShortsState({
     this.items = const [],
     this.currentIndex = 0,
     this.isLoading = false,
-    this.isPlaying = true,
+    this.isPlaying = false,
+    this.isActive = false,
+    this.shortsTextureId,
+    this.activeVideoId,
+    this.isFirstFrameRendered = false,
+    this.isPreDecodedHit = false,
+    this.videoWidth = 0,
+    this.videoHeight = 0,
     this.errorMessage,
   });
+
+  int? get textureId => shortsTextureId;
 
   ShortsState copyWith({
     List<ShortsItem>? items,
     int? currentIndex,
     bool? isLoading,
     bool? isPlaying,
+    bool? isActive,
+    int? shortsTextureId,
+    String? activeVideoId,
+    bool clearActiveVideoId = false,
+    bool? isFirstFrameRendered,
+    bool? isPreDecodedHit,
+    int? videoWidth,
+    int? videoHeight,
     String? errorMessage,
+    bool clearErrorMessage = false,
   }) {
     return ShortsState(
       items: items ?? this.items,
       currentIndex: currentIndex ?? this.currentIndex,
       isLoading: isLoading ?? this.isLoading,
       isPlaying: isPlaying ?? this.isPlaying,
-      errorMessage: errorMessage ?? this.errorMessage,
+      isActive: isActive ?? this.isActive,
+      shortsTextureId: shortsTextureId ?? this.shortsTextureId,
+      activeVideoId: clearActiveVideoId
+          ? null
+          : (activeVideoId ?? this.activeVideoId),
+      isFirstFrameRendered: isFirstFrameRendered ?? this.isFirstFrameRendered,
+      isPreDecodedHit: isPreDecodedHit ?? this.isPreDecodedHit,
+      videoWidth: videoWidth ?? this.videoWidth,
+      videoHeight: videoHeight ?? this.videoHeight,
+      errorMessage: clearErrorMessage
+          ? null
+          : (errorMessage ?? this.errorMessage),
     );
   }
 }
 
 class ShortsNotifier extends StateNotifier<ShortsState> {
   final InnertubeClient _client;
+  final KtuberPlayerService _playerService;
 
-  ShortsNotifier({required InnertubeClient client})
-      : _client = client,
-        super(const ShortsState()) {
-    loadFeed();
+  StreamSubscription<KtuberPlayerState>? _shortsSub;
+  StreamSubscription<KtuberPlayerState>? _watchSub;
+  bool _userPaused = false;
+  bool _yieldPendingFeedToWatch = false;
+
+  // Unlike a deliberate trip to Shorts, returning from a minimized Watch
+  // while the feed is pending must preserve background audio even across Search.
+  bool get isYieldingPendingFeedToWatch =>
+      state.isLoading && _yieldPendingFeedToWatch;
+
+  String? _loadedVideoId;
+  int _playGeneration = 0;
+  int? _preparedForCurrentIndex;
+  String? _preparedForCurrentVideoId;
+  int? _activatingGeneration;
+  String? _pendingStandbyVideoId;
+  int? _pendingStandbyTextureId;
+
+  bool get _isActivatingShort =>
+      _activatingGeneration != null && _activatingGeneration == _playGeneration;
+
+  static int? _validTextureId(int? raw) => (raw != null && raw >= 0) ? raw : null;
+
+  void _clearPreparedTracking({bool clearService = true}) {
+    _preparedForCurrentIndex = null;
+    _preparedForCurrentVideoId = null;
+    _pendingStandbyVideoId = null;
+    _pendingStandbyTextureId = null;
+    if (clearService) {
+      _playerService.clearPreparedShortState();
+    }
+  }
+
+  bool _canResumeCurrentShort(ShortsItem current) {
+    if (_loadedVideoId != current.videoId) return false;
+    final svc = _playerService.shortsState;
+    if (svc.status == PlaybackStatus.idle ||
+        svc.status == PlaybackStatus.error) {
+      return false;
+    }
+    if (svc.currentVideo != null && svc.currentVideo!.id != current.videoId) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Does NOT auto-load feed or auto-play in the constructor to completely
+  /// eliminate Ghost Background Shorts on Home Feed startup.
+  ShortsNotifier({
+    required InnertubeClient client,
+    required KtuberPlayerService playerService,
+  }) : _client = client,
+       _playerService = playerService,
+       super(ShortsState(shortsTextureId: playerService.shortsTextureId)) {
+    _shortsSub = _playerService.shortsStateStream.listen(_syncFromService);
+    _watchSub = _playerService.stateStream.listen(_handleWatchStateChanged);
+  }
+
+  bool get _isWatchActive {
+    final watchState = _playerService.state;
+    return watchState.currentVideo != null &&
+        watchState.status != PlaybackStatus.idle &&
+        watchState.status != PlaybackStatus.error;
+  }
+
+  void _handleWatchStateChanged(KtuberPlayerState watchState) {
+    if (!mounted) return;
+    if (watchState.isPlaying || watchState.isLoading) {
+      final hasLoadedShort =
+          _loadedVideoId != null ||
+          state.isPlaying ||
+          _playerService.shortsState.status != PlaybackStatus.idle ||
+          _playerService.preparedShortVideoId != null;
+      if (hasLoadedShort) {
+        _playGeneration++;
+        _loadedVideoId = null;
+        _clearPreparedTracking();
+        state = state.copyWith(
+          isPlaying: false,
+          isFirstFrameRendered: false,
+          isPreDecodedHit: false,
+          clearActiveVideoId: true,
+        );
+        unawaited(_playerService.stopShorts().catchError((_) {}));
+      }
+    }
+  }
+
+  void _syncFromService(KtuberPlayerState serviceState) {
+    if (!mounted) return;
+    final currentItem =
+        (state.currentIndex >= 0 && state.currentIndex < state.items.length)
+        ? state.items[state.currentIndex]
+        : null;
+    final incomingId = serviceState.currentVideo?.id;
+    final resolvedTextureId =
+        _validTextureId(serviceState.textureId) ??
+        _validTextureId(_playerService.shortsTextureId) ??
+        _validTextureId(state.shortsTextureId);
+
+    // Kill-switch: if native Shorts transitions to playing while the Shorts tab
+    // is inactive or user-paused (e.g. an in-flight playShort completed after
+    // switching tabs or tapping pause during loading), silence native immediately.
+    if ((!state.isActive || _userPaused) &&
+        serviceState.status == PlaybackStatus.playing) {
+      if (!state.isActive && _isWatchActive) {
+        _loadedVideoId = null;
+        unawaited(_playerService.stopShorts().catchError((_) {}));
+      } else {
+        unawaited(_playerService.pauseShorts().catchError((_) {}));
+      }
+    }
+
+    // If the Shorts slot was stopped/reset externally (e.g. by
+    // PlayerNotifier._releaseShortsForWatch()), clear _loadedVideoId and
+    // surface state so returning to Shorts cleanly reloads via playShort()
+    // instead of calling resumeShorts() on a stopped/empty ExoPlayer.
+    if (serviceState.status == PlaybackStatus.idle && incomingId == null) {
+      _loadedVideoId = null;
+      _clearPreparedTracking();
+      if (resolvedTextureId == state.shortsTextureId &&
+          state.activeVideoId == null &&
+          !state.isFirstFrameRendered &&
+          !state.isPreDecodedHit &&
+          !state.isPlaying) {
+        return;
+      }
+      state = state.copyWith(
+        shortsTextureId: resolvedTextureId,
+        clearActiveVideoId: true,
+        isFirstFrameRendered: false,
+        isPreDecodedHit: false,
+        isPlaying: false,
+      );
+      return;
+    }
+
+    // Ignore stale frame/state events belonging to a previous Short card.
+    if (incomingId != null &&
+        currentItem != null &&
+        incomingId != currentItem.videoId) {
+      // A queued progress tick can still reference the old active texture
+      // after setIndex has synchronously revealed the prepared card.
+      return;
+    }
+
+    final matchesCurrent =
+        currentItem != null && incomingId == currentItem.videoId;
+    final isCurrentError =
+        matchesCurrent && serviceState.status == PlaybackStatus.error;
+
+    if (isCurrentError) {
+      _loadedVideoId = null;
+      _clearPreparedTracking();
+    }
+
+    final bool nextIsPlaying;
+    if (!state.isActive || _userPaused || isCurrentError) {
+      nextIsPlaying = false;
+    } else if (serviceState.status == PlaybackStatus.playing) {
+      nextIsPlaying = true;
+    } else if (serviceState.status == PlaybackStatus.loading) {
+      nextIsPlaying = true;
+    } else {
+      nextIsPlaying = false;
+    }
+
+    final String? nextErrorMessage;
+    if (isCurrentError) {
+      final rawMsg = serviceState.errorMessage?.trim();
+      nextErrorMessage =
+          (rawMsg != null && rawMsg.isNotEmpty)
+              ? rawMsg
+              : 'Không thể phát video Shorts';
+    } else if (matchesCurrent &&
+        (serviceState.status == PlaybackStatus.loading ||
+            serviceState.status == PlaybackStatus.playing)) {
+      nextErrorMessage = null;
+    } else {
+      nextErrorMessage = state.errorMessage;
+    }
+
+    final nextActiveVideoId =
+        isCurrentError
+            ? null
+            : (matchesCurrent ? incomingId : state.activeVideoId);
+    final nextFirstFrame =
+        isCurrentError
+            ? false
+            : (matchesCurrent
+                ? (state.isFirstFrameRendered ||
+                    serviceState.isFirstFrameRendered)
+                : state.isFirstFrameRendered);
+    final nextVideoWidth = serviceState.videoWidth > 0
+        ? serviceState.videoWidth
+        : state.videoWidth;
+    final nextVideoHeight = serviceState.videoHeight > 0
+        ? serviceState.videoHeight
+        : state.videoHeight;
+
+    final isStandbySwapFirstFrame =
+        matchesCurrent &&
+        serviceState.isFirstFrameRendered &&
+        !state.isFirstFrameRendered &&
+        _pendingStandbyVideoId == incomingId &&
+        _pendingStandbyTextureId != null &&
+        resolvedTextureId == _pendingStandbyTextureId;
+
+    final nextPreDecodedHit =
+        isCurrentError
+            ? false
+            : (state.isPreDecodedHit || isStandbySwapFirstFrame);
+
+    // Avoid emitting duplicate states on high-frequency 250ms progress ticks
+    // (ShortsState does not track playback position; prevents rebuild storm).
+    if (resolvedTextureId == state.shortsTextureId &&
+        nextActiveVideoId == state.activeVideoId &&
+        nextFirstFrame == state.isFirstFrameRendered &&
+        nextPreDecodedHit == state.isPreDecodedHit &&
+        nextIsPlaying == state.isPlaying &&
+        nextVideoWidth == state.videoWidth &&
+        nextVideoHeight == state.videoHeight &&
+        nextErrorMessage == state.errorMessage) {
+      return;
+    }
+
+    state = state.copyWith(
+      shortsTextureId: resolvedTextureId,
+      activeVideoId: nextActiveVideoId,
+      clearActiveVideoId: nextActiveVideoId == null,
+      isFirstFrameRendered: nextFirstFrame,
+      isPreDecodedHit: nextPreDecodedHit,
+      isPlaying: nextIsPlaying,
+      videoWidth: nextVideoWidth,
+      videoHeight: nextVideoHeight,
+      errorMessage: nextErrorMessage,
+      clearErrorMessage: nextErrorMessage == null,
+    );
+
+    if (state.isFirstFrameRendered &&
+        state.isActive &&
+        !_userPaused &&
+        !_isActivatingShort) {
+      _maybePrepareAndPreloadUpcoming();
+    }
+  }
+
+  /// Called lazily when [ShortsScreen] is first mounted upon entering tab 1.
+  Future<void> activateAndLoad({required bool isActive}) async {
+    state = state.copyWith(isActive: isActive);
+    await loadFeed();
+  }
+
+  Future<int?> _initializeTexture() async {
+    try {
+      return _validTextureId(await _playerService.initializeShortsSlot());
+    } catch (_) {
+      // A missing native surface should not prevent displaying the feed.
+      return null;
+    }
   }
 
   Future<void> loadFeed() async {
-    state = state.copyWith(isLoading: true);
+    if (state.isLoading) return;
+    _yieldPendingFeedToWatch = false;
+    state = state.copyWith(isLoading: true, clearErrorMessage: true);
     try {
+      // The feed request does not require a native surface. Start both now,
+      // but join before publishing a playable card or activating the pool.
+      final existing = _validTextureId(state.shortsTextureId) ??
+          _validTextureId(_playerService.shortsTextureId);
+      final pendingTexture = existing == null ? _initializeTexture() : null;
       final shorts = await _client.fetchShortsFeed();
+      final texId = existing ?? await pendingTexture;
+      if (!mounted) return;
+
+      _clearPreparedTracking();
       state = state.copyWith(
         items: shorts,
+        currentIndex: 0,
         isLoading: false,
+        shortsTextureId: texId ?? state.shortsTextureId,
+        isFirstFrameRendered: false,
+        isPreDecodedHit: false,
+        videoWidth: 0,
+        videoHeight: 0,
+        clearActiveVideoId: true,
       );
+
+      // A passive return from Watch may happen while either startup task
+      // is pending. Respect that audio hand-off just like setActive does.
+      if (_yieldPendingFeedToWatch &&
+          (_playerService.state.isPlaying || _playerService.state.isLoading)) {
+        return;
+      }
+      if (shorts.isNotEmpty && state.isActive && !_userPaused) {
+        await _playCurrentShort();
+      }
     } catch (e) {
+      if (!mounted) return;
       state = state.copyWith(isLoading: false, errorMessage: e.toString());
     }
   }
 
+  void _pauseWatchIfActive() {
+    final watchState = _playerService.state;
+    if (watchState.isPlaying || watchState.isLoading) {
+      unawaited(_playerService.pause().catchError((_) {}));
+    }
+  }
+
+  /// Synchronizes Shorts playback with tab & full-player visibility
+  /// (`isShortsActive = activeTab == 1 && !isExpanded`).
+  ///
+  /// When [fromWatchCollapse] is true (user minimized the Watch player back
+  /// onto tab 1) and the Watch video is actively playing/loading for background
+  /// listening, Shorts yields instead of hijacking and pausing Watch audio.
+  Future<void> setActive(bool active, {bool fromWatchCollapse = false}) async {
+    if (state.isActive == active) return;
+
+    if (!active) {
+      _playGeneration++;
+      _clearPreparedTracking();
+      if (_isWatchActive) {
+        _loadedVideoId = null;
+        state = state.copyWith(
+          isActive: false,
+          isPlaying: false,
+          isFirstFrameRendered: false,
+          isPreDecodedHit: false,
+          clearActiveVideoId: true,
+        );
+        try {
+          await _playerService.stopShorts();
+        } catch (_) {}
+      } else {
+        state = state.copyWith(
+          isActive: false,
+          isPlaying: false,
+          isPreDecodedHit: false,
+        );
+        try {
+          await _playerService.pauseShorts();
+        } catch (_) {}
+      }
+      return;
+    }
+
+    _yieldPendingFeedToWatch = false;
+    state = state.copyWith(isActive: true);
+
+    if (fromWatchCollapse &&
+        (_playerService.state.isPlaying || _playerService.state.isLoading)) {
+      _yieldPendingFeedToWatch = state.isLoading;
+      state = state.copyWith(isPlaying: false);
+      return;
+    }
+
+    if (state.items.isEmpty) {
+      if (!state.isLoading) {
+        await loadFeed();
+      }
+      return;
+    }
+
+    if (_userPaused) return;
+
+    _pauseWatchIfActive();
+
+    final current = state.items[state.currentIndex];
+    if (_canResumeCurrentShort(current)) {
+      state = state.copyWith(isPlaying: true);
+      try {
+        await _playerService.resumeShorts();
+      } catch (_) {}
+      if (mounted && state.isActive && !_userPaused) {
+        _maybePrepareAndPreloadUpcoming();
+      }
+    } else {
+      await _playCurrentShort();
+    }
+  }
+
   void setIndex(int index) {
-    if (index >= 0 && index < state.items.length) {
-      state = state.copyWith(currentIndex: index, isPlaying: true);
+    if (index < 0 || index >= state.items.length) return;
+    final targetItem = state.items[index];
+    if (index == state.currentIndex &&
+        _loadedVideoId == targetItem.videoId &&
+        state.isPlaying) {
+      return;
+    }
+    _userPaused = false;
+    final matchesStandby =
+        _playerService.preparedShortVideoId == targetItem.videoId;
+    final validStandbyTexId =
+        matchesStandby
+            ? _validTextureId(_playerService.preparedShortTextureId)
+            : null;
+    final optimisticPreDecodedHit =
+        state.isActive &&
+        matchesStandby &&
+        _playerService.isPreparedShortReady &&
+        validStandbyTexId != null;
+    final optimisticWidth =
+        optimisticPreDecodedHit ? _playerService.preparedShortWidth : 0;
+    final optimisticHeight =
+        optimisticPreDecodedHit ? _playerService.preparedShortHeight : 0;
+
+    _clearPreparedTracking(clearService: !state.isActive);
+    if (state.isActive && matchesStandby) {
+      _pendingStandbyVideoId = targetItem.videoId;
+      _pendingStandbyTextureId = validStandbyTexId;
+    }
+
+    state = state.copyWith(
+      currentIndex: index,
+      isPlaying: state.isActive,
+      shortsTextureId:
+          optimisticPreDecodedHit ? validStandbyTexId : state.shortsTextureId,
+      activeVideoId: optimisticPreDecodedHit ? targetItem.videoId : null,
+      clearActiveVideoId: !optimisticPreDecodedHit,
+      isFirstFrameRendered: optimisticPreDecodedHit,
+      isPreDecodedHit: optimisticPreDecodedHit,
+      videoWidth: optimisticWidth,
+      videoHeight: optimisticHeight,
+      clearErrorMessage: true,
+    );
+    if (state.isActive) {
+      unawaited(_playCurrentShort(optimisticHit: optimisticPreDecodedHit));
+    }
+  }
+
+  Future<void> _playCurrentShort({bool optimisticHit = false}) async {
+    final generation = ++_playGeneration;
+    if (!state.isActive ||
+        _userPaused ||
+        state.items.isEmpty ||
+        state.currentIndex < 0 ||
+        state.currentIndex >= state.items.length) {
+      return;
+    }
+
+    final texId =
+        _validTextureId(state.shortsTextureId) ??
+        _validTextureId(_playerService.shortsTextureId) ??
+        await _initializeTexture();
+    if (!mounted ||
+        generation != _playGeneration ||
+        !state.isActive ||
+        _userPaused) {
+      return;
+    }
+
+    _pauseWatchIfActive();
+
+    final item = state.items[state.currentIndex];
+    _loadedVideoId = item.videoId;
+    _activatingGeneration = generation;
+    state = state.copyWith(
+      isPlaying: true,
+      shortsTextureId: texId ?? state.shortsTextureId,
+      clearErrorMessage: true,
+    );
+
+    try {
+      final result = await _playerService.activatePreparedShort(
+        videoId: item.videoId,
+        title: item.title,
+        author: item.channelTitle,
+        thumbnailUrl: item.thumbnailUrl,
+        preferVietnameseAudio: true,
+        loop: true,
+      );
+      if (_activatingGeneration == generation) {
+        _activatingGeneration = null;
+      }
+      if (generation == _playGeneration) {
+        _pendingStandbyVideoId = null;
+        _pendingStandbyTextureId = null;
+      }
+      if (!mounted) return;
+      if (!state.isActive || _userPaused) {
+        // User left Shorts tab or paused while activatePreparedShort was in flight.
+        _clearPreparedTracking();
+        if (result == null && _loadedVideoId == item.videoId) {
+          _loadedVideoId = null;
+        }
+        if (!state.isActive && _isWatchActive) {
+          _loadedVideoId = null;
+          unawaited(_playerService.stopShorts().catchError((_) {}));
+        } else {
+          unawaited(_playerService.pauseShorts().catchError((_) {}));
+        }
+        return;
+      }
+      if (generation != _playGeneration) return;
+      if (result == null) {
+        if (_loadedVideoId == item.videoId) {
+          _loadedVideoId = null;
+        }
+        if (optimisticHit) {
+          state = state.copyWith(
+            shortsTextureId:
+                _validTextureId(_playerService.shortsTextureId) ??
+                state.shortsTextureId,
+            isFirstFrameRendered: false,
+            isPreDecodedHit: false,
+            videoWidth: 0,
+            videoHeight: 0,
+            clearActiveVideoId: true,
+          );
+        }
+        return;
+      }
+
+      if (result.preDecodedHit) {
+        final swappedTextureId =
+            _validTextureId(result.textureId) ??
+            _validTextureId(_playerService.shortsTextureId) ??
+            state.shortsTextureId;
+        final frameReady = _playerService.shortsState.isFirstFrameRendered;
+        if (frameReady) {
+          final nextWidth = result.width > 0 ? result.width : state.videoWidth;
+          final nextHeight =
+              result.height > 0 ? result.height : state.videoHeight;
+          if (state.shortsTextureId != swappedTextureId ||
+              state.activeVideoId != item.videoId ||
+              !state.isFirstFrameRendered ||
+              !state.isPreDecodedHit ||
+              !state.isPlaying ||
+              state.videoWidth != nextWidth ||
+              state.videoHeight != nextHeight ||
+              state.errorMessage != null) {
+            state = state.copyWith(
+              shortsTextureId: swappedTextureId,
+              activeVideoId: item.videoId,
+              isFirstFrameRendered: true,
+              isPreDecodedHit: true,
+              isPlaying: true,
+              videoWidth: nextWidth,
+              videoHeight: nextHeight,
+              clearErrorMessage: true,
+            );
+          }
+          _maybePrepareAndPreloadUpcoming();
+        } else {
+          // Standby swapped while still STATE_BUFFERING (Frame 0 not decoded yet):
+          // swap to standby textureId immediately but keep thumbnail visible until
+          // real firstFrame arrives so we never flash a black surface!
+          state = state.copyWith(
+            shortsTextureId: swappedTextureId,
+            isFirstFrameRendered: false,
+            isPreDecodedHit: false,
+            isPlaying: true,
+            videoWidth: 0,
+            videoHeight: 0,
+            clearActiveVideoId: true,
+            clearErrorMessage: true,
+          );
+        }
+      } else {
+        if (optimisticHit && !_playerService.shortsState.isFirstFrameRendered) {
+          state = state.copyWith(
+            shortsTextureId:
+                _validTextureId(result.textureId) ??
+                _validTextureId(_playerService.shortsTextureId) ??
+                state.shortsTextureId,
+            isFirstFrameRendered: false,
+            isPreDecodedHit: false,
+            videoWidth: 0,
+            videoHeight: 0,
+            clearActiveVideoId: true,
+          );
+        }
+        _syncFromService(_playerService.shortsState);
+        if (state.isFirstFrameRendered && state.isActive && !_userPaused) {
+          _maybePrepareAndPreloadUpcoming();
+        }
+      }
+    } catch (e) {
+      if (_activatingGeneration == generation) {
+        _activatingGeneration = null;
+      }
+      if (generation == _playGeneration) {
+        _pendingStandbyVideoId = null;
+        _pendingStandbyTextureId = null;
+      }
+      if (_loadedVideoId == item.videoId) {
+        _loadedVideoId = null;
+      }
+      if (!mounted || generation != _playGeneration) return;
+      _clearPreparedTracking();
+      state = state.copyWith(
+        shortsTextureId:
+            _validTextureId(_playerService.shortsTextureId) ??
+            state.shortsTextureId,
+        isPlaying: false,
+        isFirstFrameRendered: false,
+        isPreDecodedHit: false,
+        videoWidth: 0,
+        videoHeight: 0,
+        clearActiveVideoId: true,
+        errorMessage: e.toString(),
+      );
+    } finally {
+      if (_activatingGeneration == generation) {
+        _activatingGeneration = null;
+      }
+    }
+  }
+
+  /// Immediately retries playback for the currently displayed Short after an error.
+  Future<void> retryCurrentShort() async {
+    if (state.items.isEmpty) {
+      return loadFeed();
+    }
+    // A second tap can arrive before the error overlay repaints. The first
+    // retry clears the error synchronously; only a new failure can retry.
+    if (!state.isActive || state.errorMessage == null) return;
+    _userPaused = false;
+    _loadedVideoId = null;
+    _clearPreparedTracking();
+    state = state.copyWith(
+      isFirstFrameRendered: false,
+      isPreDecodedHit: false,
+      clearActiveVideoId: true,
+      clearErrorMessage: true,
+    );
+    await _playCurrentShort();
+  }
+
+  void _maybePrepareAndPreloadUpcoming() {
+    if (!mounted || !state.isActive || _userPaused || _isActivatingShort) return;
+    if (!state.isFirstFrameRendered) return;
+    final idx = state.currentIndex;
+    if (idx < 0 || idx >= state.items.length) return;
+    final currentItem = state.items[idx];
+    if (state.activeVideoId != currentItem.videoId) return;
+    if (_preparedForCurrentIndex == idx &&
+        _preparedForCurrentVideoId == currentItem.videoId) {
+      return;
+    }
+
+    _preparedForCurrentIndex = idx;
+    _preparedForCurrentVideoId = currentItem.videoId;
+
+    // 1. Pre-decode Frame 0 of currentIndex + 1 on the standby Shorts ExoPlayer.
+    if (idx + 1 < state.items.length) {
+      final nextItem = state.items[idx + 1];
+      if (nextItem.videoId.isNotEmpty &&
+          nextItem.videoId != currentItem.videoId) {
+        unawaited(
+          _playerService
+              .prepareNextShort(
+                videoId: nextItem.videoId,
+                title: nextItem.title,
+                author: nextItem.channelTitle,
+                thumbnailUrl: nextItem.thumbnailUrl,
+                preferVietnameseAudio: true,
+              )
+              .catchError((_) => null),
+        );
+      }
+    }
+
+    // 2. Ensure manifest + full Seg0 in SimpleCache for [index + 1, index + 2].
+    _preloadUpcoming(idx);
+  }
+
+  void _preloadUpcoming(int index) {
+    final upcomingIds = <String>[];
+    for (var offset = 1; offset <= 2; offset++) {
+      final nextIdx = index + offset;
+      if (nextIdx < state.items.length) {
+        final id = state.items[nextIdx].videoId;
+        if (id.isNotEmpty) {
+          upcomingIds.add(id);
+        }
+      }
+    }
+    if (upcomingIds.isNotEmpty) {
+      unawaited(_playerService.preloadShorts(upcomingIds).catchError((_) {}));
     }
   }
 
   void togglePlay() {
-    state = state.copyWith(isPlaying: !state.isPlaying);
+    if (state.isPlaying) {
+      _userPaused = true;
+      _playGeneration++;
+      state = state.copyWith(isPlaying: false);
+      unawaited(_playerService.pauseShorts().catchError((_) {}));
+    } else {
+      _userPaused = false;
+      state = state.copyWith(
+        isPlaying: true,
+        isActive: true,
+        clearErrorMessage: true,
+      );
+      _pauseWatchIfActive();
+      final current =
+          (state.currentIndex >= 0 && state.currentIndex < state.items.length)
+          ? state.items[state.currentIndex]
+          : null;
+      if (current != null && _canResumeCurrentShort(current)) {
+        unawaited(_playerService.resumeShorts().catchError((_) {}));
+        if (state.isFirstFrameRendered) {
+          _maybePrepareAndPreloadUpcoming();
+        }
+      } else {
+        unawaited(_playCurrentShort());
+      }
+    }
   }
 
   void toggleLike(int index) {
@@ -76,9 +801,26 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
       state = state.copyWith(items: list);
     }
   }
+
+  @override
+  void dispose() {
+    _playGeneration++;
+    _clearPreparedTracking();
+    _shortsSub?.cancel();
+    _watchSub?.cancel();
+    if (_isWatchActive) {
+      unawaited(_playerService.stopShorts().catchError((_) {}));
+    } else {
+      unawaited(_playerService.pauseShorts().catchError((_) {}));
+    }
+    super.dispose();
+  }
 }
 
-final shortsProvider = StateNotifierProvider<ShortsNotifier, ShortsState>((ref) {
+final shortsProvider = StateNotifierProvider<ShortsNotifier, ShortsState>((
+  ref,
+) {
   final client = ref.watch(innertubeClientProvider);
-  return ShortsNotifier(client: client);
+  final playerService = ref.watch(playerServiceProvider);
+  return ShortsNotifier(client: client, playerService: playerService);
 });

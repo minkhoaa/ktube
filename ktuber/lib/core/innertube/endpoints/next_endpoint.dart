@@ -3,7 +3,10 @@ import '../models/watch_next_response.dart';
 import '../models/comment_thread.dart';
 
 class NextEndpoint {
-  static WatchNextResponse parseWatchNextJson(Map<String, dynamic> json, String videoId) {
+  static WatchNextResponse parseWatchNextJson(
+    Map<String, dynamic> json,
+    String videoId,
+  ) {
     String title = '';
     String description = '';
     String channelId = '';
@@ -16,18 +19,29 @@ class NextEndpoint {
     int? commentCount;
     bool commentsDisabled = false;
     final List<VideoItem> relatedVideos = [];
+    final Set<String> seenRelatedIds = {};
 
     try {
-      final results = json['contents']?['twoColumnWatchNextResults']?['results']?['results']?['contents'] as List?;
+      final results =
+          json['contents']?['twoColumnWatchNextResults']?['results']?['results']?['contents']
+              as List?;
       if (results != null) {
         for (final item in results) {
-          if (item is! Map<String, dynamic>) continue;
+          if (item is! Map) continue;
+          final map = Map<String, dynamic>.from(item);
 
           // Primary Info
-          if (item.containsKey('videoPrimaryInfoRenderer')) {
-            final primary = item['videoPrimaryInfoRenderer'] as Map<String, dynamic>;
+          if (map.containsKey('videoPrimaryInfoRenderer')) {
+            final primary = Map<String, dynamic>.from(
+              map['videoPrimaryInfoRenderer'] as Map,
+            );
             title = _extractText(primary['title']) ?? title;
-            final viewsText = primary['viewCount']?['videoViewCountRenderer']?['viewCount']?['simpleText'] as String?;
+            final viewRenderer =
+                primary['viewCount']?['videoViewCountRenderer'] as Map?;
+            final viewsText =
+                _extractText(viewRenderer?['viewCount']) ??
+                viewRenderer?['originalViewCount'] as String? ??
+                _extractText(viewRenderer?['shortViewCount']);
             if (viewsText != null) {
               final cleaned = viewsText.replaceAll(RegExp(r'[^0-9]'), '');
               viewCount = int.tryParse(cleaned);
@@ -36,48 +50,61 @@ class NextEndpoint {
           }
 
           // Secondary Info
-          if (item.containsKey('videoSecondaryInfoRenderer')) {
-            final secondary = item['videoSecondaryInfoRenderer'] as Map<String, dynamic>;
-            final owner = secondary['owner']?['videoOwnerRenderer'] as Map<String, dynamic>?;
+          if (map.containsKey('videoSecondaryInfoRenderer')) {
+            final secondary = Map<String, dynamic>.from(
+              map['videoSecondaryInfoRenderer'] as Map,
+            );
+            final owner = secondary['owner']?['videoOwnerRenderer'] as Map?;
             if (owner != null) {
               channelTitle = _extractText(owner['title']) ?? channelTitle;
-              channelId = owner['navigationEndpoint']?['browseEndpoint']?['browseId'] as String? ??
-                  owner['title']?['runs']?[0]?['navigationEndpoint']?['browseEndpoint']?['browseId'] as String? ??
+              channelId =
+                  owner['navigationEndpoint']?['browseEndpoint']?['browseId']
+                      as String? ??
+                  owner['title']?['runs']?[0]?['navigationEndpoint']?['browseEndpoint']?['browseId']
+                      as String? ??
                   channelId;
               subscriberCountText = _extractText(owner['subscriberCountText']);
               final thumbs = owner['thumbnail']?['thumbnails'] as List?;
-              if (thumbs != null && thumbs.isNotEmpty) {
-                channelAvatarUrl = thumbs.last['url'] as String?;
+              if (thumbs != null && thumbs.isNotEmpty && thumbs.last is Map) {
+                channelAvatarUrl = (thumbs.last as Map)['url'] as String?;
               }
             }
 
-            final descAttr = secondary['attributedDescription']?['content'] as String?;
+            final descAttr =
+                secondary['attributedDescription']?['content'] as String?;
             if (descAttr != null && descAttr.isNotEmpty) {
               description = descAttr;
             } else {
-              description = _extractText(secondary['description']) ?? description;
+              description =
+                  _extractText(secondary['description']) ?? description;
             }
           }
 
           // Comments Section
-          if (item.containsKey('itemSectionRenderer')) {
-            final itemSection = item['itemSectionRenderer'] as Map<String, dynamic>;
+          if (map.containsKey('itemSectionRenderer')) {
+            final itemSection = Map<String, dynamic>.from(
+              map['itemSectionRenderer'] as Map,
+            );
             final contents = itemSection['contents'] as List?;
             if (contents != null) {
               for (final subItem in contents) {
-                if (subItem is Map<String, dynamic>) {
-                  if (subItem.containsKey('commentsEntryPointHeaderRenderer')) {
-                    final header = subItem['commentsEntryPointHeaderRenderer'];
-                    final countStr = _extractText(header['commentCount']);
-                    if (countStr != null) {
-                      final cleaned = countStr.replaceAll(RegExp(r'[^0-9]'), '');
-                      commentCount = int.tryParse(cleaned);
+                if (subItem is! Map) continue;
+                if (subItem.containsKey('commentsEntryPointHeaderRenderer')) {
+                  final header =
+                      subItem['commentsEntryPointHeaderRenderer'] as Map?;
+                  final countStr = _extractText(header?['commentCount']);
+                  if (countStr != null && countStr.trim().isNotEmpty) {
+                    final parsed = _parseShortCount(countStr);
+                    if (parsed > 0 || countStr.trim() == '0') {
+                      commentCount = parsed;
                     }
-                  } else if (subItem.containsKey('messageRenderer')) {
-                    final msg = _extractText(subItem['messageRenderer']?['text']);
-                    if (msg != null && msg.toLowerCase().contains('comments are turned off')) {
-                      commentsDisabled = true;
-                    }
+                  }
+                } else if (subItem.containsKey('messageRenderer')) {
+                  final msg = _extractText(subItem['messageRenderer']?['text']);
+                  if (msg != null &&
+                      (msg.toLowerCase().contains('comments are turned off') ||
+                          msg.toLowerCase().contains('tắt tính năng bình luận'))) {
+                    commentsDisabled = true;
                   }
                 }
               }
@@ -85,13 +112,20 @@ class NextEndpoint {
 
             // Extract continuation token
             final continuations = itemSection['continuations'] as List?;
-            if (continuations != null && continuations.isNotEmpty) {
-              commentContinuationToken = continuations.first['nextContinuationData']?['continuation'] as String?;
+            if (continuations != null &&
+                continuations.isNotEmpty &&
+                continuations.first is Map) {
+              commentContinuationToken ??=
+                  (continuations.first as Map)['nextContinuationData']?['continuation']
+                      as String?;
             }
             if (commentContinuationToken == null && contents != null) {
               for (final subItem in contents) {
-                if (subItem is Map<String, dynamic> && subItem.containsKey('continuationItemRenderer')) {
-                  commentContinuationToken = subItem['continuationItemRenderer']?['continuationEndpoint']?['continuationCommand']?['token'] as String?;
+                if (subItem is Map &&
+                    subItem.containsKey('continuationItemRenderer')) {
+                  commentContinuationToken =
+                      subItem['continuationItemRenderer']?['continuationEndpoint']?['continuationCommand']?['token']
+                          as String?;
                 }
               }
             }
@@ -99,38 +133,61 @@ class NextEndpoint {
         }
       }
 
-      // Related Videos
-      final secondaryResults = json['contents']?['twoColumnWatchNextResults']?['secondaryResults']?['secondaryResults']?['results'] as List?;
-      if (secondaryResults != null) {
-        for (final item in secondaryResults) {
-          if (item is! Map<String, dynamic>) continue;
-          if (item.containsKey('compactVideoRenderer')) {
-            final renderer = item['compactVideoRenderer'] as Map<String, dynamic>;
-            final id = renderer['videoId'] as String? ?? '';
-            final relTitle = _extractText(renderer['title']) ?? '';
-            final relAuthor = _extractText(renderer['shortBylineText']) ?? _extractText(renderer['longBylineText']) ?? '';
-            final relDuration = _extractText(renderer['lengthText']) ?? '';
-            String relThumb = '';
-            final thumbs = renderer['thumbnail']?['thumbnails'] as List?;
-            if (thumbs != null && thumbs.isNotEmpty) {
-              relThumb = thumbs.last['url'] as String? ?? '';
-            }
-            final relViews = _extractText(renderer['viewCountText']);
+      // Fallback: check engagementPanels for comment continuation token & count on WEB 2026
+      if (commentContinuationToken == null || commentCount == null) {
+        final panels = json['engagementPanels'] as List?;
+        if (panels != null) {
+          for (final panel in panels) {
+            if (panel is! Map) continue;
+            final renderer =
+                panel['engagementPanelSectionListRenderer'] as Map?;
+            if (renderer == null) continue;
+            final panelId = renderer['panelIdentifier'] as String? ?? '';
+            if (!panelId.contains('comment')) continue;
 
-            if (id.isNotEmpty) {
-              relatedVideos.add(
-                VideoItem(
-                  id: id,
-                  title: relTitle,
-                  author: relAuthor,
-                  duration: relDuration,
-                  thumbnailUrl: relThumb,
-                  viewCount: relViews,
-                ),
+            if (commentCount == null) {
+              final countText = _extractText(
+                renderer['header']?['engagementPanelTitleHeaderRenderer']?['contextualInfo'],
               );
+              if (countText != null && countText.trim().isNotEmpty) {
+                final parsed = _parseShortCount(countText);
+                if (parsed > 0 || countText.trim() == '0') {
+                  commentCount = parsed;
+                }
+              }
+            }
+
+            if (commentContinuationToken == null) {
+              final sections =
+                  renderer['content']?['sectionListRenderer']?['contents']
+                      as List?;
+              if (sections == null) continue;
+              for (final sec in sections) {
+                if (sec is! Map) continue;
+                final secContents =
+                    sec['itemSectionRenderer']?['contents'] as List?;
+                if (secContents == null) continue;
+                for (final sub in secContents) {
+                  if (sub is Map && sub.containsKey('continuationItemRenderer')) {
+                    commentContinuationToken =
+                        sub['continuationItemRenderer']?['continuationEndpoint']?['continuationCommand']?['token']
+                            as String?;
+                    if (commentContinuationToken != null) break;
+                  }
+                }
+                if (commentContinuationToken != null) break;
+              }
             }
           }
         }
+      }
+
+      // Related Videos: supports both legacy compactVideoRenderer AND YouTube 2026 lockupViewModel
+      final secondaryResults =
+          json['contents']?['twoColumnWatchNextResults']?['secondaryResults']?['secondaryResults']?['results']
+              as List?;
+      if (secondaryResults != null) {
+        _extractRelatedItems(secondaryResults, relatedVideos, seenRelatedIds);
       }
     } catch (_) {}
 
@@ -151,59 +208,208 @@ class NextEndpoint {
     );
   }
 
+  static void _extractRelatedItems(
+    List items,
+    List<VideoItem> out,
+    Set<String> seenIds,
+  ) {
+    for (final raw in items) {
+      if (raw is! Map) continue;
+
+      if (raw.containsKey('compactVideoRenderer') &&
+          raw['compactVideoRenderer'] is Map) {
+        final renderer = Map<String, dynamic>.from(
+          raw['compactVideoRenderer'] as Map,
+        );
+        final id = renderer['videoId'] as String? ?? '';
+        if (id.isNotEmpty && seenIds.add(id)) {
+          final relTitle = _extractText(renderer['title']) ?? '';
+          final relAuthor =
+              _extractText(renderer['shortBylineText']) ??
+              _extractText(renderer['longBylineText']) ??
+              '';
+          final relDuration = _extractText(renderer['lengthText']) ?? '';
+          String relThumb = '';
+          final thumbs = renderer['thumbnail']?['thumbnails'] as List?;
+          if (thumbs != null && thumbs.isNotEmpty && thumbs.last is Map) {
+            relThumb = (thumbs.last as Map)['url'] as String? ?? '';
+          }
+          final relViews =
+              _extractText(renderer['viewCountText']) ??
+              _extractText(renderer['shortViewCountText']);
+          final relPublished = _extractText(renderer['publishedTimeText']);
+          String? relChannelId;
+          final bylineRuns =
+              (renderer['shortBylineText']?['runs'] ??
+                      renderer['longBylineText']?['runs'])
+                  as List?;
+          if (bylineRuns != null &&
+              bylineRuns.isNotEmpty &&
+              bylineRuns.first is Map) {
+            relChannelId =
+                (bylineRuns.first as Map)['navigationEndpoint']?['browseEndpoint']?['browseId']
+                    as String?;
+          }
+          out.add(
+            VideoItem(
+              id: id,
+              title: relTitle,
+              author: relAuthor,
+              duration: relDuration,
+              thumbnailUrl: relThumb,
+              viewCount: relViews,
+              publishedTime: relPublished,
+              channelId: relChannelId,
+            ),
+          );
+        }
+      } else if (raw.containsKey('lockupViewModel') &&
+          raw['lockupViewModel'] is Map) {
+        final video = VideoItem.tryFromLockupViewModel(
+          Map<String, dynamic>.from(raw['lockupViewModel'] as Map),
+        );
+        if (video != null && video.id.isNotEmpty && seenIds.add(video.id)) {
+          out.add(video);
+        }
+      } else if (raw.containsKey('itemSectionRenderer') &&
+          raw['itemSectionRenderer'] is Map) {
+        final nested =
+            (raw['itemSectionRenderer'] as Map)['contents'] as List?;
+        if (nested != null) {
+          _extractRelatedItems(nested, out, seenIds);
+        }
+      }
+    }
+  }
+
   static List<CommentThread> parseCommentsJson(Map<String, dynamic> json) {
     final List<CommentThread> comments = [];
     try {
+      // Index entity payloads for YouTube 2025/2026 commentViewModel format
+      final entityByKey = <String, Map<String, dynamic>>{};
+      final mutations =
+          json['frameworkUpdates']?['entityBatchUpdate']?['mutations'] as List?;
+      if (mutations != null) {
+        for (final m in mutations) {
+          if (m is! Map) continue;
+          final entityKey = m['entityKey'] as String?;
+          final payload = m['payload']?['commentEntityPayload'];
+          if (entityKey != null && payload is Map) {
+            entityByKey[entityKey] = Map<String, dynamic>.from(payload);
+          }
+        }
+      }
+
       List? items;
       final endpoints = json['onResponseReceivedEndpoints'] as List?;
       if (endpoints != null && endpoints.isNotEmpty) {
         for (final ep in endpoints) {
-          if (ep is Map<String, dynamic>) {
-            final reloadCmd = ep['reloadContinuationItemsCommand'] ?? ep['appendContinuationItemsAction'];
-            if (reloadCmd != null && reloadCmd['continuationItems'] != null) {
-              items = reloadCmd['continuationItems'] as List?;
-              break;
+          if (ep is Map) {
+            final reloadCmd =
+                ep['reloadContinuationItemsCommand'] ??
+                ep['appendContinuationItemsAction'];
+            if (reloadCmd is Map && reloadCmd['continuationItems'] is List) {
+              items = reloadCmd['continuationItems'] as List;
+              if (items.any(
+                (i) => i is Map && i.containsKey('commentThreadRenderer'),
+              )) {
+                break;
+              }
             }
           }
         }
       }
 
       if (items == null && json.containsKey('continuationContents')) {
-        items = json['continuationContents']?['itemSectionContinuation']?['contents'] as List?;
+        items =
+            json['continuationContents']?['itemSectionContinuation']?['contents']
+                as List?;
       }
 
       if (items != null) {
         for (final item in items) {
-          if (item is! Map<String, dynamic>) continue;
-          if (item.containsKey('commentThreadRenderer')) {
-            final thread = item['commentThreadRenderer'] as Map<String, dynamic>;
-            final commentRenderer = thread['comment']?['commentRenderer'] as Map<String, dynamic>?;
-            if (commentRenderer == null) continue;
+          if (item is! Map) continue;
+          if (!item.containsKey('commentThreadRenderer')) continue;
+          final thread = Map<String, dynamic>.from(
+            item['commentThreadRenderer'] as Map,
+          );
 
+          // Reply continuation token
+          String? replyToken;
+          final replies =
+              thread['replies']?['commentRepliesRenderer']?['contents']
+                  as List?;
+          if (replies != null && replies.isNotEmpty) {
+            for (final r in replies) {
+              if (r is Map && r.containsKey('continuationItemRenderer')) {
+                replyToken =
+                    r['continuationItemRenderer']?['continuationEndpoint']?['continuationCommand']?['token']
+                        as String?;
+              }
+            }
+          }
+
+          // Legacy commentRenderer
+          final commentRenderer = thread['comment']?['commentRenderer'] as Map?;
+          if (commentRenderer != null) {
             final commentId = commentRenderer['commentId'] as String? ?? '';
-            final authorName = _extractText(commentRenderer['authorText']) ?? 'User';
+            final authorName =
+                _extractText(commentRenderer['authorText']) ?? 'User';
             String? authorAvatarUrl;
-            final thumbs = commentRenderer['authorThumbnail']?['thumbnails'] as List?;
-            if (thumbs != null && thumbs.isNotEmpty) {
-              authorAvatarUrl = thumbs.last['url'] as String?;
+            final thumbs =
+                commentRenderer['authorThumbnail']?['thumbnails'] as List?;
+            if (thumbs != null && thumbs.isNotEmpty && thumbs.last is Map) {
+              authorAvatarUrl = (thumbs.last as Map)['url'] as String?;
             }
             final text = _extractText(commentRenderer['contentText']) ?? '';
-            final publishedTime = _extractText(commentRenderer['publishedTimeText']) ?? '';
+            final publishedTime =
+                _extractText(commentRenderer['publishedTimeText']) ?? '';
             final voteCountStr = _extractText(commentRenderer['voteCount']);
             final likeCount = _parseShortCount(voteCountStr);
             final replyCount = commentRenderer['replyCount'] as int? ?? 0;
-            final isOwner = commentRenderer['authorIsChannelOwner'] as bool? ?? false;
+            final isOwner =
+                commentRenderer['authorIsChannelOwner'] as bool? ?? false;
 
-            // Reply continuation token
-            String? replyToken;
-            final replies = thread['replies']?['commentRepliesRenderer']?['contents'] as List?;
-            if (replies != null && replies.isNotEmpty) {
-              for (final r in replies) {
-                if (r is Map && r.containsKey('continuationItemRenderer')) {
-                  replyToken = r['continuationItemRenderer']?['continuationEndpoint']?['continuationCommand']?['token'] as String?;
-                }
-              }
-            }
+            comments.add(
+              CommentThread(
+                commentId: commentId,
+                authorName: authorName,
+                authorAvatarUrl: authorAvatarUrl,
+                text: text,
+                publishedTimeText: publishedTime,
+                likeCount: likeCount,
+                replyCount: replyCount,
+                isChannelOwner: isOwner,
+                replyContinuationToken: replyToken,
+              ),
+            );
+            continue;
+          }
+
+          // New WEB commentViewModel + entityBatchUpdate
+          final commentVm = thread['commentViewModel']?['commentViewModel'] as Map?;
+          final commentKey = commentVm?['commentKey'] as String?;
+          if (commentKey != null && entityByKey.containsKey(commentKey)) {
+            final entity = entityByKey[commentKey]!;
+            final props = entity['properties'] as Map? ?? const {};
+            final author = entity['author'] as Map? ?? const {};
+            final toolbar = entity['toolbar'] as Map? ?? const {};
+            final commentId =
+                props['commentId'] as String? ??
+                commentVm?['commentId'] as String? ??
+                '';
+            final authorName = author['displayName'] as String? ?? 'User';
+            final authorAvatarUrl = author['avatarThumbnailUrl'] as String?;
+            final text = _extractText(props['content']) ?? '';
+            final publishedTime = props['publishedTime'] as String? ?? '';
+            final likeCount = _parseShortCount(
+              toolbar['likeCountNotliked'] as String? ??
+                  toolbar['likeCountA11y'] as String?,
+            );
+            final replyCount = _parseShortCount(
+              toolbar['replyCount'] as String?,
+            );
+            final isOwner = author['isCreator'] as bool? ?? false;
 
             comments.add(
               CommentThread(
@@ -229,30 +435,59 @@ class NextEndpoint {
   static String? _extractText(dynamic obj) {
     if (obj == null) return null;
     if (obj is String) return obj;
-    if (obj is Map<String, dynamic>) {
-      if (obj.containsKey('simpleText')) {
-        return obj['simpleText'] as String?;
+    if (obj is Map) {
+      if (obj['simpleText'] is String) {
+        return obj['simpleText'] as String;
       }
-      if (obj.containsKey('runs') && obj['runs'] is List) {
+      if (obj['content'] is String) {
+        return obj['content'] as String;
+      }
+      if (obj['runs'] is List) {
         final runs = obj['runs'] as List;
-        return runs.map((r) => (r is Map && r.containsKey('text')) ? r['text'] : '').join();
+        return runs
+            .map((r) => (r is Map && r['text'] != null) ? r['text'].toString() : '')
+            .join();
       }
     }
     return null;
   }
 
+  static final RegExp _shortCountUnitRegex = RegExp(
+    r'([0-9]+(?:[.,][0-9]+)?)\s*(TRIỆU|TRIEU|NGHÌN|NGHIN|TỶ|TY|TR|K|M|B|N|T)(?:$|\s)',
+  );
+
   static int _parseShortCount(String? text) {
     if (text == null || text.trim().isEmpty) return 0;
-    final clean = text.trim().toUpperCase();
+    final clean = text
+        .replaceAll('\u00A0', ' ')
+        .replaceAll('\u202F', ' ')
+        .trim()
+        .toUpperCase();
     try {
-      if (clean.endsWith('K')) {
-        final val = double.parse(clean.substring(0, clean.length - 1).replaceAll(',', ''));
-        return (val * 1000).toInt();
-      } else if (clean.endsWith('M')) {
-        final val = double.parse(clean.substring(0, clean.length - 1).replaceAll(',', ''));
-        return (val * 1000000).toInt();
+      final match = _shortCountUnitRegex.firstMatch(clean);
+      if (match != null) {
+        final numStr = match.group(1)!.replaceAll(',', '.');
+        final unit = match.group(2)!;
+        final val = double.parse(numStr);
+        switch (unit) {
+          case 'K':
+          case 'N':
+          case 'NGHÌN':
+          case 'NGHIN':
+            return (val * 1000).round();
+          case 'M':
+          case 'TR':
+          case 'TRIỆU':
+          case 'TRIEU':
+            return (val * 1000000).round();
+          case 'B':
+          case 'T':
+          case 'TỶ':
+          case 'TY':
+            return (val * 1000000000).round();
+        }
       }
-      return int.tryParse(clean.replaceAll(',', '')) ?? 0;
+      return int.tryParse(clean.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     } catch (_) {
       return 0;
     }

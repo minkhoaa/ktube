@@ -39,7 +39,10 @@ class EqualizerNotifier extends StateNotifier<EqualizerState> {
   EqualizerNotifier(this._ref) : super(const EqualizerState());
 
   void _syncWithPlayer() {
-    _ref.read(ktuberPlayerServiceProvider).setEqualizer(state.bandGains, state.isEnabled);
+    final gainsToApply = state.isEnabled
+        ? state.bandGains
+        : List<double>.filled(state.bandGains.length, 0.0);
+    _ref.read(ktuberPlayerServiceProvider).setEqualizer(gainsToApply);
   }
 
   static const Map<String, List<double>> presets = {

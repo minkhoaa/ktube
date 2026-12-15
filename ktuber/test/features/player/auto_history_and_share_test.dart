@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +11,7 @@ import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/history/providers/history_provider.dart';
+import 'package:ktuber/features/library/providers/downloads_provider.dart';
 import 'package:ktuber/features/player/presentation/video_player_view.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/subscriptions/providers/subscriptions_provider.dart';
@@ -25,9 +28,10 @@ void main() {
   test(
     'playVideo records the video in history after playback starts',
     () async {
+      final fakeService = _FakePlayerService();
       final container = ProviderContainer(
         overrides: [
-          playerServiceProvider.overrideWithValue(_FakePlayerService()),
+          playerServiceProvider.overrideWithValue(fakeService),
           innertubeClientProvider.overrideWithValue(_FakeInnertubeClient()),
         ],
       );
@@ -39,6 +43,54 @@ void main() {
       expect(container.read(historyProvider).items.single.video.id, video.id);
     },
   );
+
+  for (final outcome in ['accepted', 'storage failure', 'unmounted']) {
+    testWidgets('Watch download waits for registration: $outcome', (
+      tester,
+    ) async {
+      final downloads = _PendingDownload();
+      final client = _FakeInnertubeClient();
+      addTearDown(client.dispose);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playerProvider.overrideWith((ref) => _MockPlayerNotifier(video)),
+            innertubeClientProvider.overrideWithValue(client),
+            downloadsProvider.overrideWith((ref) => downloads),
+          ],
+          child: const MaterialApp(
+            home: Scaffold(body: VideoPlayerView(onCollapse: _noop)),
+          ),
+        ),
+      );
+      await tester.ensureVisible(find.text('Tải xuống'));
+      await tester.tap(find.text('Tải xuống'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('360p MP4 (Video + Audio)'));
+      await tester.pumpAndSettle();
+      expect(downloads.started, isTrue);
+      final success = find.text('Bắt đầu tải Test video (360p)');
+      final early = success.evaluate().length;
+      if (outcome == 'unmounted') {
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+      if (outcome == 'accepted') {
+        downloads.result.complete();
+      } else {
+        downloads.result.completeError(
+          const FileSystemException('registry write failed'),
+        );
+      }
+      await tester.pumpAndSettle();
+      expect(early, 0);
+      expect(success, outcome == 'accepted' ? findsOneWidget : findsNothing);
+      expect(
+        find.text('Không thể bắt đầu tải xuống. Vui lòng thử lại.'),
+        outcome == 'storage failure' ? findsOneWidget : findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('Share copies the video URL and shows a confirmation', (
     tester,
@@ -64,7 +116,9 @@ void main() {
       ProviderScope(
         overrides: [
           playerProvider.overrideWith((ref) => _MockPlayerNotifier(video)),
-          subscriptionsProvider.overrideWith((ref) => _MockSubscriptionsNotifier()),
+          subscriptionsProvider.overrideWith(
+            (ref) => _MockSubscriptionsNotifier(),
+          ),
         ],
         child: const MaterialApp(
           home: Scaffold(body: VideoPlayerView(onCollapse: _noop)),
@@ -83,34 +137,78 @@ void main() {
 void _noop() {}
 
 class _FakePlayerService extends KtuberPlayerService {
-  @override
-  void initialize() {}
-
-  @override
-  Future<void> playStream({
-    required VideoItem video,
-    required StreamManifest manifest,
-  }) async {
-    _state = const KtuberPlayerState(status: PlaybackStatus.playing);
-  }
-
+  final _controller = StreamController<KtuberPlayerState>.broadcast();
   KtuberPlayerState _state = const KtuberPlayerState(
     status: PlaybackStatus.idle,
   );
 
   @override
+  Stream<KtuberPlayerState> get stateStream => _controller.stream;
+
+  @override
   KtuberPlayerState get state => _state;
+
+  @override
+  Future<void> initialize() async {}
+
+  @override
+  Future<void> pauseShorts() async {}
+
+  @override
+  Future<void> playVideoById(
+    VideoItem video, {
+    int? preferredQualityHeight,
+    bool preferVietnameseAudio = true,
+    String? localUri,
+    String? role,
+  }) async {
+    _state = KtuberPlayerState(
+      status: PlaybackStatus.playing,
+      currentVideo: video,
+    );
+    _controller.add(_state);
+  }
+
+  @override
+  Future<void> playStream(
+    VideoItem video,
+    StreamManifest manifest, {
+    int? preferredQualityHeight,
+    bool preferVietnameseAudio = true,
+    String? localUri,
+    String? role,
+  }) async {
+    _state = KtuberPlayerState(
+      status: PlaybackStatus.playing,
+      currentVideo: video,
+    );
+    _controller.add(_state);
+  }
+
+  @override
+  Future<void> dispose() async {
+    await _controller.close();
+  }
 }
 
 class _FakeInnertubeClient extends InnertubeClient {
   @override
-  Future<StreamManifest> getPlayerManifest(String videoId) async =>
-      const StreamManifest(
-        videoId: 'video123',
-        videoStreams: [],
-        audioStreams: [],
-        progressiveStreams: [],
-      );
+  Future<StreamManifest> getPlayerManifest(
+    String videoId, {
+    bool forceRefresh = false,
+  }) async => const StreamManifest(
+    videoId: 'video123',
+    videoStreams: [],
+    audioStreams: [],
+    progressiveStreams: [
+      StreamFormat(
+        itag: 18,
+        url: 'https://test.invalid/clip',
+        mimeType: 'video/mp4',
+        qualityLabel: '360p',
+      ),
+    ],
+  );
 
   @override
   Future<WatchNextResponse> fetchWatchNext(String videoId) async =>
@@ -138,6 +236,26 @@ class _MockSubscriptionsNotifier extends StateNotifier<SubscriptionsState>
     implements SubscriptionsNotifier {
   _MockSubscriptionsNotifier()
     : super(const SubscriptionsState(channels: [], isAuthenticated: false));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _PendingDownload extends StateNotifier<DownloadsState>
+    implements DownloadsNotifier {
+  _PendingDownload() : super(const DownloadsState());
+  final result = Completer<void>();
+  bool started = false;
+
+  @override
+  Future<void> startDownload({
+    required VideoItem video,
+    required StreamFormat format,
+    required bool isAudioOnly,
+  }) {
+    started = true;
+    return result.future;
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

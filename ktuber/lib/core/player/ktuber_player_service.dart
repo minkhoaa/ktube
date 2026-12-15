@@ -1,281 +1,1299 @@
 import 'dart:async';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
+import '../innertube/models/audio_track.dart';
 import '../innertube/models/stream_manifest.dart';
 import '../innertube/models/video_item.dart';
+import 'android_media3_backend.dart';
+import 'ktuber_player_backend.dart';
 import 'player_state.dart';
 
+export 'ktuber_player_backend.dart'
+    show BackendPlayResult, PlayVideoResult, PreparedShortResult;
+
 class KtuberPlayerService {
-  Player? _player;
-  VideoController? _videoController;
-  StreamSubscription? _posSub;
-  StreamSubscription? _durSub;
-  StreamSubscription? _bufSub;
-  StreamSubscription? _playingSub;
-  StreamSubscription? _completedSub;
+  static final RegExp _qualityHeightRegex = RegExp(r'(\d{3,4})p');
+  static const Duration watchPrefetchDedupeWindow = Duration(seconds: 30);
+
+  final KtuberPlayerBackend _backend;
+  final DateTime Function() _now;
+  final StreamController<KtuberPlayerState> _stateController =
+      StreamController<KtuberPlayerState>.broadcast();
+  final StreamController<KtuberPlayerState> _shortsStateController =
+      StreamController<KtuberPlayerState>.broadcast();
 
   void Function(KtuberPlayerState)? onStateChanged;
-  KtuberPlayerState _state = const KtuberPlayerState(status: PlaybackStatus.idle);
-  List<double>? _pendingGains;
-  bool _pendingEqEnabled = false;
 
-  KtuberPlayerService({this.onStateChanged});
+  KtuberPlayerState _state = const KtuberPlayerState(
+    status: PlaybackStatus.idle,
+  );
+  KtuberPlayerState _shortsState = const KtuberPlayerState(
+    status: PlaybackStatus.idle,
+  );
+
+  StreamSubscription<BackendPlayerEvent>? _eventSub;
+  Future<void>? _mainInitFuture;
+  Future<int?>? _shortsInitFuture;
+  bool _mainInitialized = false;
+  bool _shortsInitialized = false;
+  bool _disposed = false;
+
+  int _mainPlayGeneration = 0;
+  int _shortsPlayGeneration = 0;
+  List<double>? _pendingEqualizerGains;
+
+  String? _lastWatchPrefetchKey;
+  bool _lastWatchPrefetchPrecacheFirst = false;
+  DateTime? _lastWatchPrefetchAt;
+  bool _lastWatchPrefetchAccepted = true;
+
+  String? _preparedShortVideoId;
+  int? _preparedShortTextureId;
+  int _preparedShortWidth = 0;
+  int _preparedShortHeight = 0;
+  bool _preparedShortFirstFrameReady = false;
+
+  int _shortsActivatingGeneration = 0;
+  bool _shortsReportedBufferingDuringActivate = false;
+  bool _receivedShortsFirstFrameDuringActivate = false;
+
+  static int? _validTextureId(int? raw) => (raw != null && raw >= 0) ? raw : null;
+
+  static int? _parseTextureId(dynamic raw) =>
+      _validTextureId((raw as num?)?.toInt());
+
+  KtuberPlayerService({
+    KtuberPlayerBackend? backend,
+    this.onStateChanged,
+    DateTime Function()? clock,
+  }) : _backend = backend ?? AndroidMedia3Backend(),
+       _now = clock ?? DateTime.now;
 
   KtuberPlayerState get state => _state;
-  Player? get player => _player;
-  VideoController? get videoController => _videoController;
+  Stream<KtuberPlayerState> get stateStream => _stateController.stream;
 
-  void _updateState(KtuberPlayerState newState) {
-    _state = newState;
+  KtuberPlayerState get shortsState => _shortsState;
+  Stream<KtuberPlayerState> get shortsStateStream =>
+      _shortsStateController.stream;
+
+  int? get textureId => _state.textureId;
+  int? get shortsTextureId => _shortsState.textureId;
+  bool get lastWatchPrefetchAccepted => _lastWatchPrefetchAccepted;
+  String? get preparedShortVideoId => _preparedShortVideoId;
+  int? get preparedShortTextureId => _preparedShortTextureId;
+  int get preparedShortWidth => _preparedShortWidth;
+  int get preparedShortHeight => _preparedShortHeight;
+  bool get isPreparedShortReady => _preparedShortFirstFrameReady;
+
+  void clearPreparedShortState() {
+    _preparedShortVideoId = null;
+    _preparedShortTextureId = null;
+    _preparedShortWidth = 0;
+    _preparedShortHeight = 0;
+    _preparedShortFirstFrameReady = false;
+  }
+
+  void _clearWatchPrefetchDedupe() {
+    _lastWatchPrefetchKey = null;
+    _lastWatchPrefetchPrecacheFirst = false;
+    _lastWatchPrefetchAt = null;
+  }
+
+  void _emitMainState(KtuberPlayerState next) {
+    if (_disposed) return;
+    _state = next;
     onStateChanged?.call(_state);
+    if (!_stateController.isClosed) {
+      _stateController.add(_state);
+    }
   }
 
-  void initialize() {
-    if (_player != null) return;
+  void _emitShortsState(KtuberPlayerState next) {
+    if (_disposed) return;
+    _shortsState = next;
+    if (!_shortsStateController.isClosed) {
+      _shortsStateController.add(_shortsState);
+    }
+  }
+
+  void _ensureEventSubscription() {
+    if (_eventSub != null || _disposed) return;
+    _eventSub = _backend.events.listen(_handleBackendEvent);
+  }
+
+  @override
+  String toString() =>
+      'KtuberPlayerService(main: ${_state.status}, shorts: ${_shortsState.status})';
+
+  Future<void> initialize() {
+    if (_disposed) return Future.value();
+    if (_mainInitialized && _state.textureId != null) {
+      return Future.value();
+    }
+    return _mainInitFuture ??= _doInitializeMain();
+  }
+
+  Future<void> _doInitializeMain() async {
+    final initGeneration = _mainPlayGeneration;
     try {
-      _player = Player();
-      _player!.stream.log.listen((log) => print('[MPV_LOG] ${log.prefix}: ${log.text}'));
-      _player!.stream.error.listen((err) => print('[MPV_ERR] $err'));
-      try {
-        _videoController = VideoController(_player!);
-      } catch (e) {
-        print('[KTUBER_ERR] VideoController creation error: $e');
+      _ensureEventSubscription();
+      final result = await _backend.initialize(KtuberPlayerBackend.mainSlot);
+      if (_disposed) return;
+      _mainInitialized = true;
+      final snap = result.activeSnapshot;
+      final snapStatus = snap != null ? _parseStatus(snap.status) : null;
+      final shouldRestoreSnapshot =
+          initGeneration == _mainPlayGeneration &&
+          _state.currentVideo == null &&
+          _state.status == PlaybackStatus.idle &&
+          snap != null &&
+          snap.videoId.isNotEmpty &&
+          snapStatus != null &&
+          snapStatus != PlaybackStatus.idle;
+
+      final validTexId = _validTextureId(result.textureId);
+      if (shouldRestoreSnapshot) {
+        final matchedAudio = _matchAudioTrack(
+          snap.availableAudioTracks,
+          snap.selectedAudioTrackId,
+          preferVietnamese: false,
+        );
+        _emitMainState(
+          _state.copyWith(
+            textureId: validTexId ?? _state.textureId,
+            currentVideo: VideoItem(
+              id: snap.videoId,
+              title: snap.title,
+              author: snap.author,
+              duration: '',
+              thumbnailUrl: snap.thumbnailUrl,
+            ),
+            status: snapStatus,
+            position: Duration(
+              milliseconds: snap.positionMs > 0 ? snap.positionMs : 0,
+            ),
+            duration: Duration(
+              milliseconds: snap.durationMs > 0 ? snap.durationMs : 0,
+            ),
+            videoWidth: snap.width > 0 ? snap.width : 0,
+            videoHeight: snap.height > 0 ? snap.height : 0,
+            selectedQuality: snap.selectedQuality,
+            selectedAudioTrack: matchedAudio,
+            availableQualities: snap.availableQualities,
+            availableAudioTracks: snap.availableAudioTracks,
+            isFirstFrameRendered: snap.isFirstFrameRendered,
+            clearErrorMessage: snapStatus != PlaybackStatus.error,
+          ),
+        );
+      } else if (validTexId != null) {
+        _emitMainState(_state.copyWith(textureId: validTexId));
       }
-
-      if (_pendingGains != null) {
-        setEqualizer(_pendingGains!, _pendingEqEnabled);
+      if (_pendingEqualizerGains != null) {
+        final gains = _pendingEqualizerGains!;
+        _pendingEqualizerGains = null;
+        await _backend.setEqualizer(KtuberPlayerBackend.mainSlot, gains);
       }
+    } finally {
+      _mainInitFuture = null;
+    }
+  }
 
-      _posSub = _player!.stream.position.listen((pos) {
-        print('[POS_DEBUG] ${pos.inSeconds}s');
-        _updateState(_state.copyWith(position: pos));
-      });
+  Future<int?> initializeShortsSlot() {
+    if (_disposed) return Future.value(null);
+    if (_shortsInitialized && _shortsState.textureId != null) {
+      return Future.value(_shortsState.textureId);
+    }
+    return _shortsInitFuture ??= _doInitializeShorts();
+  }
 
-      _durSub = _player!.stream.duration.listen((dur) {
-        print('[DUR_DEBUG] ${dur.inSeconds}s');
-        _updateState(_state.copyWith(duration: dur));
-      });
+  Future<int?> _doInitializeShorts() async {
+    try {
+      _ensureEventSubscription();
+      final result = await _backend.initialize(KtuberPlayerBackend.shortsSlot);
+      if (_disposed) return null;
+      _shortsInitialized = true;
+      final validTexId = _validTextureId(result.textureId);
+      if (validTexId != null) {
+        _emitShortsState(_shortsState.copyWith(textureId: validTexId));
+      }
+      return _shortsState.textureId;
+    } finally {
+      _shortsInitFuture = null;
+    }
+  }
 
-      _bufSub = _player!.stream.buffer.listen((buf) {
-        _updateState(_state.copyWith(bufferPosition: buf));
-      });
+  Future<void> prefetchPointerDown(
+    String videoId, {
+    bool isShort = false,
+  }) async {
+    if (_disposed || videoId.isEmpty) return;
+    await _backend.prefetchPointerDown(
+      videoId,
+      role: isShort ? 'shorts' : 'watch',
+    );
+  }
 
-      _playingSub = _player!.stream.playing.listen((playing) {
-        if (playing && _state.status != PlaybackStatus.playing) {
-          _updateState(_state.copyWith(status: PlaybackStatus.playing));
-        } else if (!playing && _state.status == PlaybackStatus.playing) {
-          _updateState(_state.copyWith(status: PlaybackStatus.paused));
-        }
-      });
+  Future<void> prefetchWatchCandidates(
+    List<String> videoIds, {
+    bool precacheFirst = true,
+  }) async {
+    if (_disposed) return;
+    final limited = videoIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .take(2)
+        .toList(growable: false);
+    if (limited.isEmpty) return;
 
-      _player!.stream.error.listen((err) {
-      _updateState(_state.copyWith(
-        status: PlaybackStatus.error,
-        errorMessage: err.toString(),
-      ));
-    });
+    final key = limited.join(',');
+    final now = _now();
+    final withinWindow =
+        _lastWatchPrefetchAt != null &&
+        now.difference(_lastWatchPrefetchAt!) < watchPrefetchDedupeWindow;
+    final alreadyCovered =
+        _lastWatchPrefetchKey == key &&
+        withinWindow &&
+        (!precacheFirst || _lastWatchPrefetchPrecacheFirst);
+    if (alreadyCovered) {
+      _lastWatchPrefetchAccepted = true;
+      return;
+    }
 
-    _completedSub = _player!.stream.completed.listen((completed) {
-        if (completed) {
-          _updateState(_state.copyWith(status: PlaybackStatus.completed));
-        }
-      });
+    final prevKey = _lastWatchPrefetchKey;
+    final prevPrecacheFirst = _lastWatchPrefetchPrecacheFirst;
+    final prevAt = _lastWatchPrefetchAt;
+
+    _lastWatchPrefetchKey = key;
+    _lastWatchPrefetchPrecacheFirst = precacheFirst;
+    _lastWatchPrefetchAt = now;
+
+    try {
+      final accepted = await _backend.prefetchWatchCandidates(
+        limited,
+        precacheFirst: precacheFirst,
+      );
+      _lastWatchPrefetchAccepted = accepted;
+      if (!accepted &&
+          _lastWatchPrefetchKey == key &&
+          _lastWatchPrefetchAt == now) {
+        _lastWatchPrefetchKey = prevKey;
+        _lastWatchPrefetchPrecacheFirst = prevPrecacheFirst;
+        _lastWatchPrefetchAt = prevAt;
+      }
     } catch (_) {
-      // Safe fallback when native libmpv is unavailable (e.g. headless host tests)
+      _lastWatchPrefetchAccepted = false;
+      if (_lastWatchPrefetchKey == key && _lastWatchPrefetchAt == now) {
+        _lastWatchPrefetchKey = prevKey;
+        _lastWatchPrefetchPrecacheFirst = prevPrecacheFirst;
+        _lastWatchPrefetchAt = prevAt;
+      }
+      rethrow;
     }
   }
 
-  Future<void> playOfflineFile({
-    required VideoItem video,
-    required String filePath,
+  Future<void> preloadShorts(List<String> videoIds) async {
+    if (_disposed) return;
+    final cleaned = videoIds.where((id) => id.isNotEmpty).toSet().toList();
+    if (cleaned.isEmpty) return;
+    await _backend.preloadShorts(cleaned);
+  }
+
+  Future<PreparedShortResult?> prepareNextShort({
+    required String videoId,
+    String? title,
+    String? author,
+    String? thumbnailUrl,
+    bool preferVietnameseAudio = true,
   }) async {
-    initialize();
-    _updateState(_state.copyWith(
-      status: PlaybackStatus.loading,
-      currentVideo: video,
-      position: Duration.zero,
-    ));
+    if (_disposed || videoId.isEmpty) return null;
+    final generation = _shortsPlayGeneration;
+    _ensureEventSubscription();
+    if (_preparedShortVideoId != videoId) {
+      _preparedShortVideoId = videoId;
+      _preparedShortTextureId = null;
+      _preparedShortWidth = 0;
+      _preparedShortHeight = 0;
+      _preparedShortFirstFrameReady = false;
+    }
+    try {
+      final result = await _backend.prepareNextShort(
+        videoId: videoId,
+        title: title,
+        author: author,
+        thumbnailUrl: thumbnailUrl,
+        preferVietnameseAudio: preferVietnameseAudio,
+      );
+      if (_disposed || generation != _shortsPlayGeneration) return null;
+      if (result == null) {
+        if (_preparedShortVideoId == videoId &&
+            !_preparedShortFirstFrameReady) {
+          clearPreparedShortState();
+        }
+        return null;
+      }
+      final sameVideo = _preparedShortVideoId == result.videoId;
+      final validTexId = _validTextureId(result.textureId);
+      _preparedShortVideoId = result.videoId;
+      _preparedShortTextureId =
+          validTexId ?? (sameVideo ? _preparedShortTextureId : null);
+      if (!sameVideo) {
+        _preparedShortWidth = 0;
+        _preparedShortHeight = 0;
+      }
+      _preparedShortFirstFrameReady =
+          result.alreadyReady || (sameVideo && _preparedShortFirstFrameReady);
+      return result;
+    } catch (_) {
+      if (_preparedShortVideoId == videoId && !_preparedShortFirstFrameReady) {
+        clearPreparedShortState();
+      }
+      return null;
+    }
+  }
+
+  Future<PlayVideoResult?> activatePreparedShort({
+    required String videoId,
+    String? title,
+    String? author,
+    String? thumbnailUrl,
+    bool preferVietnameseAudio = true,
+    bool loop = true,
+  }) async {
+    if (_disposed || videoId.isEmpty) return null;
+    final generation = ++_shortsPlayGeneration;
+
+    final prevTextureId = _shortsState.textureId;
+    final optimisticTextureId =
+        (_preparedShortVideoId == videoId && _preparedShortFirstFrameReady)
+            ? _validTextureId(_preparedShortTextureId)
+            : null;
+    final optimisticHit = optimisticTextureId != null;
+    final optimisticWidth = optimisticHit ? _preparedShortWidth : 0;
+    final optimisticHeight = optimisticHit ? _preparedShortHeight : 0;
+
+    clearPreparedShortState();
+
+    if (!_shortsInitialized || _shortsState.textureId == null) {
+      await initializeShortsSlot();
+      if (_disposed || generation != _shortsPlayGeneration) return null;
+    }
+
+    final shortVideo = VideoItem(
+      id: videoId,
+      title: title ?? '',
+      author: author ?? '',
+      duration: '',
+      thumbnailUrl: thumbnailUrl ?? '',
+    );
+
+    _shortsActivatingGeneration = generation;
+    _shortsReportedBufferingDuringActivate = false;
+    _receivedShortsFirstFrameDuringActivate = false;
+
+    _emitShortsState(
+      _shortsState.copyWith(
+        textureId: optimisticHit ? optimisticTextureId : _shortsState.textureId,
+        status:
+            optimisticHit ? PlaybackStatus.playing : PlaybackStatus.loading,
+        currentVideo: shortVideo,
+        position: Duration.zero,
+        duration: Duration.zero,
+        bufferPosition: Duration.zero,
+        isLooping: loop,
+        isFirstFrameRendered: optimisticHit,
+        videoWidth: optimisticWidth,
+        videoHeight: optimisticHeight,
+        availableQualities: const [],
+        availableAudioTracks: const [],
+        captionTracks: const [],
+        captionLines: const [],
+        clearSelectedQuality: true,
+        clearSelectedAudioTrack: true,
+        clearSelectedCaptionTrack: true,
+        clearErrorMessage: true,
+        clearLastTelemetry: true,
+      ),
+    );
 
     try {
-      final media = Media('file://$filePath');
-      await _player!.open(media, play: true);
-      await _player!.setVolume(100.0);
-      await _player!.play();
-      _updateState(_state.copyWith(
-        status: PlaybackStatus.playing,
+      final result = await _backend.activatePreparedShort(
+        videoId: videoId,
+        title: title,
+        author: author,
+        thumbnailUrl: thumbnailUrl,
+        preferVietnameseAudio: preferVietnameseAudio,
+        loop: loop,
+      );
+
+      if (_disposed || generation != _shortsPlayGeneration) return null;
+      if (result == null) {
+        if (optimisticHit && !_receivedShortsFirstFrameDuringActivate) {
+          _emitShortsState(
+            _shortsState.copyWith(
+              textureId: prevTextureId ?? _shortsState.textureId,
+              status: PlaybackStatus.idle,
+              isFirstFrameRendered: false,
+              videoWidth: 0,
+              videoHeight: 0,
+            ),
+          );
+        }
+        return null;
+      }
+
+      final matchedAudio = _matchAudioTrack(
+        result.availableAudioTracks,
+        result.selectedAudioTrackId,
+        preferVietnamese: preferVietnameseAudio,
+      );
+
+      final validResultTexId = _validTextureId(result.textureId);
+      final fallbackTexId =
+          (optimisticHit && !result.preDecodedHit)
+              ? prevTextureId
+              : _shortsState.textureId;
+      final nextTextureId = validResultTexId ?? fallbackTexId;
+
+      final frameReady = result.preDecodedHit
+          ? (optimisticHit ||
+              _receivedShortsFirstFrameDuringActivate ||
+              !_shortsReportedBufferingDuringActivate)
+          : _receivedShortsFirstFrameDuringActivate;
+
+      final nextStatus = (result.preDecodedHit && frameReady)
+          ? PlaybackStatus.playing
+          : ((optimisticHit &&
+                  !result.preDecodedHit &&
+                  !_receivedShortsFirstFrameDuringActivate)
+              ? PlaybackStatus.loading
+              : _shortsState.status);
+
+      final nextWidth =
+          result.width > 0
+              ? result.width
+              : (frameReady ? _shortsState.videoWidth : 0);
+      final nextHeight =
+          result.height > 0
+              ? result.height
+              : (frameReady ? _shortsState.videoHeight : 0);
+
+      _emitShortsState(
+        _shortsState.copyWith(
+          textureId: nextTextureId,
+          status: nextStatus,
+          isFirstFrameRendered: frameReady,
+          videoWidth: nextWidth,
+          videoHeight: nextHeight,
+          duration:
+              result.durationMs > 0
+                  ? Duration(milliseconds: result.durationMs)
+                  : _shortsState.duration,
+          selectedQuality:
+              result.selectedQuality ?? _shortsState.selectedQuality,
+          availableQualities:
+              result.availableQualities.isNotEmpty
+                  ? result.availableQualities
+                  : _shortsState.availableQualities,
+          availableAudioTracks: result.availableAudioTracks,
+          selectedAudioTrack: matchedAudio,
+          captionTracks: result.captionTracks,
+        ),
+      );
+
+      return result;
+    } catch (e) {
+      if (_disposed || generation != _shortsPlayGeneration) return null;
+      _emitShortsState(
+        _shortsState.copyWith(
+          textureId:
+              optimisticHit
+                  ? (prevTextureId ?? _shortsState.textureId)
+                  : _shortsState.textureId,
+          status: PlaybackStatus.error,
+          errorMessage: e.toString(),
+          isFirstFrameRendered: false,
+          videoWidth: 0,
+          videoHeight: 0,
+        ),
+      );
+      return null;
+    } finally {
+      if (_shortsActivatingGeneration == generation) {
+        _shortsActivatingGeneration = 0;
+        _shortsReportedBufferingDuringActivate = false;
+        _receivedShortsFirstFrameDuringActivate = false;
+      }
+    }
+  }
+
+  static String resolvePlaybackRole(
+    VideoItem video, {
+    String? explicitRole,
+  }) {
+    final normalizedExplicit = explicitRole?.trim().toLowerCase();
+    if (normalizedExplicit != null && normalizedExplicit.isNotEmpty) {
+      return normalizedExplicit;
+    }
+    final dur = video.duration.trim().toLowerCase();
+    if (dur == 'live' ||
+        dur == 'trực tiếp' ||
+        dur == 'truc tiep' ||
+        dur.contains('live') ||
+        dur.contains('trực tiếp') ||
+        dur.contains('truc tiep')) {
+      return 'live';
+    }
+    return 'watch';
+  }
+
+  Future<void> playVideoById(
+    VideoItem video, {
+    int? preferredQualityHeight,
+    bool preferVietnameseAudio = true,
+    String? localUri,
+    String? role,
+  }) async {
+    if (_disposed) return;
+    final generation = ++_mainPlayGeneration;
+    _clearWatchPrefetchDedupe();
+    await initialize();
+    if (_disposed || generation != _mainPlayGeneration) return;
+
+    final trimmedLocalUri = localUri?.trim();
+    final effectiveLocalUri =
+        (trimmedLocalUri != null && trimmedLocalUri.isNotEmpty)
+            ? trimmedLocalUri
+            : null;
+    final effectiveRole =
+        effectiveLocalUri != null
+            ? (role?.trim().isNotEmpty == true
+                ? role!.trim().toLowerCase()
+                : 'watch')
+            : resolvePlaybackRole(video, explicitRole: role);
+
+    // Reset first-frame flag, playback progress, and all per-video metadata
+    // immediately; NEVER set PlaybackStatus.playing or isFirstFrameRendered: true prematurely.
+    _emitMainState(
+      _state.copyWith(
+        status: PlaybackStatus.loading,
         currentVideo: video,
-        selectedQuality: 'Offline',
-      ));
+        position: Duration.zero,
+        duration: Duration.zero,
+        bufferPosition: Duration.zero,
+        isFirstFrameRendered: false,
+        videoWidth: 0,
+        videoHeight: 0,
+        availableQualities: const [],
+        availableAudioTracks: const [],
+        captionTracks: const [],
+        captionLines: const [],
+        clearSelectedQuality: true,
+        clearSelectedAudioTrack: true,
+        clearSelectedCaptionTrack: true,
+        clearWatchNextData: true,
+        clearErrorMessage: true,
+        clearLastTelemetry: true,
+      ),
+    );
+
+    try {
+      final result = await _backend.playVideo(
+        slot: KtuberPlayerBackend.mainSlot,
+        videoId: video.id,
+        role: effectiveRole,
+        title: video.title,
+        author: video.author,
+        thumbnailUrl: video.thumbnailUrl,
+        preferredQualityHeight: preferredQualityHeight,
+        preferVietnameseAudio: preferVietnameseAudio,
+        autoPlay: true,
+        loop: _state.isLooping,
+        localUri: effectiveLocalUri,
+      );
+
+      if (_disposed || generation != _mainPlayGeneration) return;
+      if (result == null) return;
+
+      final matchedAudio = _matchAudioTrack(
+        result.availableAudioTracks,
+        result.selectedAudioTrackId,
+        preferVietnamese: preferVietnameseAudio,
+      );
+
+      _emitMainState(
+        _state.copyWith(
+          duration:
+              result.durationMs > 0
+                  ? Duration(milliseconds: result.durationMs)
+                  : _state.duration,
+          selectedQuality: result.selectedQuality ?? _state.selectedQuality,
+          availableQualities:
+              result.availableQualities.isNotEmpty
+                  ? result.availableQualities
+                  : _state.availableQualities,
+          availableAudioTracks:
+              result.availableAudioTracks.isNotEmpty
+                  ? result.availableAudioTracks
+                  : _state.availableAudioTracks,
+          selectedAudioTrack: matchedAudio ?? _state.selectedAudioTrack,
+          captionTracks: result.captionTracks,
+        ),
+      );
     } catch (e) {
-      _updateState(_state.copyWith(
-        status: PlaybackStatus.error,
-        errorMessage: e.toString(),
-      ));
+      if (_disposed || generation != _mainPlayGeneration) return;
+      _emitMainState(
+        _state.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: e.toString(),
+          isFirstFrameRendered: false,
+        ),
+      );
     }
   }
 
-  Future<void> playStream({
-    required VideoItem video,
-    required StreamManifest manifest,
+  /// Plays a video with a pre-fetched [StreamManifest] without mutating the
+  /// manifest's stream lists and without triggering double native open calls.
+  Future<void> playStream(
+    VideoItem video,
+    StreamManifest manifest, {
+    int? preferredQualityHeight,
+    bool preferVietnameseAudio = true,
+    String? localUri,
+    String? role,
   }) async {
-    initialize();
-    _updateState(_state.copyWith(
-      status: PlaybackStatus.loading,
-      currentVideo: video,
-      position: Duration.zero,
-    ));
+    if (_disposed) return;
 
-    try {
-      // Find Vietnamese audio track if present
-      final viTrack = manifest.findVietnameseAudioTrack();
-      StreamFormat? chosenAudio;
+    final effectiveLocalUri =
+        (localUri != null && localUri.trim().isNotEmpty)
+            ? localUri.trim()
+            : _extractLocalUriFromManifest(manifest);
 
-      if (viTrack != null) {
-        for (final audio in manifest.audioStreams) {
-          if (audio.audioTrack?.id == viTrack.id) {
-            chosenAudio = audio;
-            break;
-          }
-        }
-      }
+    // Extract fallback metadata non-destructively (never mutates manifest lists)
+    final manifestQualities = manifest.availableQualities;
+    final manifestAudioTracks = manifest.uniqueAudioTracks;
+    final preferredAudio =
+        preferVietnameseAudio
+            ? (manifest.findVietnameseAudioTrack() ??
+                (manifestAudioTracks.isNotEmpty
+                    ? manifestAudioTracks.first
+                    : null))
+            : (manifestAudioTracks.isNotEmpty
+                ? manifestAudioTracks.first
+                : null);
 
-      // Default to highest bitrate audio if Vietnamese not found
-      if (chosenAudio == null && manifest.audioStreams.isNotEmpty) {
-        manifest.audioStreams.sort((a, b) => (b.bitrate ?? 0).compareTo(a.bitrate ?? 0));
-        chosenAudio = manifest.audioStreams.first;
-      }
+    final generationBefore = _mainPlayGeneration + 1;
+    await playVideoById(
+      video,
+      preferredQualityHeight: preferredQualityHeight,
+      preferVietnameseAudio: preferVietnameseAudio,
+      localUri: effectiveLocalUri,
+      role: role ?? (manifest.isLive ? 'live' : null),
+    );
 
-      // Pick highest video stream or progressive stream
-      StreamFormat? chosenVideo;
-      if (manifest.videoStreams.isNotEmpty) {
-        manifest.videoStreams.sort((a, b) => (b.height ?? 0).compareTo(a.height ?? 0));
-        chosenVideo = manifest.videoStreams.first;
-      }
+    if (_disposed ||
+        _mainPlayGeneration != generationBefore ||
+        _state.status == PlaybackStatus.error) {
+      return;
+    }
 
-      final headers = {
-        'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
-        'Referer': 'https://www.youtube.com/',
-      };
+    // Enrich state with manifest metadata when native result left fields empty
+    final needsEnrichment =
+        (_state.availableQualities.isEmpty && manifestQualities.isNotEmpty) ||
+        (_state.availableAudioTracks.isEmpty &&
+            manifestAudioTracks.isNotEmpty) ||
+        (_state.captionTracks.isEmpty && manifest.captionTracks.isNotEmpty) ||
+        (_state.duration == Duration.zero && manifest.duration > Duration.zero);
 
-      print('[KTUBER_PLAY] Progressive streams count: ${manifest.progressiveStreams.length}');
-      print('[KTUBER_PLAY] Video-only streams count: ${manifest.videoStreams.length}');
-      print('[KTUBER_PLAY] Audio-only streams count: ${manifest.audioStreams.length}');
-
-      Media media;
-      if (manifest.progressiveStreams.isNotEmpty) {
-        manifest.progressiveStreams.sort((a, b) => (b.bitrate ?? 0).compareTo(a.bitrate ?? 0));
-        final prog = manifest.progressiveStreams.first;
-        print('[KTUBER_PLAY] Playing progressive stream (video + audio): ${prog.url}');
-        media = Media(
-          prog.url,
-          httpHeaders: headers,
-        );
-        await _player!.open(media, play: true);
-      } else if (chosenVideo != null && chosenAudio != null) {
-        print('[KTUBER_PLAY] Playing adaptive video: ${chosenVideo.url.substring(0, 60)}...');
-        print('[KTUBER_PLAY] Attaching external audio: ${chosenAudio.url.substring(0, 60)}...');
-        media = Media(
-          chosenVideo.url,
-          httpHeaders: headers,
-        );
-        await _player!.open(media, play: true);
-        try {
-          await _player!.setAudioTrack(AudioTrack.uri(chosenAudio.url));
-        } catch (e) {
-          print('[KTUBER_PLAY] setAudioTrack error: $e');
-        }
-      } else if (chosenVideo != null) {
-        print('[KTUBER_PLAY] Playing video only: ${chosenVideo.url.substring(0, 60)}...');
-        media = Media(chosenVideo.url, httpHeaders: headers);
-        await _player!.open(media, play: true);
-      } else if (chosenAudio != null) {
-        print('[KTUBER_PLAY] Playing audio only: ${chosenAudio.url.substring(0, 60)}...');
-        media = Media(chosenAudio.url, httpHeaders: headers);
-        await _player!.open(media, play: true);
-      } else {
-        throw Exception('No playable video formats found');
-      }
-
-      final availableTracks = manifest.audioStreams
-          .where((s) => s.audioTrack != null)
-          .map((s) => s.audioTrack!)
-          .toList();
-
-      await _player!.open(media, play: true);
-      await _player!.setVolume(100.0);
-      await _player!.play();
-      _updateState(_state.copyWith(
-        status: PlaybackStatus.playing,
-        selectedAudioTrack: chosenAudio?.audioTrack,
-        availableAudioTracks: availableTracks,
-        selectedQuality: chosenVideo?.qualityLabel ?? 'Auto',
-      ));
-    } catch (e) {
-      _updateState(_state.copyWith(
-        status: PlaybackStatus.error,
-        errorMessage: e.toString(),
-      ));
+    if (needsEnrichment) {
+      _emitMainState(
+        _state.copyWith(
+          duration:
+              _state.duration > Duration.zero
+                  ? _state.duration
+                  : manifest.duration,
+          availableQualities:
+              _state.availableQualities.isNotEmpty
+                  ? _state.availableQualities
+                  : manifestQualities,
+          selectedQuality:
+              _state.selectedQuality ??
+              (preferredQualityHeight != null
+                  ? '${preferredQualityHeight}p'
+                  : 'Auto'),
+          availableAudioTracks:
+              _state.availableAudioTracks.isNotEmpty
+                  ? _state.availableAudioTracks
+                  : manifestAudioTracks,
+          selectedAudioTrack: _state.selectedAudioTrack ?? preferredAudio,
+          captionTracks:
+              _state.captionTracks.isNotEmpty
+                  ? _state.captionTracks
+                  : manifest.captionTracks,
+        ),
+      );
     }
   }
 
   Future<void> pause() async {
-    await _player?.pause();
-    _updateState(_state.copyWith(status: PlaybackStatus.paused));
+    if (_disposed) return;
+    final generation = _mainPlayGeneration;
+    await _backend.pause(KtuberPlayerBackend.mainSlot);
+    if (_disposed || generation != _mainPlayGeneration) return;
+    if (_state.status != PlaybackStatus.idle &&
+        _state.status != PlaybackStatus.error) {
+      _emitMainState(_state.copyWith(status: PlaybackStatus.paused));
+    }
   }
 
   Future<void> resume() async {
-    await _player?.play();
-    _updateState(_state.copyWith(status: PlaybackStatus.playing));
-  }
-
-  Future<void> seek(Duration position) async {
-    await _player?.seek(position);
-  }
-
-  static String buildEqualizerFilter(List<double> gains) {
-    const frequencies = [60, 230, 910, 3600, 14000];
-    if (gains.length != frequencies.length) {
-      throw ArgumentError.value(gains.length, 'gains.length', 'Expected five equalizer gains');
+    if (_disposed) return;
+    final generation = _mainPlayGeneration;
+    await _backend.resume(KtuberPlayerBackend.mainSlot);
+    if (_disposed || generation != _mainPlayGeneration) return;
+    if (_state.status == PlaybackStatus.paused ||
+        _state.status == PlaybackStatus.completed) {
+      _emitMainState(_state.copyWith(status: PlaybackStatus.playing));
     }
-    final filters = List.generate(
-      frequencies.length,
-      (index) => 'equalizer=f=${frequencies[index]}:g=${gains[index]}:w=1:t=q',
-    );
-    return 'lavfi=[${filters.join(',')}]';
-  }
-
-  Future<void> setEqualizer(List<double> gains, bool isEnabled) async {
-    _pendingGains = List.unmodifiable(gains);
-    _pendingEqEnabled = isEnabled;
-    await (_player?.platform as dynamic)?.command([
-      'set_property',
-      'af',
-      isEnabled ? buildEqualizerFilter(gains) : '',
-    ]);
-  }
-
-  Future<void> setRate(double rate) async {
-    await _player?.setRate(rate);
-    _updateState(_state.copyWith(playbackRate: rate));
-  }
-
-  void toggleLoop(bool loop) {
-    _updateState(_state.copyWith(isLooping: loop));
   }
 
   Future<void> stop() async {
-    await _player?.stop();
-    _updateState(const KtuberPlayerState(status: PlaybackStatus.idle));
+    if (_disposed) return;
+    _mainPlayGeneration++;
+    _clearWatchPrefetchDedupe();
+    await _backend.stop(KtuberPlayerBackend.mainSlot);
+    if (_disposed) return;
+    _emitMainState(
+      KtuberPlayerState(
+        status: PlaybackStatus.idle,
+        textureId: _state.textureId,
+      ),
+    );
   }
 
-  void dispose() {
-    _posSub?.cancel();
-    _durSub?.cancel();
-    _bufSub?.cancel();
-    _playingSub?.cancel();
-    _completedSub?.cancel();
-    _player?.dispose();
-    _player = null;
+  Future<void> seekTo(Duration position) async {
+    if (_disposed) return;
+    final generation = _mainPlayGeneration;
+    final clamped = position < Duration.zero ? Duration.zero : position;
+    await _backend.seekTo(KtuberPlayerBackend.mainSlot, clamped.inMilliseconds);
+    if (_disposed || generation != _mainPlayGeneration) return;
+    _emitMainState(_state.copyWith(position: clamped));
+  }
+
+  Future<void> setPlaybackRate(double rate) async {
+    if (_disposed) return;
+    final clamped = rate.isFinite ? rate.clamp(0.25, 4.0) : 1.0;
+    await _backend.setPlaybackRate(KtuberPlayerBackend.mainSlot, clamped);
+    if (_disposed) return;
+    _emitMainState(_state.copyWith(playbackRate: clamped));
+  }
+
+  Future<void> setLooping(bool looping) async {
+    if (_disposed) return;
+    await _backend.setLooping(KtuberPlayerBackend.mainSlot, looping);
+    if (_disposed) return;
+    _emitMainState(_state.copyWith(isLooping: looping));
+  }
+
+  Future<void> setVolume(double volume) async {
+    if (_disposed) return;
+    final clamped = volume.isFinite ? volume.clamp(0.0, 1.0) : 1.0;
+    await _backend.setVolume(KtuberPlayerBackend.mainSlot, clamped);
+  }
+
+  Future<void> setQuality(String qualityLabel) async {
+    if (_disposed) return;
+    final trimmed = qualityLabel.trim();
+    final isOfflineLabel = trimmed.toLowerCase() == 'offline';
+    final maxHeight = isOfflineLabel ? 0 : parseMaxHeight(trimmed);
+    await _backend.setQuality(KtuberPlayerBackend.mainSlot, maxHeight);
+    if (_disposed) return;
+    _emitMainState(
+      _state.copyWith(
+        selectedQuality: isOfflineLabel
+            ? 'Offline'
+            : (maxHeight == 0 ? 'Auto' : qualityLabel),
+      ),
+    );
+  }
+
+  Future<void> setAudioTrack(AudioTrack track) async {
+    if (_disposed) return;
+    await _backend.setAudioTrack(
+      KtuberPlayerBackend.mainSlot,
+      languageCode: track.effectiveLanguageCode,
+      trackId: track.id.isNotEmpty ? track.id : null,
+    );
+    if (_disposed) return;
+    _emitMainState(_state.copyWith(selectedAudioTrack: track));
+  }
+
+  Future<void> setEqualizer(List<double> gainsDb) async {
+    if (_disposed) return;
+    final sanitized = gainsDb
+        .map((g) => g.isFinite ? g.clamp(-15.0, 15.0) : 0.0)
+        .toList(growable: false);
+    if (!_mainInitialized) {
+      _pendingEqualizerGains = sanitized;
+    }
+    await _backend.setEqualizer(KtuberPlayerBackend.mainSlot, sanitized);
+  }
+
+  Future<void> playShort(
+    String videoId, {
+    String? title,
+    String? author,
+    String? thumbnailUrl,
+  }) async {
+    if (_disposed || videoId.isEmpty) return;
+    final generation = ++_shortsPlayGeneration;
+    await initializeShortsSlot();
+    if (_disposed || generation != _shortsPlayGeneration) return;
+
+    final shortVideo = VideoItem(
+      id: videoId,
+      title: title ?? '',
+      author: author ?? '',
+      duration: '',
+      thumbnailUrl: thumbnailUrl ?? '',
+    );
+
+    _emitShortsState(
+      _shortsState.copyWith(
+        status: PlaybackStatus.loading,
+        currentVideo: shortVideo,
+        position: Duration.zero,
+        duration: Duration.zero,
+        bufferPosition: Duration.zero,
+        isLooping: true,
+        isFirstFrameRendered: false,
+        videoWidth: 0,
+        videoHeight: 0,
+        availableQualities: const [],
+        availableAudioTracks: const [],
+        captionTracks: const [],
+        captionLines: const [],
+        clearSelectedQuality: true,
+        clearSelectedAudioTrack: true,
+        clearSelectedCaptionTrack: true,
+        clearErrorMessage: true,
+        clearLastTelemetry: true,
+      ),
+    );
+
+    try {
+      final result = await _backend.playVideo(
+        slot: KtuberPlayerBackend.shortsSlot,
+        videoId: videoId,
+        role: 'shorts',
+        title: title,
+        author: author,
+        thumbnailUrl: thumbnailUrl,
+        preferVietnameseAudio: true,
+        autoPlay: true,
+        loop: true,
+      );
+
+      if (_disposed || generation != _shortsPlayGeneration) return;
+      if (result == null) return;
+
+      final matchedAudio = _matchAudioTrack(
+        result.availableAudioTracks,
+        result.selectedAudioTrackId,
+        preferVietnamese: true,
+      );
+
+      _emitShortsState(
+        _shortsState.copyWith(
+          textureId: _validTextureId(result.textureId) ?? _shortsState.textureId,
+          duration:
+              result.durationMs > 0
+                  ? Duration(milliseconds: result.durationMs)
+                  : _shortsState.duration,
+          selectedQuality:
+              result.selectedQuality ?? _shortsState.selectedQuality,
+          availableQualities:
+              result.availableQualities.isNotEmpty
+                  ? result.availableQualities
+                  : _shortsState.availableQualities,
+          availableAudioTracks: result.availableAudioTracks,
+          selectedAudioTrack: matchedAudio,
+          captionTracks: result.captionTracks,
+        ),
+      );
+    } catch (e) {
+      if (_disposed || generation != _shortsPlayGeneration) return;
+      _emitShortsState(
+        _shortsState.copyWith(
+          status: PlaybackStatus.error,
+          errorMessage: e.toString(),
+          isFirstFrameRendered: false,
+        ),
+      );
+    }
+  }
+
+  Future<void> pauseShorts() async {
+    if (_disposed) return;
+    final generation = _shortsPlayGeneration;
+    await _backend.pause(KtuberPlayerBackend.shortsSlot);
+    if (_disposed || generation != _shortsPlayGeneration) return;
+    if (_shortsState.status != PlaybackStatus.idle &&
+        _shortsState.status != PlaybackStatus.error) {
+      _emitShortsState(_shortsState.copyWith(status: PlaybackStatus.paused));
+    }
+  }
+
+  Future<void> resumeShorts() async {
+    if (_disposed) return;
+    final generation = _shortsPlayGeneration;
+    await _backend.resume(KtuberPlayerBackend.shortsSlot);
+    if (_disposed || generation != _shortsPlayGeneration) return;
+    if (_shortsState.status == PlaybackStatus.paused ||
+        _shortsState.status == PlaybackStatus.completed) {
+      _emitShortsState(_shortsState.copyWith(status: PlaybackStatus.playing));
+    }
+  }
+
+  Future<void> stopShorts() async {
+    if (_disposed) return;
+    _shortsPlayGeneration++;
+    clearPreparedShortState();
+    await _backend.stop(KtuberPlayerBackend.shortsSlot);
+    if (_disposed) return;
+    _emitShortsState(
+      KtuberPlayerState(
+        status: PlaybackStatus.idle,
+        textureId: _shortsState.textureId,
+      ),
+    );
+  }
+
+  Future<void> disposeShortsSlot() async {
+    if (_disposed) return;
+    _shortsPlayGeneration++;
+    _shortsInitialized = false;
+    clearPreparedShortState();
+    await _backend.disposeSlot(KtuberPlayerBackend.shortsSlot);
+    if (_disposed) return;
+    _emitShortsState(const KtuberPlayerState(status: PlaybackStatus.idle));
+  }
+
+  Future<Map<String, dynamic>> getTelemetry({
+    String slot = KtuberPlayerBackend.mainSlot,
+  }) async {
+    if (_disposed) return const <String, dynamic>{};
+    return _backend.getTelemetry(slot);
+  }
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    _mainPlayGeneration++;
+    _shortsPlayGeneration++;
+    clearPreparedShortState();
+    try {
+      await _eventSub?.cancel();
+    } catch (_) {}
+    _eventSub = null;
+    if (_shortsInitialized) {
+      _shortsInitialized = false;
+      try {
+        await _backend.disposeSlot(KtuberPlayerBackend.shortsSlot);
+      } catch (_) {}
+    }
+    if (_mainInitialized) {
+      _mainInitialized = false;
+      try {
+        await _backend.disposeSlot(KtuberPlayerBackend.mainSlot);
+      } catch (_) {}
+    }
+    try {
+      await _backend.dispose();
+    } catch (_) {}
+    if (!_stateController.isClosed) {
+      await _stateController.close();
+    }
+    if (!_shortsStateController.isClosed) {
+      await _shortsStateController.close();
+    }
+  }
+
+  void _handleBackendEvent(BackendPlayerEvent event) {
+    if (_disposed) return;
+    if (event.slot == KtuberPlayerBackend.shortsNextSlot) {
+      if (event.type == 'firstFrame') {
+        final eventVideoId = event.data['videoId'] as String?;
+        final eventTextureId = _parseTextureId(event.data['textureId']);
+        final eventWidth = (event.data['width'] as num?)?.toInt() ?? 0;
+        final eventHeight = (event.data['height'] as num?)?.toInt() ?? 0;
+        if (eventVideoId != null &&
+            eventVideoId.isNotEmpty &&
+            _preparedShortVideoId == eventVideoId) {
+          if (eventTextureId != null) {
+            _preparedShortTextureId = eventTextureId;
+          }
+          if (eventWidth > 0) _preparedShortWidth = eventWidth;
+          if (eventHeight > 0) _preparedShortHeight = eventHeight;
+          _preparedShortFirstFrameReady = true;
+        }
+      }
+      return;
+    }
+    if (event.slot != KtuberPlayerBackend.mainSlot &&
+        event.slot != KtuberPlayerBackend.shortsSlot) {
+      return;
+    }
+    final isShorts = event.slot == KtuberPlayerBackend.shortsSlot;
+    final current = isShorts ? _shortsState : _state;
+    final emit = isShorts ? _emitShortsState : _emitMainState;
+    final data = event.data;
+
+    switch (event.type) {
+      case 'state':
+        if (current.status == PlaybackStatus.idle &&
+            current.currentVideo == null) {
+          return;
+        }
+        final nextStatus = _parseStatus(data['status'] as String?);
+        if (nextStatus == null) return;
+        final errMsg = data['errorMessage'] as String?;
+        final eventTextureId = _parseTextureId(data['textureId']);
+        if (isShorts &&
+            _shortsActivatingGeneration > 0 &&
+            _shortsActivatingGeneration == _shortsPlayGeneration) {
+          if (nextStatus == PlaybackStatus.loading) {
+            _shortsReportedBufferingDuringActivate = true;
+          } else if (nextStatus == PlaybackStatus.playing) {
+            _shortsReportedBufferingDuringActivate = false;
+          }
+        }
+        emit(
+          current.copyWith(
+            textureId:
+                (isShorts && eventTextureId != null)
+                    ? eventTextureId
+                    : current.textureId,
+            status: nextStatus,
+            errorMessage: nextStatus == PlaybackStatus.error ? errMsg : null,
+            clearErrorMessage: nextStatus != PlaybackStatus.error,
+          ),
+        );
+        break;
+
+      case 'progress':
+        if (current.status == PlaybackStatus.idle &&
+            current.currentVideo == null) {
+          return;
+        }
+        final posMs = (data['positionMs'] as num?)?.toInt() ?? 0;
+        final durMs = (data['durationMs'] as num?)?.toInt() ?? 0;
+        final bufMs = (data['bufferedPositionMs'] as num?)?.toInt() ?? 0;
+        emit(
+          current.copyWith(
+            position: Duration(milliseconds: posMs < 0 ? 0 : posMs),
+            duration:
+                durMs > 0 ? Duration(milliseconds: durMs) : current.duration,
+            bufferPosition: Duration(milliseconds: bufMs < 0 ? 0 : bufMs),
+          ),
+        );
+        break;
+
+      case 'firstFrame':
+        final eventVideoId = data['videoId'] as String?;
+        final currentVideoId = current.currentVideo?.id;
+        // Ignore delayed firstFrame events after stop() or from an aborted video.
+        if (current.status == PlaybackStatus.idle &&
+            (currentVideoId == null || currentVideoId.isEmpty)) {
+          return;
+        }
+        if (eventVideoId != null &&
+            eventVideoId.isNotEmpty &&
+            currentVideoId != null &&
+            currentVideoId.isNotEmpty &&
+            eventVideoId != currentVideoId) {
+          return;
+        }
+        final eventTextureId = _parseTextureId(data['textureId']);
+        if (isShorts &&
+            _shortsActivatingGeneration > 0 &&
+            _shortsActivatingGeneration == _shortsPlayGeneration) {
+          _receivedShortsFirstFrameDuringActivate = true;
+          _shortsReportedBufferingDuringActivate = false;
+        }
+        final width = (data['width'] as num?)?.toInt() ?? current.videoWidth;
+        final height = (data['height'] as num?)?.toInt() ?? current.videoHeight;
+        final rawTelemetry = data['telemetry'];
+        final telemetry =
+            rawTelemetry is Map
+                ? Map<String, dynamic>.from(rawTelemetry)
+                : current.lastTelemetry;
+        emit(
+          current.copyWith(
+            textureId:
+                (isShorts && eventTextureId != null)
+                    ? eventTextureId
+                    : current.textureId,
+            isFirstFrameRendered: true,
+            videoWidth: width > 0 ? width : current.videoWidth,
+            videoHeight: height > 0 ? height : current.videoHeight,
+            lastTelemetry: telemetry,
+          ),
+        );
+        break;
+
+      case 'videoSize':
+        if (current.status == PlaybackStatus.idle &&
+            current.currentVideo == null) {
+          return;
+        }
+        final width = (data['width'] as num?)?.toInt() ?? 0;
+        final height = (data['height'] as num?)?.toInt() ?? 0;
+        if (width > 0 || height > 0) {
+          emit(
+            current.copyWith(
+              videoWidth: width > 0 ? width : current.videoWidth,
+              videoHeight: height > 0 ? height : current.videoHeight,
+            ),
+          );
+        }
+        break;
+
+      case 'tracksChanged':
+        if (current.status == PlaybackStatus.idle &&
+            current.currentVideo == null) {
+          return;
+        }
+        final selectedQuality = data['selectedQuality'] as String?;
+        final selectedAudioTrackId = data['selectedAudioTrackId'] as String?;
+        final rawQualities = data['availableQualities'];
+        final parsedQualities =
+            rawQualities is List
+                ? rawQualities.map((e) => e.toString()).toList()
+                : const <String>[];
+        final availableQualities =
+            parsedQualities.isNotEmpty
+                ? parsedQualities
+                : current.availableQualities;
+        final rawAudio = data['availableAudioTracks'];
+        final parsedAudioTracks =
+            rawAudio is List
+                ? rawAudio
+                    .whereType<Map>()
+                    .map(
+                      (m) => AudioTrack.fromJson(Map<String, dynamic>.from(m)),
+                    )
+                    .toList()
+                : const <AudioTrack>[];
+        final availableAudioTracks =
+            parsedAudioTracks.isNotEmpty
+                ? parsedAudioTracks
+                : current.availableAudioTracks;
+        AudioTrack? matchedAudio;
+        if (selectedAudioTrackId != null && selectedAudioTrackId.isNotEmpty) {
+          matchedAudio = _matchAudioTrack(
+            availableAudioTracks,
+            selectedAudioTrackId,
+            preferVietnamese: false,
+          );
+        } else if (current.selectedAudioTrack != null &&
+            availableAudioTracks.any(
+              (t) => t.id == current.selectedAudioTrack!.id,
+            )) {
+          matchedAudio = current.selectedAudioTrack;
+        } else {
+          matchedAudio = _matchAudioTrack(
+            availableAudioTracks,
+            null,
+            preferVietnamese: false,
+          );
+        }
+        emit(
+          current.copyWith(
+            selectedQuality: selectedQuality ?? current.selectedQuality,
+            availableQualities: availableQualities,
+            availableAudioTracks: availableAudioTracks,
+            selectedAudioTrack: matchedAudio ?? current.selectedAudioTrack,
+          ),
+        );
+        break;
+    }
+  }
+
+  static PlaybackStatus? _parseStatus(String? raw) {
+    switch (raw?.trim().toLowerCase()) {
+      case 'idle':
+        return PlaybackStatus.idle;
+      case 'loading':
+      case 'buffering':
+        return PlaybackStatus.loading;
+      case 'playing':
+        return PlaybackStatus.playing;
+      case 'paused':
+        return PlaybackStatus.paused;
+      case 'completed':
+        return PlaybackStatus.completed;
+      case 'error':
+        return PlaybackStatus.error;
+      default:
+        return null;
+    }
+  }
+
+  static String? _extractLocalUriFromManifest(StreamManifest manifest) {
+    if (manifest.videoStreams.isNotEmpty ||
+        manifest.audioStreams.isNotEmpty ||
+        manifest.progressiveStreams.length != 1) {
+      return null;
+    }
+    final url = manifest.progressiveStreams.first.url.trim();
+    final lower = url.toLowerCase();
+    if (lower.startsWith('file:/') || lower.startsWith('content://')) {
+      return url;
+    }
+    return null;
+  }
+
+  static int parseMaxHeight(String qualityLabel) {
+    final trimmed = qualityLabel.trim().toLowerCase();
+    if (trimmed.isEmpty || trimmed == 'auto' || trimmed.startsWith('auto')) {
+      return 0;
+    }
+    final match = _qualityHeightRegex.firstMatch(trimmed);
+    if (match != null) {
+      return int.tryParse(match.group(1)!) ?? 0;
+    }
+    if (trimmed.contains('8k')) return 4320;
+    if (trimmed.contains('4k')) return 2160;
+    if (trimmed.contains('2k')) return 1440;
+    final parsed = int.tryParse(trimmed) ?? 0;
+    return parsed > 0 ? parsed : 0;
+  }
+
+  static AudioTrack? _matchAudioTrack(
+    List<AudioTrack> tracks,
+    String? selectedTrackId, {
+    required bool preferVietnamese,
+  }) {
+    if (tracks.isEmpty) return null;
+    if (selectedTrackId != null && selectedTrackId.isNotEmpty) {
+      for (final t in tracks) {
+        if (t.id == selectedTrackId) return t;
+      }
+      final lowerTarget = selectedTrackId.toLowerCase();
+      for (final t in tracks) {
+        if (t.effectiveLanguageCode?.toLowerCase() == lowerTarget) return t;
+      }
+    }
+    if (preferVietnamese) {
+      for (final t in tracks) {
+        if (t.isVietnamese && !t.isAutoDubbed) return t;
+      }
+      for (final t in tracks) {
+        if (t.isVietnamese) return t;
+      }
+    }
+    for (final t in tracks) {
+      if (t.isDefault) return t;
+    }
+    return tracks.first;
   }
 }

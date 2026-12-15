@@ -7,7 +7,7 @@ plugins {
 
 android {
     namespace = "com.ktuber.ktuber"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = maxOf(flutter.compileSdkVersion, 35)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -15,15 +15,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_17.toString()
-    }
-
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.ktuber.ktuber"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24
         targetSdk = 35
         versionCode = flutter.versionCode
@@ -32,11 +25,45 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+            // Signing with debug keys so `flutter build apk --release --split-per-abi` works out-of-the-box.
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    // Note: ABI splits and abiFilters are managed by Flutter Gradle Plugin
+    // so `flutter build apk --release --split-per-abi` and `flutter build appbundle`
+    // both work without conflicting splits.abi / ndk.abiFilters configurations.
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "META-INF/AL2.0",
+                "META-INF/LGPL2.1",
+                "**/*.kotlin_builtins",
+                "DebugProbesKt.bin",
+                "META-INF/androidx/**",
+                "META-INF/**/*.txt",
+            )
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    implementation(project(":media-engine"))
+    implementation("androidx.core:core-ktx:1.15.0")
 }
 
 flutter {

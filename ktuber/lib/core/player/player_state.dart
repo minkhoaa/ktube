@@ -21,6 +21,12 @@ class KtuberPlayerState {
   final List<CaptionTrack> captionTracks;
   final CaptionTrack? selectedCaptionTrack;
   final List<CaptionLine> captionLines;
+  final int? textureId;
+  final bool isFirstFrameRendered;
+  final List<String> availableQualities;
+  final int videoWidth;
+  final int videoHeight;
+  final Map<String, dynamic>? lastTelemetry;
 
   const KtuberPlayerState({
     required this.status,
@@ -38,6 +44,12 @@ class KtuberPlayerState {
     this.captionTracks = const [],
     this.selectedCaptionTrack,
     this.captionLines = const [],
+    this.textureId,
+    this.isFirstFrameRendered = false,
+    this.availableQualities = const [],
+    this.videoWidth = 0,
+    this.videoHeight = 0,
+    this.lastTelemetry,
   });
 
   bool get isPlaying => status == PlaybackStatus.playing;
@@ -65,27 +77,55 @@ class KtuberPlayerState {
     WatchNextResponse? watchNextData,
     List<CaptionTrack>? captionTracks,
     CaptionTrack? selectedCaptionTrack,
-    bool clearSelectedCaptionTrack = false,
     List<CaptionLine>? captionLines,
+    int? textureId,
+    bool? isFirstFrameRendered,
+    List<String>? availableQualities,
+    int? videoWidth,
+    int? videoHeight,
+    Map<String, dynamic>? lastTelemetry,
+    bool clearSelectedCaptionTrack = false,
+    bool clearWatchNextData = false,
+    bool clearErrorMessage = false,
+    bool clearCurrentVideo = false,
+    bool clearTextureId = false,
+    bool clearSelectedQuality = false,
+    bool clearSelectedAudioTrack = false,
+    bool clearLastTelemetry = false,
   }) {
     return KtuberPlayerState(
       status: status ?? this.status,
-      currentVideo: currentVideo ?? this.currentVideo,
+      currentVideo:
+          clearCurrentVideo ? null : (currentVideo ?? this.currentVideo),
       position: position ?? this.position,
       duration: duration ?? this.duration,
       bufferPosition: bufferPosition ?? this.bufferPosition,
       playbackRate: playbackRate ?? this.playbackRate,
       isLooping: isLooping ?? this.isLooping,
-      errorMessage: errorMessage ?? this.errorMessage,
-      selectedQuality: selectedQuality ?? this.selectedQuality,
-      selectedAudioTrack: selectedAudioTrack ?? this.selectedAudioTrack,
+      errorMessage:
+          clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
+      selectedQuality:
+          clearSelectedQuality ? null : (selectedQuality ?? this.selectedQuality),
+      selectedAudioTrack:
+          clearSelectedAudioTrack
+              ? null
+              : (selectedAudioTrack ?? this.selectedAudioTrack),
       availableAudioTracks: availableAudioTracks ?? this.availableAudioTracks,
-      watchNextData: watchNextData ?? this.watchNextData,
+      watchNextData:
+          clearWatchNextData ? null : (watchNextData ?? this.watchNextData),
       captionTracks: captionTracks ?? this.captionTracks,
-      selectedCaptionTrack: clearSelectedCaptionTrack
-          ? null
-          : (selectedCaptionTrack ?? this.selectedCaptionTrack),
+      selectedCaptionTrack:
+          clearSelectedCaptionTrack
+              ? null
+              : (selectedCaptionTrack ?? this.selectedCaptionTrack),
       captionLines: captionLines ?? this.captionLines,
+      textureId: clearTextureId ? null : (textureId ?? this.textureId),
+      isFirstFrameRendered: isFirstFrameRendered ?? this.isFirstFrameRendered,
+      availableQualities: availableQualities ?? this.availableQualities,
+      videoWidth: videoWidth ?? this.videoWidth,
+      videoHeight: videoHeight ?? this.videoHeight,
+      lastTelemetry:
+          clearLastTelemetry ? null : (lastTelemetry ?? this.lastTelemetry),
     );
   }
 }

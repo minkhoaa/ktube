@@ -2,10 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/features/library/presentation/library_screen.dart';
-import 'package:ktuber/features/history/presentation/history_screen.dart';
 import 'package:ktuber/features/settings/presentation/settings_screen.dart';
-import 'package:ktuber/features/sound_effects/presentation/equalizer_screen.dart';
-import 'package:ktuber/features/trending/presentation/trending_screen.dart';
 
 void main() {
   testWidgets('LibraryScreen renders history, settings, equalizer, and trending links', (tester) async {

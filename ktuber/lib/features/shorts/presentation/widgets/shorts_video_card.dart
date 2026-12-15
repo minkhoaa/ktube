@@ -1,289 +1,533 @@
-import 'dart:async';
-
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:media_kit/media_kit.dart';
-import 'package:media_kit_video/media_kit_video.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/shorts_item.dart';
-import '../../../player/providers/player_provider.dart';
 import 'shorts_action_bar.dart';
 
-class ShortsVideoCard extends ConsumerStatefulWidget {
+class ShortsVideoCard extends StatefulWidget {
   final ShortsItem item;
   final bool isPlaying;
   final bool isCurrent;
+  final int? textureId;
+  final bool isFirstFrameRendered;
+  final bool instantReveal;
+  final String? renderedVideoId;
+  final int videoWidth;
+  final int videoHeight;
+  final String? errorMessage;
+  final VoidCallback? onRetry;
   final VoidCallback onTogglePlay;
   final VoidCallback onLike;
   final VoidCallback onComments;
   final VoidCallback onShare;
+  final VoidCallback? onOpenChannel;
 
   const ShortsVideoCard({
     super.key,
     required this.item,
     required this.isPlaying,
     this.isCurrent = true,
+    this.textureId,
+    this.isFirstFrameRendered = false,
+    this.instantReveal = false,
+    this.renderedVideoId,
+    this.videoWidth = 0,
+    this.videoHeight = 0,
+    this.errorMessage,
+    this.onRetry,
     required this.onTogglePlay,
     required this.onLike,
     required this.onComments,
     required this.onShare,
+    this.onOpenChannel,
   });
 
   @override
-  ConsumerState<ShortsVideoCard> createState() => _ShortsVideoCardState();
+  State<ShortsVideoCard> createState() => _ShortsVideoCardState();
 }
 
-class _ShortsVideoCardState extends ConsumerState<ShortsVideoCard> {
-  Player? _player;
-  VideoController? _videoController;
-  bool _showPlayFeedback = false;
-  String? _loadedVideoId;
-  int _playbackRequest = 0;
+class _ShortsVideoCardState extends State<ShortsVideoCard>
+    with SingleTickerProviderStateMixin {
+  static const _shadow = [
+    Shadow(color: Colors.black87, blurRadius: 4, offset: Offset(0, 1)),
+  ];
+  late final AnimationController _feedback = AnimationController(vsync: this);
+  bool _heart = false;
+  bool _paused = false;
+  bool _expanded = false;
+  Offset _heartAt = Offset.zero;
 
   @override
-  void initState() {
-    super.initState();
-    try {
-      _player = Player();
-      _videoController = VideoController(_player!);
-    } catch (_) {
-      // Keep the card usable when the native media backend is unavailable.
-    }
-    _syncPlayback();
-  }
-
-  @override
-  void didUpdateWidget(covariant ShortsVideoCard oldWidget) {
+  void didUpdateWidget(ShortsVideoCard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isPlaying != widget.isPlaying ||
-        oldWidget.isCurrent != widget.isCurrent ||
-        oldWidget.item.videoId != widget.item.videoId) {
-      _syncPlayback();
-    }
-  }
-
-  void _syncPlayback() {
-    final request = ++_playbackRequest;
-    if (!widget.isCurrent || !widget.isPlaying) {
-      _player?.pause();
-      return;
-    }
-    if (_loadedVideoId == widget.item.videoId) {
-      _player?.play();
-      return;
-    }
-    _startPlayback(request, widget.item.videoId);
-  }
-
-  Future<void> _startPlayback(int request, String videoId) async {
-    try {
-      final manifest = await ref.read(innertubeClientProvider).getPlayerManifest(videoId);
-      if (!mounted || request != _playbackRequest || !widget.isCurrent || !widget.isPlaying) return;
-      final streams = [...manifest.progressiveStreams, ...manifest.videoStreams];
-      if (streams.isEmpty || streams.first.url.isEmpty) return;
-      final player = _player;
-      final controller = _videoController;
-      if (player == null || controller == null) return;
-      await player.setPlaylistMode(PlaylistMode.loop);
-      await player.open(Media(streams.first.url));
-      if (!mounted || request != _playbackRequest) return;
-      setState(() {
-        _loadedVideoId = videoId;
-      });
-    } catch (_) {
-      // A stream may be unavailable; keep the thumbnail visible.
+    if (oldWidget.item.videoId != widget.item.videoId ||
+        oldWidget.isCurrent != widget.isCurrent) {
+      _feedback.reset();
+      _expanded = false;
     }
   }
 
   @override
   void dispose() {
-    _playbackRequest++;
-    final player = _player;
-    if (player != null) unawaited(player.dispose());
+    _feedback.dispose();
     super.dispose();
   }
 
+  void _pulse(bool heart) {
+    _heart = heart;
+    _paused = widget.isPlaying;
+    _feedback.duration = Duration(milliseconds: heart ? 650 : 350);
+    _feedback.forward(from: 0);
+  }
+
   void _handleTap() {
+    _pulse(false);
     widget.onTogglePlay();
-    setState(() {
-      _showPlayFeedback = true;
-    });
-    Future.delayed(const Duration(milliseconds: 500), () {
-      if (mounted) {
-        setState(() {
-          _showPlayFeedback = false;
-        });
-      }
-    });
+  }
+
+  void _handleDoubleTap() {
+    if (!widget.isCurrent) return;
+    _pulse(true);
+    if (!widget.item.isLiked) widget.onLike();
+  }
+
+  Widget _reaction() {
+    return IgnorePointer(
+      child: AnimatedBuilder(
+        animation: _feedback,
+        builder: (context, _) {
+          if (!_feedback.isAnimating) return const SizedBox.shrink();
+          final t = _feedback.value;
+          if (!_heart) {
+            return Center(
+              child: Opacity(
+                opacity: 1 - Curves.easeIn.transform(t),
+                child: Container(
+                  key: const ValueKey('shorts_play_feedback'),
+                  width: 64,
+                  height: 64,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: Colors.black54,
+                  ),
+                  child: Icon(
+                    _paused ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                    size: 36,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+            );
+          }
+
+          return Center(
+            child: Transform.translate(
+              offset: _heartAt - Offset(0, 52 * Curves.easeOut.transform(t)),
+              child: Opacity(
+                opacity: 1 - const Interval(.54, 1).transform(t),
+                child: Transform.scale(
+                  scale: Curves.easeOutBack.transform((t * 3).clamp(0.0, 1.0)),
+                  child: const Icon(
+                    Icons.favorite_rounded,
+                    color: Color(0xffff0033),
+                    size: 76,
+                    shadows: _shadow,
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    final showError =
+        widget.isCurrent && (widget.errorMessage?.trim().isNotEmpty ?? false);
+    final canInteract = widget.isCurrent && !showError;
+    final hasThumbnail =
+        widget.item.thumbnailUrl != null &&
+        widget.item.thumbnailUrl!.isNotEmpty;
+    final hasValidTexture = widget.textureId != null && widget.textureId! >= 0;
+    final showVideoTexture =
+        widget.isCurrent &&
+        hasValidTexture &&
+        widget.isFirstFrameRendered &&
+        widget.renderedVideoId == widget.item.videoId;
+
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Background Thumbnail / Video surface
-        GestureDetector(
-          onTap: _handleTap,
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            color: Colors.black,
-            child: (_loadedVideoId == widget.item.videoId && _videoController != null)
-                ? Video(controller: _videoController!, fit: BoxFit.cover)
-                : widget.item.thumbnailUrl != null
-                ? CachedNetworkImage(
-                    imageUrl: widget.item.thumbnailUrl!,
-                    fit: BoxFit.cover,
-                    errorWidget: (context, url, error) => const Center(
-                      child: Icon(Icons.videocam_rounded, color: Colors.white24, size: 64),
-                    ),
-                  )
-                : const Center(
-                    child: Icon(Icons.videocam_rounded, color: Colors.white24, size: 64),
-                  ),
-          ),
-        ),
-
-        // Play / Pause pulse animation
-        if (_showPlayFeedback)
-          Center(
-            child: Container(
-              padding: const EdgeInsets.all(16),
-              decoration: const BoxDecoration(
-                shape: BoxShape.circle,
-                color: Colors.black45,
-              ),
-              child: Icon(
-                widget.isPlaying ? Icons.play_arrow_rounded : Icons.pause_rounded,
-                color: Colors.white,
-                size: 54,
-              ),
-            ),
-          ),
-
-        // Dark gradient on bottom for text legibility
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          height: 220,
-          child: Container(
-            decoration: const BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.bottomCenter,
-                end: Alignment.topCenter,
-                colors: [Colors.black87, Colors.transparent],
-              ),
-            ),
-          ),
-        ),
-
-        // Action Buttons Column on Right
-        Positioned(
-          right: 12,
-          bottom: 24,
-          child: ShortsActionBar(
-            isLiked: widget.item.isLiked,
-            likeCountText: widget.item.likeCountText,
-            commentCountText: widget.item.commentCountText,
-            onLike: widget.onLike,
-            onDislike: () {},
-            onComments: widget.onComments,
-            onShare: widget.onShare,
-          ),
-        ),
-
-        // Channel Info & Title on Left
-        Positioned(
-          left: 16,
-          right: 80,
-          bottom: 24,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              // Channel header row
-              Row(
+        // Background Thumbnail + Shared "shorts" Texture layer on top
+        Semantics(
+          button: canInteract ? true : null,
+          label: canInteract
+              ? (widget.isPlaying ? 'Tạm dừng Shorts' : 'Phát Shorts')
+              : null,
+          child: GestureDetector(
+            excludeFromSemantics: !canInteract,
+            onTap: showError ? null : _handleTap,
+            onDoubleTapDown: canInteract
+                ? (event) => _heartAt =
+                      event.localPosition - context.size!.center(Offset.zero)
+                : null,
+            onDoubleTap: canInteract ? _handleDoubleTap : null,
+            behavior: HitTestBehavior.opaque,
+            child: ColoredBox(
+              color: Colors.black,
+              child: Stack(
+                fit: StackFit.expand,
                 children: [
-                  CircleAvatar(
-                    radius: 16,
-                    backgroundColor: Colors.white24,
-                    backgroundImage: widget.item.channelAvatarUrl != null
-                        ? CachedNetworkImageProvider(widget.item.channelAvatarUrl!)
-                        : null,
-                    child: widget.item.channelAvatarUrl == null
-                        ? const Icon(Icons.person, color: Colors.white, size: 18)
-                        : null,
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      widget.item.channelTitle ?? '@kenh',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 14,
-                        fontWeight: FontWeight.bold,
+                  if (hasThumbnail)
+                    CachedNetworkImage(
+                      imageUrl: widget.item.thumbnailUrl!,
+                      fit: BoxFit.cover,
+                      errorWidget: (context, url, error) => const Center(
+                        child: Icon(
+                          Icons.videocam_rounded,
+                          color: Colors.white24,
+                          size: 64,
+                        ),
+                      ),
+                    )
+                  else
+                    const Center(
+                      child: Icon(
+                        Icons.videocam_rounded,
+                        color: Colors.white24,
+                        size: 64,
                       ),
                     ),
+                  if (widget.isCurrent && hasValidTexture)
+                    AnimatedOpacity(
+                      key: ValueKey(
+                        'shorts_video_layer_${widget.item.videoId}',
+                      ),
+                      opacity: showVideoTexture ? 1.0 : 0.0,
+                      duration: widget.instantReveal
+                          ? Duration.zero
+                          : const Duration(milliseconds: 100),
+                      child: ColoredBox(
+                        color: Colors.black,
+                        child: FittedBox(
+                          fit:
+                              widget.videoHeight > 0 &&
+                                  widget.videoWidth > widget.videoHeight
+                              ? BoxFit.contain
+                              : BoxFit.cover,
+                          clipBehavior: Clip.hardEdge,
+                          child: SizedBox(
+                            width: widget.videoWidth > 0
+                                ? widget.videoWidth.toDouble()
+                                : 9,
+                            height: widget.videoHeight > 0
+                                ? widget.videoHeight.toDouble()
+                                : 16,
+                            child: Texture(
+                              key: ValueKey(
+                                'shorts_texture_${widget.textureId}',
+                              ),
+                              textureId: widget.textureId!,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const IgnorePointer(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Color(0x73000000),
+                  Colors.transparent,
+                  Colors.transparent,
+                  Color(0xc7000000),
+                ],
+                stops: [0, .22, .52, 1],
+              ),
+            ),
+          ),
+        ),
+        _reaction(),
+        if (showError)
+          _error()
+        else
+          SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 56, 4, 16),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: _metadata(),
+                    ),
                   ),
                   const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.redAccent,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: const Text(
-                      'Đăng ký',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
+                  SizedBox(
+                    // Keep both words of “Không thích” intact at large scales.
+                    width: (MediaQuery.textScalerOf(context).scale(12) * 3.2)
+                        .clamp(80.0, 116.0),
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: ShortsActionBar(
+                        isLiked: widget.item.isLiked,
+                        likeCountText: widget.item.likeCountText,
+                        commentCountText: widget.item.commentCountText,
+                        thumbnailUrl: widget.item.thumbnailUrl,
+                        onLike: widget.onLike,
+                        onDislike: () => ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Chưa hỗ trợ Không thích trên Shorts.',
+                              ),
+                            ),
+                          ),
+                        onComments: widget.onComments,
+                        onShare: widget.onShare,
                       ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 8),
+            ),
+          ),
+      ],
+    );
+  }
 
-              // Title and hashtags
-              Text(
-                widget.item.title,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                  height: 1.3,
+  Widget _error() {
+    const heading = 'Không thể phát video Shorts';
+    return ColoredBox(
+      key: ValueKey('shorts_error_overlay_${widget.item.videoId}'),
+      color: const Color(0xad000000),
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 52, 16, 4),
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final compact = box.maxHeight < 220;
+              return Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  if (!compact)
+                    const Icon(
+                      Icons.error_outline_rounded,
+                      color: Color(0xffff0033),
+                      size: 44,
+                    ),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Text(
+                            heading,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          if (widget.errorMessage!.trim() != heading)
+                            Text(
+                              widget.errorMessage!.trim(),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white70,
+                                fontSize: 12,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (widget.onRetry != null)
+                    ElevatedButton.icon(
+                      onPressed: widget.onRetry,
+                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      label: const Text('Thử lại'),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xfff1f1f1),
+                        foregroundColor: const Color(0xff0f0f0f),
+                      ),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _metadata() {
+    final item = widget.item;
+    final channel = item.channelTitle?.trim() ?? '';
+    final avatar = item.channelAvatarUrl?.trim() ?? '';
+    const fallback = Icon(Icons.person, color: Colors.white, size: 18);
+    return DefaultTextStyle(
+      style: const TextStyle(
+        color: Colors.white,
+        fontSize: 14,
+        shadows: _shadow,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              CircleAvatar(
+                radius: 17,
+                backgroundColor: Colors.white24,
+                child: avatar.isEmpty
+                    ? fallback
+                    : ClipOval(
+                        child: CachedNetworkImage(
+                          imageUrl: avatar,
+                          width: 34,
+                          height: 34,
+                          fit: BoxFit.cover,
+                          memCacheWidth: 102,
+                          errorWidget: (_, _, _) => fallback,
+                        ),
+                      ),
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  channel.isEmpty ? 'Kênh' : channel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
               ),
-
-              // Music/Audio tag
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  const Icon(Icons.music_note_rounded, color: Colors.white70, size: 14),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: Text(
-                      widget.item.soundTitle ?? 'Âm thanh gốc',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 12,
+              if (widget.onOpenChannel != null) ...[
+                const SizedBox(width: 6),
+                Flexible(
+                  flex: 2,
+                  fit: FlexFit.loose,
+                  child: Semantics(
+                    button: true,
+                    label: 'Mở kênh để đăng ký',
+                    excludeSemantics: true,
+                    onTap: widget.onOpenChannel,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: widget.onOpenChannel,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(
+                          minHeight: 44,
+                          minWidth: 44,
+                        ),
+                        child: Center(
+                          widthFactor: 1,
+                          heightFactor: 1,
+                          child: Container(
+                            constraints: const BoxConstraints(minHeight: 28),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xfff1f1f1),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: const Center(
+                              widthFactor: 1,
+                              heightFactor: 1,
+                              child: Text(
+                                'Đăng ký',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: Color(0xff0f0f0f),
+                                  shadows: [],
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                ],
+                ),
+              ],
+            ],
+          ),
+          if (item.title.trim().isNotEmpty)
+            Semantics(
+              button: true,
+              expanded: _expanded,
+              child: GestureDetector(
+                onTap: () => setState(() => _expanded = !_expanded),
+                behavior: HitTestBehavior.opaque,
+                child: AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOut,
+                  alignment: Alignment.bottomLeft,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      heightFactor: 1,
+                      child: Text(
+                        item.title,
+                        maxLines: _expanded ? null : 2,
+                        overflow: _expanded
+                            ? TextOverflow.clip
+                            : TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          height: 1.3,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              const Icon(
+                Icons.music_note_rounded,
+                color: Colors.white,
+                size: 16,
+                shadows: _shadow,
+              ),
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  item.soundTitle?.trim().isNotEmpty == true
+                      ? item.soundTitle!
+                      : 'Âm thanh gốc',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12),
+                ),
               ),
             ],
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }

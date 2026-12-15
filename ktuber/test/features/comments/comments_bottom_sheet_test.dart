@@ -40,7 +40,8 @@ void main() {
 
     expect(find.byType(CommentTile), findsOneWidget);
     expect(find.text('User Test'), findsOneWidget);
-    expect(find.text('1.5K bình luận'), findsOneWidget);
+    expect(find.text('Bình luận'), findsOneWidget);
+    expect(find.text('1.5K'), findsOneWidget);
 
     // Trigger timestamp 01:30 recognizer
     final richTextFinder = find.descendant(of: find.byType(CommentTile), matching: find.byType(RichText));
@@ -86,9 +87,9 @@ void main() {
     );
 
     expect(find.text('Channel Creator'), findsOneWidget);
-    expect(find.text('12 câu trả lời'), findsOneWidget);
+    expect(find.text('12 phản hồi'), findsOneWidget);
 
-    await tester.tap(find.text('12 câu trả lời'));
+    await tester.tap(find.text('12 phản hồi'));
     expect(repliesExpanded, isTrue);
   });
 }

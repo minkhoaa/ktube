@@ -11,11 +11,19 @@ class UserPlaylistsNotifier extends StateNotifier<List<UserPlaylist>> {
   }
 
   Future<void> loadPlaylists() async {
-    state = await _store.getAllPlaylists();
+    final latest = await _store.getAllPlaylists();
+    if (mounted) state = latest;
   }
 
-  Future<UserPlaylist> createPlaylist(String title) async {
+  Future<UserPlaylist> createPlaylist(
+    String title, {
+    String? withVideoId,
+  }) async {
     final playlist = await _store.createPlaylist(title);
+    // Finish the requested save even if its sheet has since been dismissed.
+    if (withVideoId != null) {
+      await _store.addVideoToPlaylist(playlist.id, withVideoId);
+    }
     await loadPlaylists();
     return playlist;
   }

@@ -10,7 +10,7 @@ class SettingsState {
 
   const SettingsState({
     this.themeMode = ThemeMode.dark,
-    this.defaultWifiQuality = '1080p',
+    this.defaultWifiQuality = 'Auto',
     this.defaultCellularQuality = '480p',
     this.prioritizeVietnameseDub = true,
     this.doubleTapSeekSeconds = 10,

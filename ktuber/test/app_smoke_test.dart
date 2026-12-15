@@ -1,27 +1,90 @@
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:media_kit/media_kit.dart';
 import 'package:ktuber/main.dart';
 import 'package:ktuber/features/feed/providers/feed_provider.dart';
+import 'package:ktuber/features/player/presentation/persistent_shell.dart';
 
 void main() {
   setUpAll(() {
     TestWidgetsFlutterBinding.ensureInitialized();
-    try {
-      MediaKit.ensureInitialized();
-    } catch (_) {}
   });
 
-  testWidgets('KTuberApp initializes and displays PersistentShell root', (tester) async {
+  testWidgets(
+    'KTuberApp initializes and displays PersistentShell root with 3 tabs and top Search button',
+    (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [feedProvider.overrideWith((ref) => [])],
+          child: const KTuberApp(),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(KTuberApp), findsOneWidget);
+      expect(find.byType(PersistentShell), findsOneWidget);
+
+      final bottomNav = tester.widget<BottomNavigationBar>(
+        find.byType(BottomNavigationBar),
+      );
+      expect(bottomNav.items, hasLength(3));
+      expect(find.text('Trang chủ'), findsOneWidget);
+      expect(find.text('Shorts'), findsOneWidget);
+      expect(find.text('Thư viện'), findsOneWidget);
+      expect(find.text('Tìm kiếm'), findsNothing);
+      expect(find.byIcon(Icons.search), findsOneWidget);
+    },
+  );
+
+  testWidgets('dark shell keeps label geometry and icon state across tabs', (
+    tester,
+  ) async {
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [
-          feedProvider.overrideWith((ref) => []),
-        ],
+        overrides: [feedProvider.overrideWith((ref) => [])],
         child: const KTuberApp(),
       ),
     );
+    final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+    final theme = app.theme!;
+    expect(theme.scaffoldBackgroundColor, const Color(0xff0f0f0f));
+    expect(theme.colorScheme.primary, const Color(0xffff0033));
+    expect(
+      theme.bottomSheetTheme.modalBackgroundColor,
+      const Color(0xff212121),
+    );
+    expect(theme.splashFactory, InkRipple.splashFactory);
+    await tester.pumpWidget(const SizedBox());
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        child: MaterialApp(
+          theme: theme,
+          home: const PersistentShell(
+            tabs: [SizedBox(), SizedBox(), SizedBox()],
+          ),
+        ),
+      ),
+    );
+    final nav = find.byType(BottomNavigationBar);
+    expect(tester.getSize(nav), const Size(320, 56));
+    final label = find.text('Trang chủ');
+    final rect = tester.getRect(label);
+    final widget = tester.widget<BottomNavigationBar>(nav);
+    expect(widget.selectedFontSize, 10.5);
+    expect(widget.unselectedFontSize, 10.5);
+    expect(find.byIcon(Icons.home), findsOneWidget);
+    expect(find.byIcon(Icons.bolt_outlined), findsOneWidget);
+    await tester.tap(find.text('Shorts'));
     await tester.pump();
-    expect(find.byType(KTuberApp), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(tester.getRect(label), rect);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(label), rect);
+    expect(find.byIcon(Icons.home_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.bolt), findsOneWidget);
   });
 }

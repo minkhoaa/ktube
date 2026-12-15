@@ -17,7 +17,7 @@ class LiveChatOverlay extends StatelessWidget {
       width: double.infinity,
       height: 240,
       decoration: BoxDecoration(
-        color: Colors.black.withOpacity(0.75),
+        color: Colors.black.withValues(alpha: 0.75),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
       ),
       child: Column(
@@ -28,20 +28,31 @@ class LiveChatOverlay extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Row(
-                  children: [
-                    Icon(Icons.chat_bubble_outline, color: Colors.redAccent, size: 16),
-                    SizedBox(width: 6),
-                    Text(
-                      'Trò chuyện trực tiếp',
-                      style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.bold),
+                const Icon(
+                  Icons.chat_bubble_outline,
+                  color: Color(0xFFFF0033),
+                  size: 17,
+                ),
+                const SizedBox(width: 6),
+                const Expanded(
+                  child: Text(
+                    'Trò chuyện trực tiếp',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Color(0xFFF1F1F1),
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
                     ),
-                  ],
+                  ),
                 ),
                 IconButton(
-                  icon: const Icon(Icons.close, color: Colors.white70, size: 18),
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(),
+                  tooltip: 'Đóng trò chuyện',
+                  icon: const Icon(Icons.close, color: Colors.white, size: 20),
+                  constraints: const BoxConstraints(
+                    minWidth: 44,
+                    minHeight: 44,
+                  ),
                   onPressed: onClose,
                 ),
               ],
@@ -59,7 +70,10 @@ class LiveChatOverlay extends StatelessWidget {
                     ),
                   )
                 : ListView.builder(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
                     itemCount: messages.length,
                     itemBuilder: (context, index) {
                       final msg = messages[index];
@@ -78,7 +92,7 @@ class LiveChatOverlay extends StatelessWidget {
         margin: const EdgeInsets.symmetric(vertical: 4),
         padding: const EdgeInsets.all(8),
         decoration: BoxDecoration(
-          color: const Color(0xFF1E88E5).withOpacity(0.85),
+          color: const Color(0xFF1E88E5).withValues(alpha: 0.85),
           borderRadius: BorderRadius.circular(6),
         ),
         child: Column(
@@ -87,13 +101,30 @@ class LiveChatOverlay extends StatelessWidget {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(
-                  msg.authorName,
-                  style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 12),
+                Expanded(
+                  child: Text(
+                    msg.authorName,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                  ),
                 ),
-                Text(
-                  msg.superChatAmount!,
-                  style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                const SizedBox(width: 8),
+                Flexible(
+                  child: Text(
+                    msg.superChatAmount!,
+                    textAlign: TextAlign.end,
+                    style: const TextStyle(
+                      color: Colors.amberAccent,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -121,20 +152,30 @@ class LiveChatOverlay extends StatelessWidget {
               ),
               child: const Text(
                 'MOD',
-                style: TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
+                style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 9,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
             ),
             const SizedBox(width: 6),
           ],
-          Text(
-            '${msg.authorName}: ',
-            style: const TextStyle(
-              color: Colors.white70,
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
+          Flexible(
+            flex: 2,
+            child: Text(
+              '${msg.authorName}: ',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Colors.white70,
+                fontSize: 12,
+                fontWeight: FontWeight.bold,
+              ),
             ),
           ),
-          Expanded(
+          Flexible(
+            flex: 3,
             child: Text(
               msg.messageText,
               style: const TextStyle(color: Colors.white, fontSize: 12),

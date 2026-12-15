@@ -2,205 +2,197 @@ import 'package:flutter/material.dart';
 
 class ActionButtonsBar extends StatelessWidget {
   final bool isLiked;
-  final int likeCount;
+  final int? likeCount;
   final VoidCallback onLike;
-  final VoidCallback onDislike;
+  final VoidCallback? onDislike;
   final VoidCallback onShare;
   final VoidCallback onSavePlaylist;
   final VoidCallback onBackgroundPlay;
   final VoidCallback onPiP;
   final VoidCallback? onDownload;
+  final VoidCallback? onSetSleepTimer;
 
   const ActionButtonsBar({
     super.key,
     required this.isLiked,
-    required this.likeCount,
+    this.likeCount,
     required this.onLike,
-    required this.onDislike,
+    this.onDislike,
     required this.onShare,
     required this.onSavePlaylist,
     required this.onBackgroundPlay,
     required this.onPiP,
     this.onDownload,
+    this.onSetSleepTimer,
   });
 
-  String _formatCount(int count) {
-    if (count >= 1000000) {
-      return '${(count / 1000000).toStringAsFixed(1)}M';
-    } else if (count >= 1000) {
-      return '${(count / 1000).toStringAsFixed(1)}K';
+  static String _formatCount(int count) {
+    for (final (unit, label) in const [
+      (1000000000, 'Tỷ'),
+      (1000000, 'Tr'),
+      (1000, 'N'),
+    ]) {
+      if (count >= unit) {
+        final n = (count / unit)
+            .toStringAsFixed(1)
+            .replaceFirst(RegExp(r'\.0$'), '')
+            .replaceFirst('.', ',');
+        return '$n $label';
+      }
     }
     return count.toString();
-  }
-
-  Widget _buildPillButton({
-    required Widget child,
-    required VoidCallback onTap,
-  }) {
-    return Container(
-      height: 36,
-      decoration: BoxDecoration(
-        color: Colors.white12,
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Center(child: child),
-          ),
-        ),
-      ),
-    );
   }
 
   @override
   Widget build(BuildContext context) {
     return SingleChildScrollView(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
       scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
       child: Row(
+        spacing: 8,
         children: [
-          // Like / Dislike combined pill
-          Container(
-            height: 36,
-            decoration: BoxDecoration(
-              color: Colors.white12,
-              borderRadius: BorderRadius.circular(18),
+          Row(
+            children: [
+              _Action(
+                edge: const BorderRadius.horizontal(left: Radius.circular(18)),
+                icon: isLiked
+                    ? Icons.thumb_up_rounded
+                    : Icons.thumb_up_outlined,
+                label: likeCount == null ? 'Thích' : _formatCount(likeCount!),
+                semantics: likeCount == null
+                    ? 'Thích'
+                    : 'Thích, $likeCount lượt thích',
+                selected: isLiked,
+                onTap: onLike,
+              ),
+              const ColoredBox(
+                color: Color(0xff272727),
+                child: SizedBox(
+                  width: 1,
+                  height: 36,
+                  child: Center(
+                    child: SizedBox(
+                      height: 18,
+                      width: 1,
+                      child: ColoredBox(color: Colors.white24),
+                    ),
+                  ),
+                ),
+              ),
+              _Action(
+                edge: const BorderRadius.horizontal(right: Radius.circular(18)),
+                icon: Icons.thumb_down_outlined,
+                semantics: 'Không thích',
+                onTap: onDislike,
+              ),
+            ],
+          ),
+          _Action(label: 'Chia sẻ', icon: Icons.share_outlined, onTap: onShare),
+          if (onDownload != null)
+            _Action(
+              label: 'Tải xuống',
+              icon: Icons.download_outlined,
+              onTap: onDownload,
             ),
-            child: Row(
-              children: [
-                InkWell(
-                  borderRadius: const BorderRadius.horizontal(left: Radius.circular(18)),
-                  onTap: onLike,
+          _Action(
+            label: 'Lưu',
+            icon: Icons.playlist_add_rounded,
+            onTap: onSavePlaylist,
+          ),
+          if (onSetSleepTimer != null)
+            _Action(
+              label: 'Hẹn giờ',
+              icon: Icons.bedtime_outlined,
+              onTap: onSetSleepTimer,
+            ),
+          _Action(
+            label: 'Phát nền',
+            icon: Icons.headphones_outlined,
+            onTap: onBackgroundPlay,
+          ),
+          _Action(
+            label: 'Cửa sổ nổi (PiP)',
+            icon: Icons.picture_in_picture_alt_outlined,
+            onTap: onPiP,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Action extends StatelessWidget {
+  const _Action({
+    this.label,
+    this.semantics,
+    this.selected,
+    this.edge = const BorderRadius.all(Radius.circular(18)),
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String? label;
+  final String? semantics;
+  final IconData icon;
+  final bool? selected;
+  final BorderRadius edge;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = onTap == null
+        ? const Color(0xff717171)
+        : const Color(0xfff1f1f1);
+    return Semantics(
+      button: true,
+      enabled: onTap != null,
+      selected: selected,
+      label: semantics ?? label,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: edge,
+          highlightColor: const Color(0xff3a3a3a),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48, minWidth: 44),
+            child: Center(
+              heightFactor: 1,
+              child: Ink(
+                decoration: BoxDecoration(
+                  color: const Color(0xff272727),
+                  borderRadius: edge,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 36),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
                     child: Row(
+                      spacing: 6,
                       children: [
-                        Icon(
-                          isLiked ? Icons.thumb_up_rounded : Icons.thumb_up_outlined,
-                          size: 18,
-                          color: isLiked ? Colors.redAccent : Colors.white,
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          _formatCount(likeCount),
-                          style: TextStyle(
-                            color: isLiked ? Colors.redAccent : Colors.white,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
+                        Icon(icon, size: 18, color: color),
+                        if (label != null)
+                          Text(
+                            label!,
+                            style: TextStyle(
+                              fontWeight: FontWeight.w500,
+                              color: color,
+                              fontSize: 13,
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
                           ),
-                        ),
                       ],
                     ),
                   ),
                 ),
-                Container(
-                  width: 1,
-                  height: 20,
-                  color: Colors.white24,
-                ),
-                InkWell(
-                  borderRadius: const BorderRadius.horizontal(right: Radius.circular(18)),
-                  onTap: onDislike,
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 12),
-                    child: Icon(
-                      Icons.thumb_down_outlined,
-                      size: 18,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-
-          // Share button
-          _buildPillButton(
-            onTap: onShare,
-            child: const Row(
-              children: [
-                Icon(Icons.share_outlined, size: 18, color: Colors.white),
-                SizedBox(width: 6),
-                Text(
-                  'Chia sẻ',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-
-          // Download button
-          if (onDownload != null) ...[
-            _buildPillButton(
-              onTap: onDownload!,
-              child: const Row(
-                children: [
-                  Icon(Icons.download_outlined, size: 18, color: Colors.white),
-                  SizedBox(width: 6),
-                  Text(
-                    'Tải xuống',
-                    style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                  ),
-                ],
               ),
             ),
-            const SizedBox(width: 8),
-          ],
-
-          // Background play button
-          _buildPillButton(
-            onTap: onBackgroundPlay,
-            child: const Row(
-              children: [
-                Icon(Icons.headphones_outlined, size: 18, color: Colors.white),
-                SizedBox(width: 6),
-                Text(
-                  'Phát nền',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              ],
-            ),
           ),
-          const SizedBox(width: 8),
-
-          // PiP button
-          _buildPillButton(
-            onTap: onPiP,
-            child: const Row(
-              children: [
-                Icon(Icons.picture_in_picture_alt_outlined, size: 18, color: Colors.white),
-                SizedBox(width: 6),
-                Text(
-                  'Cửa sổ nổi (PiP)',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-
-          // Save to playlist button
-          _buildPillButton(
-            onTap: onSavePlaylist,
-            child: const Row(
-              children: [
-                Icon(Icons.playlist_add_rounded, size: 18, color: Colors.white),
-                SizedBox(width: 6),
-                Text(
-                  'Lưu',
-                  style: TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                ),
-              ],
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }

@@ -12,129 +12,167 @@ class SearchFilterBottomSheet extends StatefulWidget {
   });
 
   @override
-  State<SearchFilterBottomSheet> createState() => _SearchFilterBottomSheetState();
+  State<SearchFilterBottomSheet> createState() =>
+      _SearchFilterBottomSheetState();
 }
 
 class _SearchFilterBottomSheetState extends State<SearchFilterBottomSheet> {
-  late SearchContentType _type;
-  late SearchUploadDate _uploadDate;
-  late SearchSortBy _sortBy;
-  late SearchDuration _duration;
-
-  @override
-  void initState() {
-    super.initState();
-    _type = widget.currentFilter.type;
-    _uploadDate = widget.currentFilter.uploadDate;
-    _sortBy = widget.currentFilter.sortBy;
-    _duration = widget.currentFilter.duration;
-  }
+  static const _primary = Color(0xFFF1F1F1);
+  static const _secondary = Color(0xFFAAAAAA);
+  late SearchFilter _filter = widget.currentFilter;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      decoration: const BoxDecoration(
-        color: Color(0xFF1E1E1E),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
+    return Material(
+      color: const Color(0xFF212121),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+      clipBehavior: Clip.antiAlias,
       child: SafeArea(
-        child: SingleChildScrollView(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Bộ lọc tìm kiếm',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  TextButton(
-                    onPressed: () {
-                      setState(() {
-                        _type = SearchContentType.all;
-                        _uploadDate = SearchUploadDate.all;
-                        _sortBy = SearchSortBy.relevance;
-                        _duration = SearchDuration.any;
-                      });
-                    },
-                    child: const Text('Đặt lại', style: TextStyle(color: Colors.white70)),
-                  ),
-                ],
+              const SizedBox(height: 10),
+              Container(
+                width: 36,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: const Color(0xFF555555),
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-              const Divider(color: Colors.white12),
-              const SizedBox(height: 12),
-
-              // Loại nội dung
-              const Text('Loại nội dung', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  _buildChoiceChip('Tất cả', _type == SearchContentType.all, () => setState(() => _type = SearchContentType.all)),
-                  _buildChoiceChip('Video', _type == SearchContentType.video, () => setState(() => _type = SearchContentType.video)),
-                  _buildChoiceChip('Kênh', _type == SearchContentType.channel, () => setState(() => _type = SearchContentType.channel)),
-                  _buildChoiceChip('Danh sách phát', _type == SearchContentType.playlist, () => setState(() => _type = SearchContentType.playlist)),
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // Thời gian đăng
-              const Text('Thời gian đăng', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  _buildChoiceChip('Mọi lúc', _uploadDate == SearchUploadDate.all, () => setState(() => _uploadDate = SearchUploadDate.all)),
-                  _buildChoiceChip('1 giờ qua', _uploadDate == SearchUploadDate.lastHour, () => setState(() => _uploadDate = SearchUploadDate.lastHour)),
-                  _buildChoiceChip('Hôm nay', _uploadDate == SearchUploadDate.today, () => setState(() => _uploadDate = SearchUploadDate.today)),
-                  _buildChoiceChip('Tuần này', _uploadDate == SearchUploadDate.thisWeek, () => setState(() => _uploadDate = SearchUploadDate.thisWeek)),
-                  _buildChoiceChip('Tháng này', _uploadDate == SearchUploadDate.thisMonth, () => setState(() => _uploadDate = SearchUploadDate.thisMonth)),
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // Sắp xếp theo
-              const Text('Sắp xếp theo', style: TextStyle(color: Colors.white70, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                children: [
-                  _buildChoiceChip('Mức độ liên quan', _sortBy == SearchSortBy.relevance, () => setState(() => _sortBy = SearchSortBy.relevance)),
-                  _buildChoiceChip('Ngày tải lên', _sortBy == SearchSortBy.uploadDate, () => setState(() => _sortBy = SearchSortBy.uploadDate)),
-                  _buildChoiceChip('Số lượt xem', _sortBy == SearchSortBy.viewCount, () => setState(() => _sortBy = SearchSortBy.viewCount)),
-                  _buildChoiceChip('Điểm đánh giá', _sortBy == SearchSortBy.rating, () => setState(() => _sortBy = SearchSortBy.rating)),
-                ],
-              ),
-              const SizedBox(height: 24),
-
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: Colors.red,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                  ),
-                  onPressed: () {
-                    widget.onFilterApplied(
-                      SearchFilter(
-                        type: _type,
-                        uploadDate: _uploadDate,
-                        sortBy: _sortBy,
-                        duration: _duration,
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Text(
+                        'Bộ lọc tìm kiếm',
+                        style: TextStyle(
+                          color: _primary,
+                          fontWeight: FontWeight.w700,
+                          fontSize: 18,
+                        ),
                       ),
-                    );
-                    Navigator.of(context).pop();
-                  },
-                  child: const Text('Áp dụng', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                      const SizedBox(height: 16),
+                      _choices(
+                        'Loại nội dung',
+                        _filter.type,
+                        const {
+                          SearchContentType.all: 'Tất cả',
+                          SearchContentType.video: 'Video',
+                          SearchContentType.channel: 'Kênh',
+                          SearchContentType.playlist: 'Danh sách phát',
+                        },
+                        (value) => _filter = _filter.copyWith(
+                          type: value,
+                          sortBy: value == SearchContentType.all
+                              ? null
+                              : SearchSortBy.relevance,
+                        ),
+                      ),
+                      _choices(
+                        'Sắp xếp theo',
+                        _filter.sortBy,
+                        const {
+                          SearchSortBy.relevance: 'Mức độ liên quan',
+                          SearchSortBy.uploadDate: 'Ngày tải lên',
+                          SearchSortBy.viewCount: 'Số lượt xem',
+                          SearchSortBy.rating: 'Điểm đánh giá',
+                        },
+                        (value) => _filter = _filter.copyWith(
+                          sortBy: value,
+                          type: value == SearchSortBy.relevance
+                              ? null
+                              : SearchContentType.all,
+                        ),
+                      ),
+                      // The existing encoder only emits sort OR type, never date or duration.
+                      const Text(
+                        'Chỉ có thể chọn loại nội dung hoặc cách sắp xếp.',
+                        style: TextStyle(color: _secondary, fontSize: 13),
+                      ),
+                      const Divider(color: Color(0x14FFFFFF), height: 24),
+                      const Wrap(
+                        spacing: 16,
+                        runSpacing: 8,
+                        children: [
+                          Text(
+                            'Thời gian đăng',
+                            style: TextStyle(
+                              color: _primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          Text(
+                            'Thời lượng',
+                            style: TextStyle(
+                              color: _primary,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Tìm kiếm chưa hỗ trợ lọc theo ngày hoặc độ dài video.',
+                        style: TextStyle(color: _secondary, fontSize: 13),
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+                  ),
+                ),
+              ),
+              const Divider(height: 1, color: Color(0x14FFFFFF)),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          foregroundColor: _primary,
+                          minimumSize: const Size(44, 48),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 8,
+                          ),
+                        ),
+                        onPressed: () =>
+                            setState(() => _filter = const SearchFilter()),
+                        child: const Text(
+                          'Đặt lại',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
+                          backgroundColor: _primary,
+                          foregroundColor: const Color(0xFF0F0F0F),
+                          minimumSize: const Size(44, 48),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 8,
+                          ),
+                        ),
+                        onPressed: () {
+                          widget.onFilterApplied(_filter);
+                          Navigator.of(context).pop();
+                        },
+                        child: const Text(
+                          'Áp dụng',
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -144,17 +182,44 @@ class _SearchFilterBottomSheetState extends State<SearchFilterBottomSheet> {
     );
   }
 
-  Widget _buildChoiceChip(String label, bool isSelected, VoidCallback onSelected) {
-    return ChoiceChip(
-      label: Text(label),
-      selected: isSelected,
-      onSelected: (_) => onSelected(),
-      selectedColor: Colors.white,
-      backgroundColor: const Color(0xFF2A2A2A),
-      labelStyle: TextStyle(
-        color: isSelected ? Colors.black : Colors.white70,
-        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-      ),
+  Widget _choices<T>(
+    String label,
+    T current,
+    Map<T, String> labels,
+    ValueChanged<T> choose,
+  ) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(color: _primary, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final entry in labels.entries)
+              ChoiceChip(
+                label: Text(entry.value),
+                selected: entry.key == current,
+                showCheckmark: false,
+                side: BorderSide.none,
+                backgroundColor: const Color(0xFF303030),
+                selectedColor: _primary,
+                labelStyle: TextStyle(
+                  color: entry.key == current
+                      ? const Color(0xFF0F0F0F)
+                      : _primary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                ),
+                onSelected: (_) => setState(() => choose(entry.key)),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+      ],
     );
   }
 }

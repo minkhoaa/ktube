@@ -1,0 +1,445 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ktuber/core/innertube/innertube_client.dart';
+import 'package:ktuber/core/innertube/models/search_filter.dart';
+import 'package:ktuber/core/innertube/models/video_item.dart';
+import 'package:ktuber/core/player/player_state.dart';
+import 'package:ktuber/features/feed/presentation/feed_screen.dart';
+import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
+import 'package:ktuber/features/player/providers/player_provider.dart';
+import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
+import 'package:ktuber/main.dart';
+
+const _a = VideoItem(
+  id: 'a',
+  title: 'Home A',
+  author: 'A',
+  thumbnailUrl: '',
+  duration: '1:11',
+);
+const _b = VideoItem(
+  id: 'b',
+  title: 'Live B',
+  author: 'B',
+  thumbnailUrl: '',
+  duration: 'LIVE',
+);
+
+class _Client extends InnertubeClient {
+  final requests = <String, List<Completer<List<VideoItem>>>>{};
+  Future<List<VideoItem>> _enqueue(String label) {
+    final pending = Completer<List<VideoItem>>();
+    (requests[label] ??= []).add(pending);
+    return pending.future;
+  }
+
+  @override
+  Future<List<VideoItem>> getHomeFeed({String? continuation}) =>
+      _enqueue('Home');
+  @override
+  Future<List<VideoItem>> search(
+    String query, {
+    String? continuation,
+    SearchFilter? filter,
+  }) => _enqueue(query);
+}
+
+class _Spy extends StateNotifier<KtuberPlayerState> implements PlayerNotifier {
+  _Spy([KtuberPlayerState? starting])
+    : super(starting ?? const KtuberPlayerState(status: PlaybackStatus.idle));
+  final played = <String>[];
+  final down = <String>[];
+  final idle = <List<String>>[];
+  @override
+  Future<void> playVideo(VideoItem video, {String? localUri}) async =>
+      played.add(video.id);
+  @override
+  Future<void> prefetchPointerDown(
+    String videoId, {
+    bool isShort = false,
+  }) async => down.add(videoId);
+  @override
+  Future<void> prefetchWatchCandidates(
+    List<String> ids, {
+    bool precacheFirst = true,
+  }) async => idle.add(ids);
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Future<(_Client, _Spy)> _start(WidgetTester t) async {
+  final client = _Client();
+  final player = _Spy();
+  t.view.physicalSize = const Size(360, 720);
+  t.view.devicePixelRatio = 1;
+  addTearDown(t.view.reset);
+  addTearDown(client.dispose);
+  await t.pumpWidget(
+    ProviderScope(
+      overrides: [
+        innertubeClientProvider.overrideWithValue(client),
+        playerProvider.overrideWith((ref) => player),
+      ],
+      child: const MaterialApp(home: FeedScreen()),
+    ),
+  );
+  return (client, player);
+}
+
+Future<void> _refresh(WidgetTester t) async {
+  await t.drag(find.byType(ListView), const Offset(0, 400));
+  await t.pump();
+  await t.pump(const Duration(milliseconds: 250));
+}
+
+Future<void> _select(WidgetTester t, String label) async {
+  await t.ensureVisible(find.text(label));
+  await t.pump();
+  await t.tap(find.text(label));
+  await t.pump();
+}
+
+void main() {
+  testWidgets('Home offline Retry stays above the miniplayer in landscape', (
+    t,
+  ) async {
+    final client = _Client();
+    final player = _Spy(
+      const KtuberPlayerState(currentVideo: _a, status: PlaybackStatus.paused),
+    );
+    t.view.physicalSize = const Size(640, 240);
+    t.view.devicePixelRatio = 1;
+    t.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(t.view.reset);
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    addTearDown(client.dispose);
+    await t.pumpWidget(
+      ProviderScope(
+        overrides: [
+          innertubeClientProvider.overrideWithValue(client),
+          playerProvider.overrideWith((ref) => player),
+        ],
+        child: const KTuberApp(),
+      ),
+    );
+    client.requests['Home']!.single.completeError(StateError('offline'));
+    await t.pumpAndSettle();
+    final retry = find.widgetWithText(FilledButton, 'Thử lại');
+    final scroll = find
+        .ancestor(of: retry, matching: find.byType(SingleChildScrollView))
+        .first;
+    final miniTop = t.getTopLeft(find.byType(MiniplayerView)).dy;
+    if (t.getBottomLeft(retry).dy > miniTop) {
+      final top = t.getTopLeft(scroll).dy;
+      await t.dragFrom(Offset(320, (top + miniTop) / 2), const Offset(0, -185));
+      await t.pumpAndSettle();
+    }
+    expect(retry.hitTestable(), findsOneWidget);
+    expect(
+      t.getBottomLeft(find.text('Thử lại')).dy,
+      lessThanOrEqualTo(miniTop),
+    );
+    await t.tap(retry);
+    await t.pump();
+    expect(client.requests['Home']!.length, 2);
+    await t.pumpWidget(const SizedBox());
+  });
+  for (final label in ['Home', 'Âm nhạc', 'Trực tiếp']) {
+    testWidgets('Empty $label allows reloading the current topic', (t) async {
+      final (client, player) = await _start(t);
+      client.requests['Home']!.single.complete(label == 'Home' ? [] : [_a]);
+      await t.pumpAndSettle();
+      if (label != 'Home') await _select(t, label);
+      if (label == 'Âm nhạc') client.requests[label]!.single.complete([]);
+      await t.pumpAndSettle();
+      expect(find.text('Không có video nào'), findsOneWidget);
+      final request = label == 'Âm nhạc' ? label : 'Home';
+      await t.tap(find.text('Thử lại'));
+      await t.pump();
+      expect(client.requests[request]!.length, 2);
+      expect(player.played, isEmpty);
+      client.requests[request]!.last.complete([_a, _b]);
+      await t.pumpAndSettle();
+      expect(find.text(_b.title), findsOneWidget);
+      expect(
+        find.text(_a.title),
+        label == 'Trực tiếp' ? findsNothing : findsOneWidget,
+      );
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+  testWidgets('Offline retry cannot resend while pending', (t) async {
+    final (client, _) = await _start(t);
+    client.requests['Home']!.single.completeError(StateError('offline'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Thử lại'));
+    await t.tap(find.text('Thử lại'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 250));
+    expect(find.text('Thử lại'), findsNothing);
+    expect(find.bySemanticsLabel('Đang tải video'), findsOneWidget);
+    expect(client.requests['Home']!.length, 2);
+    client.requests['Home']!.last.complete([_a]);
+    await t.pumpAndSettle();
+    expect(find.text(_a.title), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('A refresh cannot transfer a pressed card to another video', (
+    t,
+  ) async {
+    final (client, player) = await _start(t);
+    client.requests['Home']!.single.complete([_a]);
+    await t.pumpAndSettle();
+    await _refresh(t);
+    expect(client.requests['Home']!.length, 2);
+    final press = await t.startGesture(t.getCenter(find.byType(VideoCard)));
+    await t.pump(const Duration(milliseconds: 125));
+    expect(player.down, ['a']);
+    client.requests['Home']!.last.complete([_b]);
+    await t.pump();
+    await t.pump();
+    expect(find.text(_b.title), findsOneWidget);
+    await press.up();
+    await t.pumpAndSettle();
+    expect(player.played, isEmpty);
+    await t.tap(find.byType(VideoCard));
+    await t.pump();
+    expect(player.played, ['b']);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'A refresh cannot transfer a pressed overflow action to another video',
+    (t) async {
+      final (client, player) = await _start(t);
+      client.requests['Home']!.single.complete([_a]);
+      await t.pumpAndSettle();
+      await _refresh(t);
+      expect(client.requests['Home']!.length, 2);
+      final press = await t.startGesture(
+        t.getCenter(find.byIcon(Icons.more_vert)),
+      );
+      await t.pump(const Duration(milliseconds: 125));
+      client.requests['Home']!.last.complete([_b]);
+      await t.pump();
+      await t.pump();
+      expect(find.text(_b.title), findsOneWidget);
+      await press.up();
+      await t.pumpAndSettle();
+      expect(find.text('Chia sẻ'), findsNothing);
+      expect(player.played, isEmpty);
+      expect(player.down, isEmpty);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Simultaneous card presses cannot open two videos', (t) async {
+    final (client, player) = await _start(t);
+    client.requests['Home']!.single.complete([_a, _b]);
+    await t.pumpAndSettle();
+    final a = await t.startGesture(
+      t.getCenter(find.byType(VideoCard).first),
+      pointer: 5,
+    );
+    final b = await t.startGesture(
+      t.getCenter(find.byType(VideoCard).last),
+      pointer: 6,
+    );
+    await t.pump(const Duration(milliseconds: 125));
+    await a.up();
+    await b.up();
+    await t.pumpAndSettle();
+    expect(player.played, ['a']);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Long press overflow does not play or warm a video', (t) async {
+    final (client, player) = await _start(t);
+    client.requests['Home']!.single.complete([_a]);
+    await t.pumpAndSettle();
+    await t.longPress(find.byIcon(Icons.more_vert));
+    await t.pumpAndSettle();
+    expect(player.down, isEmpty);
+    expect(player.played, isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'Old refresh does not replace a selected topic or its idle targets',
+    (t) async {
+      final (client, player) = await _start(t);
+      client.requests['Home']!.single.complete([_a]);
+      await t.pumpAndSettle();
+      await _refresh(t);
+      expect(client.requests['Home']!.length, 2);
+      await _select(t, 'Âm nhạc');
+      player.idle.clear();
+      client.requests['Âm nhạc']!.single.complete([_b]);
+      await t.pumpAndSettle();
+      client.requests['Home']!.last.complete([_a]);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text(_b.title), findsOneWidget);
+      expect(find.text(_a.title), findsNothing);
+      expect(player.idle, [
+        ['b'],
+      ]);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets('Pending menu for A still handles A when feed moves to B', (
+    t,
+  ) async {
+    String? copied;
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied = call.arguments['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final (client, player) = await _start(t);
+    client.requests['Home']!.single.complete([_a]);
+    await t.pumpAndSettle();
+    await _refresh(t);
+    await t.tap(find.byIcon(Icons.more_vert));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 450));
+    client.requests['Home']!.last.complete([_b]);
+    await t.pumpAndSettle();
+    await t.tap(find.text('Chia sẻ'));
+    await t.pumpAndSettle();
+    expect(copied, 'https://youtu.be/a');
+    expect(player.played, isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('Simultaneous overflow presses do not stack sheets', (t) async {
+    final (client, player) = await _start(t);
+    client.requests['Home']!.single.complete([_a, _b]);
+    await t.pumpAndSettle();
+    final a = await t.startGesture(
+      t.getCenter(find.byIcon(Icons.more_vert).first),
+      pointer: 5,
+    );
+    final b = await t.startGesture(
+      t.getCenter(find.byIcon(Icons.more_vert).last),
+      pointer: 6,
+    );
+    await t.pump(const Duration(milliseconds: 125));
+    await a.up();
+    await b.up();
+    await t.pumpAndSettle();
+    expect(find.text('Chia sẻ'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('Chia sẻ'), findsNothing);
+    expect(player.played, isEmpty);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets('Starting playback blocks a second finger opening overflow', (
+    t,
+  ) async {
+    final (client, player) = await _start(t);
+    client.requests['Home']!.single.complete([_a, _b]);
+    await t.pumpAndSettle();
+    final a = await t.startGesture(
+      t.getCenter(find.byType(VideoCard).first),
+      pointer: 5,
+    );
+    final b = await t.startGesture(
+      t.getCenter(find.byIcon(Icons.more_vert).last),
+      pointer: 6,
+    );
+    await t.pump(const Duration(milliseconds: 125));
+    await a.up();
+    await b.up();
+    await t.pumpAndSettle();
+    expect(player.played, ['a']);
+    expect(find.text('Chia sẻ'), findsNothing);
+    await t.pumpWidget(const SizedBox());
+  });
+  testWidgets(
+    'Music refresh does not bleed into newer Music search after chip switch',
+    (t) async {
+      final (client, player) = await _start(t);
+      client.requests['Home']!.single.complete([_a]);
+      await t.pumpAndSettle();
+      await _select(t, 'Âm nhạc');
+      client.requests['Âm nhạc']!.single.complete([_a]);
+      await t.pumpAndSettle();
+      await _refresh(t);
+      expect(client.requests['Âm nhạc']!.length, 2);
+      await _select(t, 'Tất cả');
+      await t.pump(const Duration(milliseconds: 900));
+      expect(find.text(_a.title), findsOneWidget);
+      expect(find.byType(RefreshProgressIndicator), findsNothing);
+      await _select(t, 'Âm nhạc');
+      expect(client.requests['Âm nhạc']!.length, 3);
+      player.idle.clear();
+      client.requests['Âm nhạc']!.last.complete([_b]);
+      await t.pumpAndSettle();
+      client.requests['Âm nhạc']![1].complete([_a]);
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 500));
+      expect(find.text(_b.title), findsOneWidget);
+      expect(find.text(_a.title), findsNothing);
+      expect(player.idle, [
+        ['b'],
+      ]);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Home chip selected during Music refresh can trigger its own pull',
+    (t) async {
+      final (client, _) = await _start(t);
+      client.requests['Home']!.single.complete([_a]);
+      await t.pumpAndSettle();
+      await _select(t, 'Âm nhạc');
+      client.requests['Âm nhạc']!.single.complete([_b]);
+      await t.pumpAndSettle();
+      await _refresh(t);
+      expect(client.requests['Âm nhạc']!.length, 2);
+      await _select(t, 'Tất cả');
+      await t.pump(const Duration(milliseconds: 900));
+      expect(find.text(_a.title), findsOneWidget);
+      await _refresh(t);
+      expect(client.requests['Home']!.length, 2);
+      client.requests['Home']!.last.complete([_b]);
+      client.requests['Âm nhạc']!.last.complete([_a]);
+      await t.pumpAndSettle();
+      expect(find.text(_b.title), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Live filter keeps a shared Home refresh and its loading feedback',
+    (t) async {
+      final (client, _) = await _start(t);
+      client.requests['Home']!.single.complete([_a, _b]);
+      await t.pumpAndSettle();
+      await _refresh(t);
+      await _select(t, 'Trực tiếp');
+      await t.pump(const Duration(milliseconds: 900));
+      expect(find.text(_b.title), findsOneWidget);
+      expect(find.text(_a.title), findsNothing);
+      expect(find.byType(RefreshProgressIndicator), findsOneWidget);
+      expect(client.requests['Home']!.length, 2);
+      client.requests['Home']!.last.complete([_a]);
+      await t.pumpAndSettle();
+      expect(find.text('Không có video nào'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+}

@@ -24,179 +24,189 @@ class EqualizerScreen extends ConsumerWidget {
         elevation: 0,
         title: const Text(
           'Bộ Cân Bằng Âm Thanh (EQ)',
-          style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+          ),
         ),
         actions: [
-          Switch(
-            value: eqState.isEnabled,
-            activeColor: Colors.redAccent,
-            onChanged: (val) => ref.read(equalizerProvider.notifier).toggleEnabled(val),
+          Semantics(
+            label: 'Bật bộ cân bằng',
+            child: Switch(
+              value: eqState.isEnabled,
+              activeThumbColor: const Color(0xFFFF0033),
+              onChanged: (val) =>
+                  ref.read(equalizerProvider.notifier).toggleEnabled(val),
+            ),
           ),
         ],
       ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Presets row
-            const Text(
-              'Cấu hình có sẵn (Presets)',
-              style: TextStyle(color: Colors.white70, fontSize: 14, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: EqualizerNotifier.presets.keys.map((p) {
-                  final isSelected = p == eqState.preset;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8.0),
-                    child: ChoiceChip(
-                      label: Text(p),
-                      selected: isSelected,
-                      selectedColor: Colors.redAccent,
-                      backgroundColor: const Color(0xFF212121),
-                      labelStyle: TextStyle(
-                        color: isSelected ? Colors.white : Colors.white70,
-                        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-                      ),
-                      onSelected: (_) => ref.read(equalizerProvider.notifier).setPreset(p),
-                    ),
-                  );
-                }).toList(),
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(16.0),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Presets row
+              const Text(
+                'Cấu hình có sẵn (Presets)',
+                style: TextStyle(
+                  color: Colors.white70,
+                  fontSize: 14,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
-            ),
-            const SizedBox(height: 24),
-
-            // 5 EQ Frequency Sliders
-            Container(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E1E1E),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                children: List.generate(5, (index) {
-                  final freq = _bandFrequencies[index];
-                  final gain = eqState.bandGains[index];
-                  return Column(
-                    children: [
-                      Text(
-                        '${gain > 0 ? '+' : ''}${gain.toStringAsFixed(1)} dB',
-                        style: const TextStyle(color: Colors.white60, fontSize: 10),
-                      ),
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        height: 160,
-                        child: RotatedBox(
-                          quarterTurns: 3,
-                          child: SliderTheme(
-                            data: SliderTheme.of(context).copyWith(
-                              trackHeight: 3,
-                              thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                              overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
-                              activeTrackColor: Colors.redAccent,
-                              inactiveTrackColor: Colors.white24,
-                              thumbColor: Colors.redAccent,
-                            ),
-                            child: Slider(
-                              value: gain,
-                              min: -10.0,
-                              max: 10.0,
-                              onChanged: eqState.isEnabled
-                                  ? (val) => ref.read(equalizerProvider.notifier).setGain(index, val)
-                                  : null,
-                            ),
-                          ),
+              const SizedBox(height: 8),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: EqualizerNotifier.presets.keys.map((p) {
+                    final isSelected = p == eqState.preset;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8.0),
+                      child: ChoiceChip(
+                        label: Text(p),
+                        selected: isSelected,
+                        selectedColor: const Color(0xFFF1F1F1),
+                        showCheckmark: false,
+                        shape: const StadiumBorder(),
+                        side: BorderSide.none,
+                        backgroundColor: const Color(0xFF272727),
+                        labelStyle: TextStyle(
+                          color: isSelected
+                              ? const Color(0xFF0F0F0F)
+                              : const Color(0xFFF1F1F1),
+                          fontWeight: isSelected
+                              ? FontWeight.bold
+                              : FontWeight.normal,
                         ),
+                        onSelected: eqState.isEnabled
+                            ? (_) => ref
+                                  .read(equalizerProvider.notifier)
+                                  .setPreset(p)
+                            : null,
                       ),
-                      const SizedBox(height: 8),
-                      Text(
-                        freq,
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  );
-                }),
+                    );
+                  }).toList(),
+                ),
               ),
-            ),
-            const SizedBox(height: 24),
+              const SizedBox(height: 24),
 
-            // Bass Boost & Virtualizer
-            Container(
-              padding: const EdgeInsets.all(16),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1E1E1E),
-                borderRadius: BorderRadius.circular(16),
+              // 5 EQ Frequency Sliders
+              Container(
+                padding: const EdgeInsets.symmetric(vertical: 16),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF212121),
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  children: [
+                    for (
+                      int index = 0;
+                      index < _bandFrequencies.length;
+                      index++
+                    )
+                      _Band(
+                        frequency: _bandFrequencies[index],
+                        gain: eqState.bandGains[index],
+                        onChanged: eqState.isEnabled
+                            ? (value) => ref
+                                  .read(equalizerProvider.notifier)
+                                  .setGain(index, value)
+                            : null,
+                      ),
+                  ],
+                ),
               ),
-              child: Column(
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Tăng âm trầm (Bass Boost)',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+              const SizedBox(height: 16),
+              const Material(
+                color: Color(0xff212121),
+                borderRadius: BorderRadius.all(Radius.circular(16)),
+                child: Column(
+                  children: [
+                    ListTile(
+                      enabled: false,
+                      title: Text('Tăng âm trầm (Bass Boost)'),
+                      subtitle: Text(
+                        'Chưa hỗ trợ trên trình phát',
+                        style: TextStyle(color: Color(0xffaaaaaa)),
                       ),
-                      Text(
-                        '${(eqState.bassBoost * 100).toInt()}%',
-                        style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
+                    ),
+                    Divider(height: 1, color: Color(0x14ffffff)),
+                    ListTile(
+                      enabled: false,
+                      title: Text('Âm thanh vòm 3D (Virtualizer)'),
+                      subtitle: Text(
+                        'Chưa hỗ trợ trên trình phát',
+                        style: TextStyle(color: Color(0xffaaaaaa)),
                       ),
-                    ],
-                  ),
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      activeTrackColor: Colors.redAccent,
-                      thumbColor: Colors.redAccent,
                     ),
-                    child: Slider(
-                      value: eqState.bassBoost,
-                      min: 0.0,
-                      max: 1.0,
-                      onChanged: eqState.isEnabled
-                          ? (val) => ref.read(equalizerProvider.notifier).setBassBoost(val)
-                          : null,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Âm thanh vòm 3D (Virtualizer)',
-                        style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                      ),
-                      Text(
-                        '${(eqState.virtualizer * 100).toInt()}%',
-                        style: const TextStyle(color: Colors.redAccent, fontWeight: FontWeight.bold),
-                      ),
-                    ],
-                  ),
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      activeTrackColor: Colors.redAccent,
-                      thumbColor: Colors.redAccent,
-                    ),
-                    child: Slider(
-                      value: eqState.virtualizer,
-                      min: 0.0,
-                      max: 1.0,
-                      onChanged: eqState.isEnabled
-                          ? (val) => ref.read(equalizerProvider.notifier).setVirtualizer(val)
-                          : null,
-                    ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
+      ),
+    );
+  }
+}
+
+class _Band extends StatelessWidget {
+  const _Band({required this.frequency, required this.gain, this.onChanged});
+  final String frequency;
+  final double gain;
+  final ValueChanged<double>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = '${gain > 0 ? '+' : ''}${gain.toStringAsFixed(1)} dB';
+    // Keep the frequency, dB value and native slider actions together.
+    // The value is already announced by semanticFormatterCallback.
+    return MergeSemantics(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 12,
+              children: [
+                Text(
+                  frequency,
+                  style: const TextStyle(
+                    color: Color(0xfff1f1f1),
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                ExcludeSemantics(
+                  child: Text(
+                    label,
+                    style: const TextStyle(
+                      color: Color(0xffaaaaaa),
+                      fontSize: 13,
+                      fontFeatures: [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Slider(
+            value: gain,
+            min: -10,
+            max: 10,
+            activeColor: const Color(0xffff0033),
+            inactiveColor: Colors.white24,
+            semanticFormatterCallback: (value) =>
+                '${value.toStringAsFixed(1)} dB',
+            onChanged: onChanged,
+          ),
+        ],
       ),
     );
   }

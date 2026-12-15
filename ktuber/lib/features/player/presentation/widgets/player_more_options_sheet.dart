@@ -1,6 +1,221 @@
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/audio_track.dart';
 
+/// Shared frame: even the header can scroll away on short landscape surfaces.
+class PlayerSheet extends StatelessWidget {
+  const PlayerSheet({
+    super.key,
+    required this.title,
+    required this.children,
+    this.subtitle,
+  });
+
+  final String title;
+  final String? subtitle;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: const Color(0xff212121),
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+      clipBehavior: Clip.antiAlias,
+      child: SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.only(bottom: 8),
+          children: [
+            Center(
+              child: Container(
+                width: 36,
+                height: 4,
+                margin: const EdgeInsets.only(top: 10, bottom: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xff555555),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsetsDirectional.only(start: 16, end: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        style: const TextStyle(
+                          color: Color(0xfff1f1f1),
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Đóng',
+                    onPressed: () => Navigator.maybePop(context),
+                    icon: const Icon(
+                      Icons.close,
+                      size: 22,
+                      color: Color(0xfff1f1f1),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (subtitle != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                child: Text(
+                  subtitle!,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: Color(0xffaaaaaa),
+                    fontSize: 13,
+                  ),
+                ),
+              ),
+            const Divider(height: 1, thickness: 1, color: Color(0x14ffffff)),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A selection has a reserved leading check column; actions use that space
+/// for an icon instead. 48dp is a minimum, not a clipping height.
+class PlayerOption extends StatelessWidget {
+  const PlayerOption({
+    super.key,
+    required this.label,
+    this.detail,
+    this.selected,
+    this.icon,
+    this.badge,
+    this.onTap,
+    this.showArrow = false,
+  });
+
+  final String label;
+  final String? detail;
+  final bool? selected;
+  final IconData? icon;
+  final String? badge;
+  final VoidCallback? onTap;
+  final bool showArrow;
+
+  static String? qualityBadge(String quality) {
+    final resolution = RegExp(
+      r'^(\d{3,4})p',
+      caseSensitive: false,
+    ).firstMatch(quality.trim());
+    if (resolution == null) return null;
+    return switch (int.parse(resolution.group(1)!)) {
+      >= 4320 => '8K',
+      >= 2160 => '4K',
+      >= 720 => 'HD',
+      _ => null,
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    const primary = Color(0xfff1f1f1);
+    const secondary = Color(0xffaaaaaa);
+    final hasDetail = detail?.isNotEmpty == true;
+    return Semantics(
+      selected: selected,
+      button: onTap != null,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              spacing: 14,
+              children: [
+                if (selected != null || icon != null)
+                  SizedBox(
+                    width: 22,
+                    child: Icon(
+                      selected == true ? Icons.check_rounded : icon,
+                      size: 22,
+                      color: primary,
+                    ),
+                  ),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 2,
+                    children: [
+                      Text(
+                        label,
+                        style: TextStyle(
+                          color: onTap == null ? secondary : primary,
+                          fontWeight: selected == true
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                          fontSize: 14,
+                          height: 1.25,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      if (hasDetail)
+                        Text(
+                          detail!,
+                          style: const TextStyle(
+                            color: secondary,
+                            fontSize: 12,
+                            height: 1.25,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (badge != null)
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(4),
+                      color: const Color(0xff3a3a3a),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        badge!,
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: primary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                if (showArrow)
+                  const Icon(
+                    Icons.chevron_right_rounded,
+                    size: 20,
+                    color: secondary,
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class PlayerMoreOptionsSheet extends StatelessWidget {
   final String? currentQuality;
   final AudioTrack? currentAudioTrack;
@@ -9,11 +224,13 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
   final String? sleepTimerRemainingText;
   final VoidCallback onSelectQuality;
   final VoidCallback onSelectAudioTrack;
-  final VoidCallback onSelectCaptions;
+  final VoidCallback? onSelectCaptions;
   final String captionLabel;
   final ValueChanged<double> onSelectSpeed;
   final ValueChanged<bool> onToggleLoop;
   final VoidCallback onSetSleepTimer;
+  final VoidCallback? onShowTelemetry;
+  final String? telemetrySummary;
 
   const PlayerMoreOptionsSheet({
     super.key,
@@ -24,204 +241,106 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
     this.sleepTimerRemainingText,
     required this.onSelectQuality,
     required this.onSelectAudioTrack,
-    this.onSelectCaptions = _noop,
+    this.onSelectCaptions,
     this.captionLabel = 'Tắt',
     required this.onSelectSpeed,
     required this.onToggleLoop,
     required this.onSetSleepTimer,
+    this.onShowTelemetry,
+    this.telemetrySummary,
   });
-
-  static void _noop() {}
 
   void _showSpeedPicker(BuildContext context) {
     const speeds = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
-    showModalBottomSheet(
+    showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => Container(
-        decoration: const BoxDecoration(
-          color: Color(0xFF1E1E1E),
-          borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-        ),
-        child: SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Padding(
-                padding: EdgeInsets.all(16.0),
-                child: Text(
-                  'Tốc độ phát',
-                  style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              const Divider(color: Colors.white12, height: 1),
-              ...speeds.map(
-                (s) => ListTile(
-                  title: Text(
-                    s == 1.0 ? 'Chuẩn' : '${s}x',
-                    style: TextStyle(
-                      color: s == currentSpeed
-                          ? Colors.redAccent
-                          : Colors.white,
-                    ),
-                  ),
-                  trailing: s == currentSpeed
-                      ? const Icon(Icons.check, color: Colors.redAccent)
-                      : null,
-                  onTap: () {
-                    onSelectSpeed(s);
-                    Navigator.pop(ctx);
-                  },
-                ),
-              ),
-            ],
-          ),
-        ),
+      builder: (ctx) => PlayerSheet(
+        title: 'Tốc độ phát',
+        children: [
+          for (final speed in speeds)
+            PlayerOption(
+              label: speed == 1.0 ? 'Chuẩn' : '${speed}x',
+              selected: speed == currentSpeed,
+              onTap: () {
+                onSelectSpeed(speed);
+                Navigator.pop(ctx);
+              },
+            ),
+        ],
       ),
     );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: const BoxDecoration(
-        color: Color(0xFF1E1E1E),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      child: SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(20, 16, 20, 8),
-              child: Row(
-                children: [
-                  Text(
-                    'Tùy chọn trình phát',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(color: Colors.white12, height: 1),
-
-            // Quality
-            ListTile(
-              leading: const Icon(Icons.tune_rounded, color: Colors.white),
-              title: const Text(
-                'Chất lượng',
-                style: TextStyle(color: Colors.white),
-              ),
-              subtitle: Text(
-                currentQuality ?? 'Tự động',
-                style: const TextStyle(color: Colors.white60, fontSize: 13),
-              ),
-              trailing: const Icon(
-                Icons.chevron_right_rounded,
-                color: Colors.white54,
-              ),
-              onTap: onSelectQuality,
-            ),
-
-            // Audio Track
-            ListTile(
-              leading: const Icon(
-                Icons.audiotrack_rounded,
-                color: Colors.white,
-              ),
-              title: const Text(
-                'Bản lồng tiếng / Âm thanh',
-                style: TextStyle(color: Colors.white),
-              ),
-              subtitle: Text(
-                currentAudioTrack?.displayName ?? 'Mặc định',
-                style: const TextStyle(color: Colors.white60, fontSize: 13),
-              ),
-              trailing: const Icon(
-                Icons.chevron_right_rounded,
-                color: Colors.white54,
-              ),
-              onTap: onSelectAudioTrack,
-            ),
-
-            ListTile(
-              leading: const Icon(
-                Icons.closed_caption_rounded,
-                color: Colors.white,
-              ),
-              title: const Text(
-                'Phụ đề (CC)',
-                style: TextStyle(color: Colors.white),
-              ),
-              subtitle: Text(
-                captionLabel,
-                style: const TextStyle(color: Colors.white60, fontSize: 13),
-              ),
-              trailing: const Icon(
-                Icons.chevron_right_rounded,
-                color: Colors.white54,
-              ),
-              onTap: onSelectCaptions,
-            ),
-
-            // Playback Speed
-            ListTile(
-              leading: const Icon(Icons.speed_rounded, color: Colors.white),
-              title: const Text(
-                'Tốc độ phát',
-                style: TextStyle(color: Colors.white),
-              ),
-              subtitle: Text(
-                currentSpeed == 1.0 ? 'Chuẩn' : '${currentSpeed}x',
-                style: const TextStyle(color: Colors.white60, fontSize: 13),
-              ),
-              trailing: const Icon(
-                Icons.chevron_right_rounded,
-                color: Colors.white54,
-              ),
-              onTap: () => _showSpeedPicker(context),
-            ),
-
-            // Sleep Timer
-            ListTile(
-              leading: const Icon(Icons.bedtime_outlined, color: Colors.white),
-              title: const Text(
-                'Hẹn giờ tắt nhạc',
-                style: TextStyle(color: Colors.white),
-              ),
-              subtitle: Text(
-                sleepTimerRemainingText ?? 'Tắt',
-                style: const TextStyle(color: Colors.white60, fontSize: 13),
-              ),
-              trailing: const Icon(
-                Icons.chevron_right_rounded,
-                color: Colors.white54,
-              ),
-              onTap: onSetSleepTimer,
-            ),
-
-            // Loop Video Switch
-            SwitchListTile(
-              secondary: const Icon(Icons.repeat_rounded, color: Colors.white),
-              title: const Text(
-                'Phát lặp lại video',
-                style: TextStyle(color: Colors.white),
-              ),
-              value: isLooping,
-              activeColor: Colors.redAccent,
-              onChanged: onToggleLoop,
-            ),
-          ],
+    return PlayerSheet(
+      title: 'Tùy chọn trình phát',
+      children: [
+        PlayerOption(
+          icon: Icons.tune_rounded,
+          label: 'Chất lượng',
+          detail: currentQuality ?? 'Tự động',
+          showArrow: true,
+          badge: PlayerOption.qualityBadge(currentQuality ?? ''),
+          onTap: onSelectQuality,
         ),
-      ),
+        PlayerOption(
+          icon: Icons.audiotrack_rounded,
+          label: 'Bản lồng tiếng / Âm thanh',
+          detail: currentAudioTrack?.displayName ?? 'Mặc định',
+          showArrow: true,
+          onTap: onSelectAudioTrack,
+        ),
+        PlayerOption(
+          icon: Icons.closed_caption_rounded,
+          label: 'Phụ đề (CC)',
+          detail: captionLabel,
+          showArrow: onSelectCaptions != null,
+          onTap: onSelectCaptions,
+        ),
+        PlayerOption(
+          icon: Icons.speed_rounded,
+          label: 'Tốc độ phát',
+          detail: currentSpeed == 1.0 ? 'Chuẩn' : '${currentSpeed}x',
+          showArrow: true,
+          onTap: () => _showSpeedPicker(context),
+        ),
+        PlayerOption(
+          icon: Icons.bedtime_outlined,
+          label: 'Hẹn giờ tắt nhạc',
+          detail: sleepTimerRemainingText,
+          showArrow: true,
+          onTap: onSetSleepTimer,
+        ),
+        SwitchListTile(
+          secondary: const Icon(
+            Icons.repeat_rounded,
+            color: Color(0xfff1f1f1),
+            size: 22,
+          ),
+          title: const Text(
+            'Phát lặp lại video',
+            style: TextStyle(
+              color: Color(0xfff1f1f1),
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+          value: isLooping,
+          activeTrackColor: const Color(0xffff0033),
+          onChanged: onToggleLoop,
+        ),
+        if (onShowTelemetry != null)
+          PlayerOption(
+            icon: Icons.analytics_outlined,
+            label: 'Thống kê tốc độ (TTFF)',
+            detail: telemetrySummary ?? 'Xem TTFF, protocol & codec',
+            showArrow: true,
+            onTap: onShowTelemetry,
+          ),
+      ],
     );
   }
 }

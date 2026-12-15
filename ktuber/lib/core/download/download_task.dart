@@ -1,10 +1,4 @@
-enum DownloadStatus {
-  pending,
-  downloading,
-  paused,
-  completed,
-  failed,
-}
+enum DownloadStatus { pending, downloading, paused, completed, failed }
 
 class DownloadTask {
   final String id;
@@ -18,7 +12,7 @@ class DownloadTask {
   final int downloadedBytes;
   final DownloadStatus status;
   final String? localPath;
-  final DateTime createdAt;
+  final DateTime? _createdAt;
 
   const DownloadTask({
     required this.id,
@@ -33,7 +27,39 @@ class DownloadTask {
     this.status = DownloadStatus.pending,
     this.localPath,
     DateTime? createdAt,
-  }) : createdAt = createdAt ?? const _DefaultDateTime();
+  }) : _createdAt = createdAt;
+
+  // The downloader puts the start time into dl_<safeVideoId>_<itag>_<ms>.
+  // Never derive a timestamp from a legacy ID with just a numeric suffix.
+  static final _taskId = RegExp(
+    r'^dl_([a-zA-Z0-9_-]+)_[0-9]+_([1-9][0-9]{12})$',
+  );
+  static final _unsafeVideoChar = RegExp(r'[^a-zA-Z0-9_-]');
+
+  DateTime? get createdAt {
+    if (_createdAt != null) return _createdAt;
+    final match = _taskId.firstMatch(id);
+    if (match == null ||
+        match[1] != videoId.replaceAll(_unsafeVideoChar, '_')) {
+      return null;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(
+      int.parse(match[2]!),
+      isUtc: true,
+    );
+  }
+
+  static int compareNewestFirst(DownloadTask a, DownloadTask b) {
+    final left = a.createdAt;
+    final right = b.createdAt;
+    if (left == null && right != null) return 1;
+    if (left != null && right == null) return -1;
+    if (left != null && right != null) {
+      final order = right.compareTo(left);
+      if (order != 0) return order;
+    }
+    return a.id.compareTo(b.id);
+  }
 
   double get progressPercentage {
     if (totalBytes <= 0) return 0.0;
@@ -100,11 +126,12 @@ class DownloadTask {
       'downloadedBytes': downloadedBytes,
       'status': status.name,
       'localPath': localPath,
-      'createdAt': createdAt.toIso8601String(),
+      'createdAt': createdAt?.toIso8601String(),
     };
   }
 
   factory DownloadTask.fromMap(Map<String, dynamic> map) {
+    final timestamp = map['createdAt'];
     return DownloadTask(
       id: map['id'] as String? ?? '',
       videoId: map['videoId'] as String? ?? '',
@@ -120,15 +147,7 @@ class DownloadTask {
         orElse: () => DownloadStatus.pending,
       ),
       localPath: map['localPath'] as String?,
-      createdAt: map['createdAt'] != null ? DateTime.tryParse(map['createdAt'] as String) : null,
+      createdAt: timestamp is String ? DateTime.tryParse(timestamp) : null,
     );
   }
-}
-
-class _DefaultDateTime implements DateTime {
-  const _DefaultDateTime();
-  @override
-  dynamic noSuchMethod(Invocation invocation) => DateTime.now();
-  @override
-  String toIso8601String() => DateTime.now().toIso8601String();
 }

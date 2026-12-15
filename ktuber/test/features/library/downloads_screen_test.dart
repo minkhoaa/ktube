@@ -3,10 +3,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/core/download/download_task.dart';
 import 'package:ktuber/core/innertube/models/stream_manifest.dart';
+import 'package:ktuber/core/innertube/models/video_item.dart';
+import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/core/storage/downloads_store.dart';
 import 'package:ktuber/features/library/presentation/downloads_screen.dart';
-import 'package:ktuber/features/library/providers/downloads_provider.dart';
 import 'package:ktuber/features/player/presentation/widgets/download_quality_dialog.dart';
+import 'package:ktuber/features/player/providers/player_provider.dart';
 
 class MockDownloadsStore implements DownloadsStore {
   final List<DownloadTask> _list;
@@ -83,20 +85,56 @@ void main() {
     expect(find.textContaining('50%'), findsOneWidget);
   });
 
-  testWidgets('DownloadQualityDialog displays stream formats and selection', (tester) async {
+  testWidgets('DownloadQualityDialog displays only muxed progressive videos (excludes video-only adaptive) and audio extensions', (tester) async {
     const manifest = StreamManifest(
       videoId: 'sample_vid',
       videoStreams: [
-        StreamFormat(itag: 137, qualityLabel: '1080p', url: 'https://vid1080.mp4', bitrate: 4000000, mimeType: 'video/mp4'),
-        StreamFormat(itag: 22, qualityLabel: '720p', url: 'https://vid720.mp4', bitrate: 2000000, mimeType: 'video/mp4'),
+        StreamFormat(
+          itag: 137,
+          qualityLabel: '1080p',
+          height: 1080,
+          url: 'https://vid1080.mp4',
+          bitrate: 4000000,
+          mimeType: 'video/mp4; codecs="avc1.640028"',
+        ),
       ],
       audioStreams: [
-        StreamFormat(itag: 140, qualityLabel: 'Audio M4A (128kbps)', url: 'https://aud128.m4a', bitrate: 128000, mimeType: 'audio/mp4'),
+        StreamFormat(
+          itag: 140,
+          qualityLabel: 'Audio M4A (128kbps)',
+          url: 'https://aud128.m4a',
+          bitrate: 128000,
+          mimeType: 'audio/mp4; codecs="mp4a.40.2"',
+        ),
+        StreamFormat(
+          itag: 251,
+          url: 'https://aud160.webm',
+          bitrate: 160000,
+          mimeType: 'audio/webm; codecs="opus"',
+        ),
       ],
-      progressiveStreams: [],
+      progressiveStreams: [
+        StreamFormat(
+          itag: 22,
+          qualityLabel: '720p',
+          height: 720,
+          url: 'https://prog720.mp4',
+          bitrate: 2000000,
+          mimeType: 'video/mp4; codecs="avc1.64001F, mp4a.40.2"',
+        ),
+        StreamFormat(
+          itag: 18,
+          qualityLabel: '360p',
+          height: 360,
+          url: 'https://prog360.mp4',
+          bitrate: 600000,
+          mimeType: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"',
+        ),
+      ],
     );
 
     StreamFormat? chosenFormat;
+    bool? chosenIsAudio;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -106,6 +144,7 @@ void main() {
             videoTitle: 'Sample Video Download',
             onSelectFormat: (format, isAudio) {
               chosenFormat = format;
+              chosenIsAudio = isAudio;
             },
           ),
         ),
@@ -113,13 +152,168 @@ void main() {
     );
 
     expect(find.text('Tải xuống video'), findsOneWidget);
-    expect(find.text('1080p'), findsOneWidget);
-    expect(find.text('720p'), findsOneWidget);
-    expect(find.text('Audio M4A (128kbps)'), findsOneWidget);
+    expect(find.text('Video (có âm thanh)'), findsOneWidget);
+    expect(find.text('720p MP4 (Video + Audio)'), findsOneWidget);
+    expect(find.text('360p MP4 (Video + Audio)'), findsOneWidget);
+    // Adaptive video-only 1080p MUST NOT be offered (would produce silent .mp4)!
+    expect(find.textContaining('1080p'), findsNothing);
+    // Audio-only streams show exact .m4a and .webm extensions
+    expect(find.text('Âm thanh (Audio-only)'), findsOneWidget);
+    expect(find.textContaining('.m4a'), findsWidgets);
+    expect(find.textContaining('.webm'), findsWidgets);
 
-    await tester.tap(find.text('720p'));
+    await tester.tap(find.text('720p MP4 (Video + Audio)'));
     await tester.pumpAndSettle();
 
+    expect(chosenFormat?.itag, 22);
     expect(chosenFormat?.qualityLabel, '720p');
+    expect(chosenIsAudio, isFalse);
   });
+
+  testWidgets('DownloadQualityDialog shows empty video state when only adaptive video-only streams exist', (tester) async {
+    const manifest = StreamManifest(
+      videoId: 'adaptive_only',
+      videoStreams: [
+        StreamFormat(
+          itag: 137,
+          qualityLabel: '1080p',
+          height: 1080,
+          url: 'https://vid1080.mp4',
+          bitrate: 4000000,
+          mimeType: 'video/mp4',
+        ),
+      ],
+      audioStreams: [
+        StreamFormat(
+          itag: 251,
+          url: 'https://aud.webm',
+          bitrate: 160000,
+          mimeType: 'audio/webm; codecs="opus"',
+        ),
+      ],
+      progressiveStreams: [],
+    );
+
+    StreamFormat? chosenFormat;
+    bool? chosenIsAudio;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: DownloadQualityDialog(
+            manifest: manifest,
+            videoTitle: 'Adaptive Only Video',
+            onSelectFormat: (format, isAudio) {
+              chosenFormat = format;
+              chosenIsAudio = isAudio;
+            },
+          ),
+        ),
+      ),
+    );
+
+    expect(find.textContaining('1080p'), findsNothing);
+    expect(find.text('Không có luồng video kèm âm thanh khả dụng'), findsOneWidget);
+    await tester.tap(find.text('Audio WEBM (.webm)'));
+    await tester.pumpAndSettle();
+    expect(chosenFormat?.itag, 251);
+    expect(chosenIsAudio, isTrue);
+  });
+
+  testWidgets('Tapping a completed download calls playOfflineVideo, expands player, and restores Downloads on Back', (tester) async {
+    final tasks = [
+      const DownloadTask(
+        id: 'd_offline_1',
+        videoId: 'vid_offline_1',
+        title: 'Offline Video Ready',
+        author: 'Creator',
+        quality: '720p',
+        status: DownloadStatus.completed,
+        totalBytes: 12000000,
+        downloadedBytes: 12000000,
+        localPath: '/data/user/0/com.ktuber.ktuber/files/downloads/vid_offline_1_22.mp4',
+      ),
+    ];
+    final spyNotifier = _SpyOfflinePlayerNotifier();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          downloadsStoreProvider.overrideWithValue(MockDownloadsStore(tasks)),
+          playerProvider.overrideWith((ref) => spyNotifier),
+        ],
+        child: MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const DownloadsScreen(),
+                    ),
+                  );
+                },
+                child: const Text('Open Downloads'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Downloads'));
+    await tester.pumpAndSettle();
+    expect(find.text('Offline Video Ready'), findsOneWidget);
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(DownloadsScreen)),
+    );
+    await tester.tap(find.text('Offline Video Ready'));
+    await tester.pumpAndSettle();
+
+    expect(spyNotifier.lastOfflineVideo?.id, 'vid_offline_1');
+    expect(
+      spyNotifier.lastLocalPath,
+      '/data/user/0/com.ktuber.ktuber/files/downloads/vid_offline_1_22.mp4',
+    );
+    expect(container.read(playerExpandedProvider), isTrue);
+    // The Watch route covers Downloads until Back, preserving its list.
+    expect(find.byType(DownloadsScreen), findsNothing);
+    expect(find.text('Open Downloads'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(DownloadsScreen), findsOneWidget);
+    expect(find.text('Offline Video Ready'), findsOneWidget);
+    expect(container.read(playerExpandedProvider), isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Open Downloads'), findsOneWidget);
+  });
+}
+
+class _SpyOfflinePlayerNotifier extends StateNotifier<KtuberPlayerState>
+    implements PlayerNotifier {
+  VideoItem? lastOfflineVideo;
+  String? lastLocalPath;
+
+  _SpyOfflinePlayerNotifier()
+    : super(const KtuberPlayerState(status: PlaybackStatus.idle));
+
+  @override
+  Future<void> playOfflineVideo({
+    required VideoItem video,
+    String? localPath,
+    String? localUri,
+  }) async {
+    lastOfflineVideo = video;
+    state = KtuberPlayerState(
+      status: PlaybackStatus.playing,
+      currentVideo: video,
+      textureId: 11,
+    );
+    lastLocalPath = localPath ?? localUri;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -19,92 +19,167 @@ class PlayerSeekBar extends StatefulWidget {
 }
 
 class _PlayerSeekBarState extends State<PlayerSeekBar> {
-  double? _dragValue;
+  // Slider commits a fraction of the latest duration on release. Keep the
+  // preview in the same coordinate space when playback metadata changes.
+  double? _dragFraction;
+  bool _cancelled = false;
 
-  String _formatDuration(Duration duration) {
-    final minutes = duration.inMinutes;
-    final seconds = duration.inSeconds % 60;
-    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+  static const _timeStyle = TextStyle(
+    color: Colors.white,
+    fontWeight: FontWeight.w500,
+    fontSize: 12,
+    height: 1.15,
+    fontFeatures: [FontFeature.tabularFigures()],
+  );
+
+  String _format(Duration duration) {
+    final hours = duration.inHours;
+    final minutes = (duration.inMinutes % 60).toString().padLeft(2, '0');
+    final seconds = (duration.inSeconds % 60).toString().padLeft(2, '0');
+    return hours == 0 ? '$minutes:$seconds' : '$hours:$minutes:$seconds';
+  }
+
+  @override
+  void didUpdateWidget(covariant PlayerSeekBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.duration.inMilliseconds <= 0) _dragFraction = null;
   }
 
   @override
   Widget build(BuildContext context) {
-    final maxMs = widget.duration.inMilliseconds.toDouble();
-    final posMs = widget.position.inMilliseconds.toDouble().clamp(0.0, maxMs > 0 ? maxMs : 1.0);
-    final currentMs = _dragValue ?? posMs;
-    final bufferRatio = maxMs > 0 ? (widget.bufferPosition.inMilliseconds / maxMs).clamp(0.0, 1.0) : 0.0;
-
+    final max = widget.duration.inMilliseconds.toDouble();
+    final enabled = max > 0;
+    final fraction = _dragFraction;
+    final value =
+        (fraction == null
+                ? widget.position.inMilliseconds.toDouble()
+                : fraction * max)
+            .clamp(0.0, enabled ? max : 0.0);
+    final time = _format(Duration(milliseconds: value.round()));
+    final dragging = fraction != null;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12.0),
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              Text(
-                _formatDuration(Duration(milliseconds: currentMs.toInt())),
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(time, style: _timeStyle),
+                const Text(' / ', style: _timeStyle),
+                Text(
+                  _format(enabled ? widget.duration : Duration.zero),
+                  style: _timeStyle.copyWith(color: Colors.white70),
                 ),
-              ),
-              Expanded(
-                child: Stack(
-                  alignment: Alignment.centerLeft,
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 32,
+            child: LayoutBuilder(
+              builder: (context, bounds) {
+                final percent = enabled ? value / max : 0.0;
+                final reversed =
+                    Directionality.of(context) == TextDirection.rtl;
+                final x = (reversed ? 1 - percent : percent) * bounds.maxWidth;
+                final bubbleWidth = bounds.maxWidth.clamp(0.0, 106.0);
+                return Stack(
+                  clipBehavior: Clip.none,
+                  fit: StackFit.expand,
                   children: [
-                    // Buffered progress bar
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24.0),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(2),
-                        child: LinearProgressIndicator(
-                          value: bufferRatio,
-                          backgroundColor: Colors.white24,
-                          valueColor: const AlwaysStoppedAnimation<Color>(Colors.white38),
-                          minHeight: 3,
+                    Listener(
+                      onPointerDown: (_) => _cancelled = false,
+                      onPointerCancel: (_) {
+                        if (!mounted) return;
+                        _cancelled = true;
+                        setState(() => _dragFraction = null);
+                      },
+                      child: TweenAnimationBuilder<double>(
+                        tween: Tween(end: dragging ? 8 : 5),
+                        duration: const Duration(milliseconds: 110),
+                        builder: (context, radius, child) => SliderTheme(
+                          data: SliderTheme.of(context).copyWith(
+                            trackHeight: 2.5,
+                            trackShape: const RectangularSliderTrackShape(),
+                            thumbShape: RoundSliderThumbShape(
+                              enabledThumbRadius: radius,
+                              disabledThumbRadius: 0,
+                              elevation: 0,
+                              pressedElevation: 0,
+                            ),
+                            overlayShape: SliderComponentShape.noOverlay,
+                            activeTrackColor: const Color(0xFFFF0033),
+                            inactiveTrackColor: const Color(0x2EFFFFFF),
+                            secondaryActiveTrackColor: const Color(0x59FFFFFF),
+                            disabledInactiveTrackColor: const Color(0x2EFFFFFF),
+                            thumbColor: const Color(0xFFFF0033),
+                          ),
+                          child: child!,
+                        ),
+                        child: Slider(
+                          padding: EdgeInsets.zero,
+                          value: value,
+                          max: enabled ? max : 1.0,
+                          secondaryTrackValue: enabled
+                              ? widget.bufferPosition.inMilliseconds
+                                    .toDouble()
+                                    .clamp(0.0, max)
+                              : null,
+                          semanticFormatterCallback: (v) =>
+                              _format(Duration(milliseconds: v.round())),
+                          onChangeStart: (v) => setState(() {
+                            _cancelled = false;
+                            _dragFraction = enabled ? v / max : null;
+                          }),
+                          onChanged: enabled
+                              ? (v) => setState(() => _dragFraction = v / max)
+                              : null,
+                          onChangeEnd: (v) {
+                            setState(() => _dragFraction = null);
+                            if (enabled && !_cancelled) {
+                              widget.onSeek(Duration(milliseconds: v.round()));
+                            }
+                          },
                         ),
                       ),
                     ),
-                    // Active seek slider
-                    SliderTheme(
-                      data: SliderTheme.of(context).copyWith(
-                        trackHeight: 3,
-                        thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                        overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-                        activeTrackColor: Colors.redAccent,
-                        inactiveTrackColor: Colors.transparent,
-                        thumbColor: Colors.redAccent,
-                        overlayColor: Colors.redAccent.withOpacity(0.2),
+                    if (dragging)
+                      Positioned(
+                        bottom: 58,
+                        left: (x - bubbleWidth / 2).clamp(
+                          0.0,
+                          bounds.maxWidth - bubbleWidth,
+                        ),
+                        width: bubbleWidth,
+                        child: IgnorePointer(
+                          child: Center(
+                            child: DecoratedBox(
+                              key: const ValueKey('seek_preview'),
+                              decoration: BoxDecoration(
+                                color: Colors.black87,
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 5,
+                                ),
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(time, style: _timeStyle),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
-                      child: Slider(
-                        value: maxMs > 0 ? currentMs.clamp(0.0, maxMs) : 0.0,
-                        max: maxMs > 0 ? maxMs : 1.0,
-                        onChanged: (val) {
-                          setState(() {
-                            _dragValue = val;
-                          });
-                        },
-                        onChangeEnd: (val) {
-                          widget.onSeek(Duration(milliseconds: val.toInt()));
-                          setState(() {
-                            _dragValue = null;
-                          });
-                        },
-                      ),
-                    ),
                   ],
-                ),
-              ),
-              Text(
-                _formatDuration(widget.duration),
-                style: const TextStyle(
-                  color: Colors.white70,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
+                );
+              },
+            ),
           ),
         ],
       ),

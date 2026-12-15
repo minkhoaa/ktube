@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
+import '../../../../core/download/ktuber_downloader_service.dart';
 import '../../../../core/innertube/models/stream_manifest.dart';
+
+import 'player_more_options_sheet.dart';
 
 class DownloadQualityDialog extends StatelessWidget {
   final StreamManifest manifest;
@@ -19,143 +22,124 @@ class DownloadQualityDialog extends StatelessWidget {
     return '$kbps kbps';
   }
 
+  String _videoOptionLabel(StreamFormat fmt) {
+    final ext = KtuberDownloaderService.resolveFileExtension(
+      fmt,
+      isAudioOnly: false,
+    ).toUpperCase();
+    final res =
+        (fmt.qualityLabel != null && fmt.qualityLabel!.trim().isNotEmpty)
+        ? fmt.qualityLabel!.trim()
+        : (fmt.height != null && fmt.height! > 0 ? '${fmt.height}p' : 'Video');
+    return '$res $ext (Video + Audio)';
+  }
+
+  String _audioOptionLabel(StreamFormat fmt) {
+    final ext = KtuberDownloaderService.resolveFileExtension(
+      fmt,
+      isAudioOnly: true,
+    );
+    final rawLabel = fmt.qualityLabel?.trim();
+    if (rawLabel != null && rawLabel.isNotEmpty) {
+      if (rawLabel.toLowerCase().contains('.$ext')) {
+        return rawLabel;
+      }
+      return '$rawLabel (.$ext)';
+    }
+    final trackName = fmt.audioTrack?.displayName.trim();
+    if (trackName != null && trackName.isNotEmpty) {
+      return '$trackName (.$ext)';
+    }
+    return 'Audio ${ext.toUpperCase()} (.$ext)';
+  }
+
+  String _audioOptionSubtitle(StreamFormat fmt) {
+    final ext = KtuberDownloaderService.resolveFileExtension(
+      fmt,
+      isAudioOnly: true,
+    );
+    final bitrate = _formatBitrate(fmt.bitrate);
+    if (bitrate.isNotEmpty) {
+      return '.$ext • $bitrate';
+    }
+    return '.$ext';
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Unique video streams by qualityLabel
+    // ONLY muxed progressive streams (Video + Audio) — NEVER include adaptive
+    // video-only streams which download as silent files.
     final videoOptions = <String, StreamFormat>{};
     for (final s in manifest.progressiveStreams) {
-      if (s.qualityLabel != null) videoOptions[s.qualityLabel!] = s;
-    }
-    for (final s in manifest.videoStreams) {
-      if (s.qualityLabel != null && !videoOptions.containsKey(s.qualityLabel)) {
-        videoOptions[s.qualityLabel!] = s;
+      if (s.url.isEmpty) continue;
+      final ext = KtuberDownloaderService.resolveFileExtension(
+        s,
+        isAudioOnly: false,
+      );
+      final key =
+          '${s.qualityLabel ?? (s.height != null ? '${s.height}p' : 'itag_${s.itag}')}_$ext';
+      final existing = videoOptions[key];
+      if (existing == null || (s.bitrate ?? 0) > (existing.bitrate ?? 0)) {
+        videoOptions[key] = s;
       }
     }
+    final sortedVideoOptions = videoOptions.values.toList()
+      ..sort((a, b) => (b.height ?? 0).compareTo(a.height ?? 0));
 
-    final audioOptions = manifest.audioStreams;
+    final audioOptions =
+        manifest.audioStreams.where((s) => s.url.isNotEmpty).toList()
+          ..sort((a, b) => (b.bitrate ?? 0).compareTo(a.bitrate ?? 0));
 
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 20),
-      decoration: const BoxDecoration(
-        color: Color(0xFF1E1E1E),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      child: SafeArea(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text(
-                    'Tải xuống video',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close, color: Colors.white70),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-              Text(
-                videoTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(color: Colors.white60, fontSize: 13),
-              ),
-              const Divider(color: Colors.white12, height: 24),
-
-              // Video Quality Options
-              const Row(
-                children: [
-                  Icon(Icons.video_collection_outlined, color: Colors.redAccent, size: 20),
-                  SizedBox(width: 8),
-                  Text(
-                    'Định dạng Video (MP4)',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (videoOptions.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text('Không có luồng video', style: TextStyle(color: Colors.white38)),
-                )
-              else
-                ...videoOptions.values.map(
-                  (fmt) => ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.download_rounded, color: Colors.white70),
-                    title: Text(
-                      fmt.qualityLabel ?? 'Video',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      _formatBitrate(fmt.bitrate),
-                      style: const TextStyle(color: Colors.white38, fontSize: 12),
-                    ),
-                    trailing: const Icon(Icons.arrow_forward_ios, color: Colors.white30, size: 14),
-                    onTap: () {
-                      onSelectFormat(fmt, false);
-                      Navigator.of(context).pop();
-                    },
-                  ),
-                ),
-
-              const SizedBox(height: 12),
-              const Divider(color: Colors.white12),
-              const SizedBox(height: 8),
-
-              // Audio Quality Options
-              const Row(
-                children: [
-                  Icon(Icons.audiotrack_outlined, color: Colors.blueAccent, size: 20),
-                  SizedBox(width: 8),
-                  Text(
-                    'Chỉ tải Âm thanh (M4A / MP3)',
-                    style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 14),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (audioOptions.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 8),
-                  child: Text('Không có luồng âm thanh', style: TextStyle(color: Colors.white38)),
-                )
-              else
-                ...audioOptions.map(
-                  (fmt) => ListTile(
-                    dense: true,
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.music_note, color: Colors.blueAccent),
-                    title: Text(
-                      fmt.qualityLabel ?? 'Audio M4A',
-                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w600),
-                    ),
-                    subtitle: Text(
-                      _formatBitrate(fmt.bitrate),
-                      style: const TextStyle(color: Colors.white38, fontSize: 12),
-                    ),
-                    trailing: const Icon(Icons.arrow_forward_ios, color: Colors.white30, size: 14),
-                    onTap: () {
-                      onSelectFormat(fmt, true);
-                      Navigator.of(context).pop();
-                    },
-                  ),
-                ),
-            ],
+    return PlayerSheet(
+      title: 'Tải xuống video',
+      subtitle: videoTitle,
+      children: [
+        _header('Video (có âm thanh)'),
+        if (sortedVideoOptions.isEmpty)
+          const PlayerOption(
+            label: 'Không có luồng video kèm âm thanh khả dụng',
           ),
-        ),
-      ),
+        for (final fmt in sortedVideoOptions)
+          PlayerOption(
+            icon: Icons.download_rounded,
+            label: _videoOptionLabel(fmt),
+            detail: _formatBitrate(fmt.bitrate),
+            badge: PlayerOption.qualityBadge(_videoOptionLabel(fmt)),
+            onTap: () {
+              onSelectFormat(fmt, false);
+              Navigator.of(context).pop();
+            },
+          ),
+        const Divider(height: 1, color: Color(0x14ffffff)),
+        _header('Âm thanh (Audio-only)'),
+        if (audioOptions.isEmpty)
+          const PlayerOption(label: 'Không có luồng âm thanh'),
+        for (final fmt in audioOptions)
+          PlayerOption(
+            icon: Icons.music_note_rounded,
+            label: _audioOptionLabel(fmt),
+            detail: _audioOptionSubtitle(fmt),
+            onTap: () {
+              onSelectFormat(fmt, true);
+              Navigator.of(context).pop();
+            },
+          ),
+      ],
     );
   }
+
+  Widget _header(String label) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
+    child: Semantics(
+      header: true,
+      child: Text(
+        label,
+        style: const TextStyle(
+          color: Color(0xfff1f1f1),
+          fontWeight: FontWeight.bold,
+          fontSize: 14,
+        ),
+      ),
+    ),
+  );
 }

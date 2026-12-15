@@ -66,13 +66,21 @@ class SearchFilter {
     if (!hasActiveFilters) return '';
     final buffer = StringBuffer();
     // InnerTube standard param mapping
-    if (sortBy == SearchSortBy.uploadDate) buffer.write('CAI%253D');
-    else if (sortBy == SearchSortBy.viewCount) buffer.write('CAM%253D');
-    else if (sortBy == SearchSortBy.rating) buffer.write('CAE%253D');
-    else if (type == SearchContentType.video) buffer.write('EgIQAQ%253D%253D');
-    else if (type == SearchContentType.channel) buffer.write('EgIQAg%253D%253D');
-    else if (type == SearchContentType.playlist) buffer.write('EgIQAw%253D%253D');
-    else buffer.write('CAASAhAB');
+    if (sortBy == SearchSortBy.uploadDate) {
+      buffer.write('CAI%253D');
+    } else if (sortBy == SearchSortBy.viewCount) {
+      buffer.write('CAM%253D');
+    } else if (sortBy == SearchSortBy.rating) {
+      buffer.write('CAE%253D');
+    } else if (type == SearchContentType.video) {
+      buffer.write('EgIQAQ%253D%253D');
+    } else if (type == SearchContentType.channel) {
+      buffer.write('EgIQAg%253D%253D');
+    } else if (type == SearchContentType.playlist) {
+      buffer.write('EgIQAw%253D%253D');
+    } else {
+      buffer.write('CAASAhAB');
+    }
     return buffer.toString();
   }
 }

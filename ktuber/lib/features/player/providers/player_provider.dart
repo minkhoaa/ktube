@@ -1,100 +1,649 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/innertube_client.dart';
-import '../../../core/innertube/models/video_item.dart';
 import '../../../core/innertube/models/audio_track.dart';
 import '../../../core/innertube/models/caption_track.dart';
-import '../../../core/innertube/models/stream_manifest.dart';
-import '../../../core/innertube/models/watch_next_response.dart';
+import '../../../core/innertube/models/video_item.dart';
 import '../../../core/player/ktuber_player_service.dart';
+import '../../../core/player/pip_controller.dart';
 import '../../../core/player/player_state.dart';
 import '../../history/providers/history_provider.dart';
+import '../../settings/providers/settings_provider.dart';
 
 final innertubeClientProvider = Provider<InnertubeClient>((ref) {
-  return InnertubeClient();
+  final client = InnertubeClient();
+  ref.onDispose(() => client.dispose());
+  return client;
 });
 
 final ktuberPlayerServiceProvider = Provider<KtuberPlayerService>((ref) {
   final service = KtuberPlayerService();
-  ref.onDispose(() => service.dispose());
+  ref.onDispose(() {
+    unawaited(service.dispose());
+  });
   return service;
 });
 
 final playerServiceProvider = ktuberPlayerServiceProvider;
 
+/// Tracks the currently selected bottom-navigation tab index in PersistentShell.
+final activeTabIndexProvider = StateProvider<int>((ref) => 0);
+
+/// Tracks whether the full-screen Watch player overlay is expanded.
+final playerExpandedProvider = StateProvider<bool>((ref) => false);
+
+/// True ONLY when the Shorts tab (index 1) is active and NOT covered by
+/// the expanded Watch VideoPlayerView or active PiP mode.
+final isShortsActiveProvider = Provider<bool>((ref) {
+  final activeTab = ref.watch(activeTabIndexProvider);
+  final isExpanded = ref.watch(playerExpandedProvider);
+  final isInPipMode = ref.watch(isInPipModeProvider);
+  return activeTab == 1 && !isExpanded && !isInPipMode;
+});
+
+/// Active preset, not a countdown. Reset it together with the player instance.
+final sleepTimerPresetProvider = StateProvider<Duration?>((ref) {
+  ref.watch(playerProvider.notifier);
+  return null;
+});
+
+class _PendingPause {
+  final int generation;
+  bool consumed = false;
+
+  _PendingPause(this.generation);
+}
+
 class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   final KtuberPlayerService _playerService;
   final InnertubeClient _innertubeClient;
+  final PipController _pipController;
   final Ref _ref;
+
+  StreamSubscription<KtuberPlayerState>? _stateSub;
   Timer? _sleepTimer;
+  int _playGeneration = 0;
+  int _captionRequest = 0;
+  final List<_PendingPause> _pendingPauses = <_PendingPause>[];
+
+  bool _awaitingPlayResult = false;
+  int? _pendingWatchNextGeneration;
+  bool _awaitingServiceLoadingAck = false;
+  bool _localErrorActive = false;
+  bool _isOfflinePlayback = false;
+  String? _lastOfflineLocalPath;
+  String? _lastOfflineLocalUri;
+  bool _lastAutoPipEnabled = false;
+  int _lastAutoPipWidth = 0;
+  int _lastAutoPipHeight = 0;
+  List<CaptionTrack> _staleCaptionTracks = const [];
+  List<String> _staleAvailableQualities = const [];
+  List<AudioTrack> _staleAvailableAudioTracks = const [];
+  AudioTrack? _staleSelectedAudioTrack;
+  String? _staleSelectedQuality;
+
+  String? _lastPrefetchedVideoId;
+  bool _lastPrefetchedIsShort = false;
+  DateTime? _lastPrefetchAt;
+
+  String? _autoNextPrefetchedForVideoId;
+  int? _autoNextPrefetchedGeneration;
+  int _autoNextRejectionRetries = 0;
+
+  static const Duration _prefetchDedupeWindow = Duration(seconds: 3);
+
+  static KtuberPlayerState _initialStateFrom(
+    KtuberPlayerService playerService,
+  ) {
+    final svc = playerService.state;
+    if (svc.currentVideo != null && svc.status != PlaybackStatus.idle) {
+      return svc;
+    }
+    return KtuberPlayerState(
+      status: PlaybackStatus.idle,
+      textureId: playerService.textureId,
+    );
+  }
 
   PlayerNotifier({
     required KtuberPlayerService playerService,
     required InnertubeClient innertubeClient,
     required Ref ref,
+    PipController? pipController,
   }) : _playerService = playerService,
        _innertubeClient = innertubeClient,
        _ref = ref,
-       super(const KtuberPlayerState(status: PlaybackStatus.idle)) {
-    _playerService.initialize();
-    _playerService.onStateChanged = (serviceState) {
-      state = state.copyWith(
-        status: serviceState.status,
-        position: serviceState.position,
-        duration: serviceState.duration,
-        bufferPosition: serviceState.bufferPosition,
-        selectedQuality: serviceState.selectedQuality ?? state.selectedQuality,
-        selectedAudioTrack:
-            serviceState.selectedAudioTrack ?? state.selectedAudioTrack,
-        availableAudioTracks: serviceState.availableAudioTracks.isNotEmpty
-            ? serviceState.availableAudioTracks
-            : state.availableAudioTracks,
+       _pipController = pipController ?? ref.read(pipControllerProvider),
+       super(_initialStateFrom(playerService)) {
+    _stateSub = _playerService.stateStream.listen(_syncFromServiceState);
+    _ref.listen<bool>(playerExpandedProvider, (_, _) {
+      _syncAutoPip();
+    });
+    if (state.currentVideo != null &&
+        state.status != PlaybackStatus.idle &&
+        state.watchNextData == null) {
+      unawaited(
+        _loadWatchNextInBackground(state.currentVideo!.id, _playGeneration),
       );
+    }
+    _syncAutoPip();
+    unawaited(_initPlayerService());
+  }
 
-      if (serviceState.status == PlaybackStatus.completed) {
-        handlePlaybackCompleted();
+  @override
+  set state(KtuberPlayerState value) {
+    super.state = value;
+    _syncAutoPip();
+  }
+
+  void _syncAutoPip() {
+    if (!mounted) return;
+    final isExpanded = _ref.read(playerExpandedProvider);
+    final shouldEnable = state.isPlaying && isExpanded;
+    final hasDims = state.videoWidth > 0 && state.videoHeight > 0;
+    final width = hasDims ? state.videoWidth : 16;
+    final height = hasDims ? state.videoHeight : 9;
+
+    if (shouldEnable == _lastAutoPipEnabled &&
+        (!shouldEnable ||
+            (width == _lastAutoPipWidth && height == _lastAutoPipHeight))) {
+      return;
+    }
+
+    _lastAutoPipEnabled = shouldEnable;
+    if (shouldEnable) {
+      _lastAutoPipWidth = width;
+      _lastAutoPipHeight = height;
+    }
+
+    unawaited(
+      _pipController
+          .setAutoPipEnabled(
+            enabled: shouldEnable,
+            width: shouldEnable ? width : null,
+            height: shouldEnable ? height : null,
+          )
+          .catchError((_) => false),
+    );
+  }
+
+  void _restoreFromServiceState(KtuberPlayerState serviceState) {
+    final restoredVideo = serviceState.currentVideo;
+    if (restoredVideo == null || serviceState.status == PlaybackStatus.idle) {
+      return;
+    }
+    state = state.copyWith(
+      status: serviceState.status,
+      currentVideo: restoredVideo,
+      position: serviceState.position,
+      duration: serviceState.duration,
+      bufferPosition: serviceState.bufferPosition,
+      playbackRate: serviceState.playbackRate,
+      isLooping: serviceState.isLooping,
+      errorMessage: serviceState.errorMessage,
+      clearErrorMessage: serviceState.status != PlaybackStatus.error,
+      selectedQuality: serviceState.selectedQuality,
+      selectedAudioTrack: serviceState.selectedAudioTrack,
+      availableQualities: serviceState.availableQualities,
+      availableAudioTracks: serviceState.availableAudioTracks,
+      captionTracks: serviceState.captionTracks,
+      textureId:
+          serviceState.textureId ?? _playerService.textureId ?? state.textureId,
+      isFirstFrameRendered: serviceState.isFirstFrameRendered,
+      videoWidth: serviceState.videoWidth,
+      videoHeight: serviceState.videoHeight,
+      lastTelemetry: serviceState.lastTelemetry,
+    );
+    if (state.watchNextData == null && restoredVideo.id.isNotEmpty) {
+      unawaited(
+        _loadWatchNextInBackground(restoredVideo.id, _playGeneration),
+      );
+    } else {
+      _maybePrefetchAutoNext();
+    }
+  }
+
+  Future<void> _initPlayerService() async {
+    try {
+      await _playerService.initialize();
+      if (!mounted) return;
+      final serviceState = _playerService.state;
+      if (state.currentVideo == null &&
+          state.status == PlaybackStatus.idle &&
+          !_localErrorActive &&
+          _playGeneration == 0 &&
+          serviceState.currentVideo != null &&
+          serviceState.status != PlaybackStatus.idle) {
+        _restoreFromServiceState(serviceState);
+        return;
       }
-    };
+      final texId = _playerService.textureId;
+      if (texId != null && state.textureId != texId) {
+        state = state.copyWith(textureId: texId);
+      }
+    } catch (_) {
+      // Safe fallback when native engine is unavailable (e.g. headless tests).
+    }
+  }
+
+  void _releaseShortsForWatch() {
+    if (_playerService.shortsState.status != PlaybackStatus.idle ||
+        _playerService.preparedShortVideoId != null) {
+      unawaited(_playerService.stopShorts().catchError((_) {}));
+    } else {
+      unawaited(_playerService.pauseShorts().catchError((_) {}));
+    }
+  }
+
+  void _resetForNewVideo(VideoItem video) {
+    final prevService = _playerService.state;
+    if (prevService.currentVideo != null) {
+      _staleCaptionTracks = prevService.captionTracks;
+      _staleAvailableQualities = prevService.availableQualities;
+      _staleAvailableAudioTracks = prevService.availableAudioTracks;
+      _staleSelectedAudioTrack = prevService.selectedAudioTrack;
+      _staleSelectedQuality = prevService.selectedQuality;
+    } else {
+      _clearStaleTrackRefs();
+    }
+
+    _awaitingPlayResult = true;
+    _localErrorActive = false;
+    _autoNextPrefetchedForVideoId = null;
+    _autoNextPrefetchedGeneration = null;
+    _autoNextRejectionRetries = 0;
+    _awaitingServiceLoadingAck =
+        prevService.currentVideo?.id == video.id &&
+        (prevService.isFirstFrameRendered ||
+            prevService.position > Duration.zero);
+
+    // Construct a fresh per-video state so selectedQuality, watchNextData,
+    // captions, audio tracks, and telemetry from the previous video never leak.
+    state = KtuberPlayerState(
+      status: PlaybackStatus.loading,
+      currentVideo: video,
+      playbackRate: state.playbackRate,
+      isLooping: state.isLooping,
+      textureId: _playerService.textureId ?? state.textureId,
+    );
+  }
+
+  void _clearStaleTrackRefs() {
+    _staleCaptionTracks = const [];
+    _staleAvailableQualities = const [];
+    _staleAvailableAudioTracks = const [];
+    _staleSelectedAudioTrack = null;
+    _staleSelectedQuality = null;
+  }
+
+  void _syncFromServiceState(KtuberPlayerState serviceState) {
+    if (!mounted) return;
+
+    final resolvedTextureId =
+        serviceState.textureId ?? _playerService.textureId ?? state.textureId;
+
+    // Never allow delayed backend events to revive a stopped/idle player or
+    // clobber a local validation error (e.g. blank offline path).
+    if (_localErrorActive) {
+      if (resolvedTextureId != state.textureId) {
+        state = state.copyWith(textureId: resolvedTextureId);
+      }
+      return;
+    }
+
+    final currentId = state.currentVideo?.id;
+    // initialize() may publish a texture-only idle snapshot in the middle
+    // of a new play. Keep the texture but never roll loading back to idle.
+    if (currentId == null ||
+        (_awaitingPlayResult &&
+            serviceState.currentVideo == null &&
+            serviceState.status == PlaybackStatus.idle)) {
+      if (resolvedTextureId != state.textureId) {
+        state = state.copyWith(textureId: resolvedTextureId);
+      }
+      return;
+    }
+
+    // Guard against stale events emitted for a previously requested video.
+    final incomingId = serviceState.currentVideo?.id;
+    if (incomingId != null && incomingId != currentId) {
+      return;
+    }
+
+    // When replaying the same videoId, ignore stale progress/firstFrame events
+    // from the previous session until the engine acknowledges the loading reset.
+    if (_awaitingServiceLoadingAck) {
+      if (serviceState.status == PlaybackStatus.loading &&
+          !serviceState.isFirstFrameRendered) {
+        _awaitingServiceLoadingAck = false;
+      } else if (_awaitingPlayResult) {
+        return;
+      }
+    }
+
+    // Ignore stale paused emission caused by an in-flight pause() from a
+    // previous video generation finishing inside KtuberPlayerService after a
+    // newer playVideo() already advanced _playGeneration.
+    if (serviceState.status == PlaybackStatus.paused &&
+        !_pendingPauses.any((p) => p.generation == _playGeneration)) {
+      final staleIdx = _pendingPauses.indexWhere(
+        (p) => p.generation != _playGeneration && !p.consumed,
+      );
+      if (staleIdx != -1) {
+        final token = _pendingPauses.removeAt(staleIdx);
+        token.consumed = true;
+        return;
+      }
+    }
+
+    if (incomingId == currentId &&
+        serviceState.status == PlaybackStatus.loading) {
+      _startPendingWatchNext(currentId, _playGeneration);
+    }
+
+    final previousStatus = state.status;
+
+    // Filter out stale pre-switch references that KtuberPlayerService may
+    // retain during loading or when the new video has empty captions/tracks.
+    List<CaptionTrack> resolvedCaptionTracks = state.captionTracks;
+    if (serviceState.captionTracks.isNotEmpty) {
+      final isStaleCaptions =
+          _staleCaptionTracks.isNotEmpty &&
+          identical(serviceState.captionTracks, _staleCaptionTracks);
+      if (!isStaleCaptions) {
+        resolvedCaptionTracks = serviceState.captionTracks;
+        _staleCaptionTracks = const [];
+      }
+    }
+
+    List<String> resolvedQualities = state.availableQualities;
+    if (serviceState.availableQualities.isNotEmpty) {
+      final isStaleQualities =
+          _staleAvailableQualities.isNotEmpty &&
+          identical(serviceState.availableQualities, _staleAvailableQualities);
+      if (!isStaleQualities) {
+        resolvedQualities = serviceState.availableQualities;
+        _staleAvailableQualities = const [];
+      }
+    }
+
+    List<AudioTrack> resolvedAudioTracks = state.availableAudioTracks;
+    final isStaleAudioList =
+        _staleAvailableAudioTracks.isNotEmpty &&
+        identical(serviceState.availableAudioTracks, _staleAvailableAudioTracks);
+    if (!isStaleAudioList) {
+      if (serviceState.availableAudioTracks.isNotEmpty || !_awaitingPlayResult) {
+        resolvedAudioTracks = serviceState.availableAudioTracks;
+        _staleAvailableAudioTracks = const [];
+      }
+    }
+
+    AudioTrack? resolvedAudioTrack = state.selectedAudioTrack;
+    var clearSelectedAudio = false;
+    if (serviceState.selectedAudioTrack != null) {
+      final isStaleAudio =
+          _staleSelectedAudioTrack != null &&
+          identical(serviceState.selectedAudioTrack, _staleSelectedAudioTrack) &&
+          (_awaitingPlayResult || resolvedAudioTracks.isEmpty);
+      if (!isStaleAudio) {
+        resolvedAudioTrack = serviceState.selectedAudioTrack;
+        _staleSelectedAudioTrack = null;
+      } else if (!_awaitingPlayResult && resolvedAudioTracks.isEmpty) {
+        resolvedAudioTrack = null;
+        clearSelectedAudio = true;
+      }
+    } else if (!_awaitingPlayResult && resolvedAudioTracks.isEmpty) {
+      resolvedAudioTrack = null;
+      clearSelectedAudio = true;
+    }
+
+    String? resolvedQuality = state.selectedQuality;
+    if (serviceState.selectedQuality != null) {
+      final qualitiesStillStale =
+          _staleAvailableQualities.isNotEmpty &&
+          identical(serviceState.availableQualities, _staleAvailableQualities);
+      final isStaleQuality =
+          _staleSelectedQuality != null &&
+          serviceState.selectedQuality == _staleSelectedQuality &&
+          (_awaitingPlayResult || qualitiesStillStale);
+      if (!isStaleQuality) {
+        resolvedQuality = serviceState.selectedQuality;
+        _staleSelectedQuality = null;
+      }
+    }
+
+    // Preserve watchNextData, selectedCaptionTrack, and captionLines across
+    // all engine state updates (including pause/resume/progress ticks).
+    state = state.copyWith(
+      status: serviceState.status,
+      position: serviceState.position,
+      duration: serviceState.duration > Duration.zero
+          ? serviceState.duration
+          : state.duration,
+      bufferPosition: serviceState.bufferPosition,
+      playbackRate: serviceState.playbackRate,
+      isLooping: serviceState.isLooping,
+      errorMessage: serviceState.errorMessage,
+      clearErrorMessage:
+          serviceState.errorMessage == null &&
+          serviceState.status != PlaybackStatus.error,
+      selectedQuality: resolvedQuality,
+      selectedAudioTrack: resolvedAudioTrack,
+      clearSelectedAudioTrack: clearSelectedAudio,
+      availableAudioTracks: resolvedAudioTracks,
+      availableQualities: resolvedQualities,
+      captionTracks: resolvedCaptionTracks,
+      textureId: resolvedTextureId,
+      isFirstFrameRendered:
+          state.isFirstFrameRendered || serviceState.isFirstFrameRendered,
+      videoWidth: serviceState.videoWidth > 0
+          ? serviceState.videoWidth
+          : state.videoWidth,
+      videoHeight: serviceState.videoHeight > 0
+          ? serviceState.videoHeight
+          : state.videoHeight,
+      lastTelemetry: serviceState.lastTelemetry ?? state.lastTelemetry,
+    );
+
+    if (state.isFirstFrameRendered) {
+      _maybePrefetchAutoNext();
+    }
+
+    if (serviceState.status == PlaybackStatus.completed &&
+        previousStatus != PlaybackStatus.completed) {
+      handlePlaybackCompleted();
+    }
+  }
+
+  static int? _parseQualityHeight(String? label) {
+    if (label == null) return null;
+    final parsed = KtuberPlayerService.parseMaxHeight(label);
+    return parsed > 0 ? parsed : null;
+  }
+
+  /// Warms manifest + GGC connection on pointer down (saves ~80-150 ms).
+  /// Deduplicates repeated pointer-down events for the same videoId.
+  Future<void> prefetchPointerDown(
+    String videoId, {
+    bool isShort = false,
+  }) async {
+    if (videoId.isEmpty) return;
+    if (!isShort && state.currentVideo?.id == videoId) return;
+
+    final now = DateTime.now();
+    if (_lastPrefetchedVideoId == videoId &&
+        _lastPrefetchedIsShort == isShort &&
+        _lastPrefetchAt != null &&
+        now.difference(_lastPrefetchAt!) < _prefetchDedupeWindow) {
+      return;
+    }
+
+    _lastPrefetchedVideoId = videoId;
+    _lastPrefetchedIsShort = isShort;
+    _lastPrefetchAt = now;
+
+    try {
+      await _playerService.prefetchPointerDown(videoId, isShort: isShort);
+    } catch (_) {
+      // Prefetch failures are non-fatal and must never disrupt UI gestures.
+    }
+  }
+
+  /// Prefetches top 1-2 watch candidates (viewport-idle or auto-next preload).
+  Future<void> prefetchWatchCandidates(
+    List<String> videoIds, {
+    bool precacheFirst = true,
+  }) async {
+    final cleaned = videoIds
+        .map((id) => id.trim())
+        .where((id) => id.isNotEmpty)
+        .toSet()
+        .take(2)
+        .toList(growable: false);
+    if (cleaned.isEmpty) return;
+
+    try {
+      await _playerService.prefetchWatchCandidates(
+        cleaned,
+        precacheFirst: precacheFirst,
+      );
+    } catch (_) {
+      // Prefetch failures are non-fatal and must never disrupt playback or UI.
+    }
+  }
+
+  void _maybePrefetchAutoNext() {
+    if (!mounted || _isOfflinePlayback) return;
+    final currentId = state.currentVideo?.id;
+    if (currentId == null || currentId.isEmpty) return;
+    if (!state.isFirstFrameRendered) return;
+    if (state.status == PlaybackStatus.idle ||
+        state.status == PlaybackStatus.error) {
+      return;
+    }
+    if (_autoNextPrefetchedForVideoId == currentId &&
+        _autoNextPrefetchedGeneration == _playGeneration) {
+      return;
+    }
+    final related = state.watchNextData?.relatedVideos;
+    if (related == null || related.isEmpty) return;
+
+    String? firstRelatedId;
+    for (final item in related) {
+      final id = item.id.trim();
+      if (id.isNotEmpty && id != currentId) {
+        firstRelatedId = id;
+        break;
+      }
+    }
+    if (firstRelatedId == null) return;
+
+    _autoNextPrefetchedForVideoId = currentId;
+    _autoNextPrefetchedGeneration = _playGeneration;
+    unawaited(
+      _dispatchAutoNextPrefetch(
+        videoId: currentId,
+        relatedVideoId: firstRelatedId,
+        generation: _playGeneration,
+        statusAtDispatch: state.status,
+      ),
+    );
+  }
+
+  Future<void> _dispatchAutoNextPrefetch({
+    required String videoId,
+    required String relatedVideoId,
+    required int generation,
+    required PlaybackStatus statusAtDispatch,
+  }) async {
+    await prefetchWatchCandidates([relatedVideoId], precacheFirst: true);
+    if (!mounted || generation != _playGeneration) return;
+    if (!_playerService.lastWatchPrefetchAccepted &&
+        statusAtDispatch == PlaybackStatus.loading &&
+        _autoNextRejectionRetries < 1) {
+      // Native can reject prefetchWatch while main slot is still transitioning
+      // out of STATE_BUFFERING when Frame 1 fires; allow one retry once playing.
+      _autoNextRejectionRetries++;
+      if (_autoNextPrefetchedForVideoId == videoId &&
+          _autoNextPrefetchedGeneration == generation) {
+        _autoNextPrefetchedForVideoId = null;
+        _autoNextPrefetchedGeneration = null;
+      }
+      if (state.status == PlaybackStatus.playing &&
+          state.isFirstFrameRendered) {
+        _maybePrefetchAutoNext();
+      }
+    }
+  }
+
+  static final RegExp _uriSchemeRegex = RegExp(r'^[a-zA-Z][a-zA-Z0-9+.-]*://');
+
+  static String? _normalizeOfflineLocalUri(String rawLocal) {
+    final lower = rawLocal.toLowerCase();
+    if (lower.startsWith('file:/')) {
+      return rawLocal;
+    }
+    if (lower.startsWith('content://')) {
+      final parsed = Uri.tryParse(rawLocal);
+      if (parsed == null || parsed.authority.isEmpty) {
+        return null;
+      }
+      return rawLocal;
+    }
+    // Reject remote or unsupported URI schemes (http://, https://, etc.)
+    // instead of wrapping them into bogus relative paths via Uri.file().
+    if (_uriSchemeRegex.hasMatch(rawLocal)) {
+      return null;
+    }
+    return Uri.file(rawLocal).toString();
   }
 
   Future<void> playOfflineVideo({
     required VideoItem video,
-    required String localPath,
+    String? localPath,
+    String? localUri,
   }) async {
-    state = state.copyWith(status: PlaybackStatus.loading, currentVideo: video);
-    await _playerService.playOfflineFile(video: video, filePath: localPath);
-    state = _playerService.state;
-  }
+    final generation = ++_playGeneration;
+    _isOfflinePlayback = true;
+    _lastOfflineLocalPath = localPath;
+    _lastOfflineLocalUri = localUri;
+    _releaseShortsForWatch();
+    _resetForNewVideo(video);
 
-  Future<void> playVideo(VideoItem video) async {
-    print('[KTUBER_PLAY] playVideo called for ${video.id} (${video.title})');
-    state = state.copyWith(
-      status: PlaybackStatus.loading,
-      currentVideo: video,
-      position: Duration.zero,
-    );
+    final rawLocal = (localUri?.trim().isNotEmpty == true)
+        ? localUri!.trim()
+        : (localPath?.trim() ?? '');
+    final resolvedLocalUri =
+        rawLocal.isEmpty ? null : _normalizeOfflineLocalUri(rawLocal);
+    if (resolvedLocalUri == null) {
+      _awaitingPlayResult = false;
+      _awaitingServiceLoadingAck = false;
+      _localErrorActive = true;
+      await _playerService.stop().catchError((_) {});
+      if (!mounted || generation != _playGeneration) return;
+      state = state.copyWith(
+        status: PlaybackStatus.error,
+        errorMessage: 'Đường dẫn tệp ngoại tuyến không hợp lệ',
+      );
+      return;
+    }
+
     try {
-      final manifestFuture = _innertubeClient.getPlayerManifest(video.id);
-      final watchNextFuture = _innertubeClient.fetchWatchNext(video.id);
-      final results = await Future.wait([manifestFuture, watchNextFuture]);
-      final manifest = results[0] as StreamManifest;
-      final watchNext = results[1] as WatchNextResponse;
-      print(
-        '[KTUBER_PLAY] Fetched manifest! Video: ${manifest.videoStreams.length}, Audio: ${manifest.audioStreams.length}, Progressive: ${manifest.progressiveStreams.length}',
+      await _playerService.playVideoById(
+        video,
+        localUri: resolvedLocalUri,
       );
-
-      await _playerService.playStream(video: video, manifest: manifest);
-      if (_playerService.state.status != PlaybackStatus.error) {
-        _ref.read(historyProvider.notifier).recordHistory(video);
+      if (!mounted || generation != _playGeneration) return;
+      _awaitingPlayResult = false;
+      _awaitingServiceLoadingAck = false;
+      _syncFromServiceState(_playerService.state);
+      if (state.status != PlaybackStatus.error) {
+        state = state.copyWith(selectedQuality: 'Offline');
       }
-      state = _playerService.state.copyWith(
-        watchNextData: watchNext,
-        captionTracks: manifest.captionTracks,
-        captionLines: const [],
-        selectedCaptionTrack: null,
-      );
-    } catch (e, st) {
-      print('[KTUBER_PLAY] playVideo error: $e\n$st');
+    } catch (e) {
+      if (!mounted || generation != _playGeneration) return;
+      _awaitingPlayResult = false;
+      _awaitingServiceLoadingAck = false;
       state = state.copyWith(
         status: PlaybackStatus.error,
         errorMessage: e.toString(),
@@ -102,86 +651,272 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     }
   }
 
-  Future<void> selectCaptionTrack(CaptionTrack? track) async {
-    if (track == null) {
-      state = state.copyWith(
-        clearSelectedCaptionTrack: true,
-        captionLines: const [],
+  Future<void> playVideo(VideoItem video, {String? localUri}) async {
+    if (localUri != null && localUri.trim().isNotEmpty) {
+      return playOfflineVideo(video: video, localUri: localUri);
+    }
+    final generation = ++_playGeneration;
+    _isOfflinePlayback = false;
+    _lastOfflineLocalPath = null;
+    _lastOfflineLocalUri = null;
+
+    // Guarantee Shorts never overlaps with Watch playback and releases HW codec.
+    _releaseShortsForWatch();
+    _resetForNewVideo(video);
+
+    // The service publishes loading asynchronously as it dispatches native
+    // play. Keep unrelated /next work off the tap -> play critical path.
+    _pendingWatchNextGeneration = generation;
+
+    try {
+      final settings = _ref.read(settingsProvider);
+      final preferredHeight = _parseQualityHeight(settings.defaultWifiQuality);
+
+      await _playerService.playVideoById(
+        video,
+        preferredQualityHeight: preferredHeight,
+        preferVietnameseAudio: settings.prioritizeVietnameseDub,
       );
+
+      if (!mounted || generation != _playGeneration) return;
+      _awaitingPlayResult = false;
+      _awaitingServiceLoadingAck = false;
+
+      _syncFromServiceState(_playerService.state);
+      if (_playerService.state.status != PlaybackStatus.error) {
+        _ref.read(historyProvider.notifier).recordHistory(video);
+      }
+    } catch (e) {
+      if (!mounted || generation != _playGeneration) return;
+      _awaitingPlayResult = false;
+      _awaitingServiceLoadingAck = false;
+      state = state.copyWith(
+        status: PlaybackStatus.error,
+        errorMessage: e.toString(),
+      );
+    } finally {
+      // Also support a service that finishes without publishing loading.
+      _startPendingWatchNext(video.id, generation);
+    }
+  }
+
+  void _startPendingWatchNext(String videoId, int generation) {
+    if (!mounted ||
+        generation != _playGeneration ||
+        _pendingWatchNextGeneration != generation) {
       return;
     }
+    _pendingWatchNextGeneration = null;
+    unawaited(_loadWatchNextInBackground(videoId, generation));
+  }
+
+  Future<void> _loadWatchNextInBackground(
+    String videoId,
+    int generation,
+  ) async {
+    try {
+      final watchNext = await _innertubeClient.fetchWatchNext(videoId);
+      if (!mounted ||
+          generation != _playGeneration ||
+          state.currentVideo?.id != videoId) {
+        return;
+      }
+      state = state.copyWith(watchNextData: watchNext);
+      _maybePrefetchAutoNext();
+    } catch (_) {
+      // Non-fatal: playback continues even if /next metadata fails.
+    }
+  }
+
+  Future<void> selectCaptionTrack(CaptionTrack? track) async {
+    final generation = _playGeneration;
+    final request = ++_captionRequest;
+
+    // A second CC tap must see the user's selection even while the first
+    // download is pending. Never display text from the previous language.
+    state = state.copyWith(
+      selectedCaptionTrack: track,
+      clearSelectedCaptionTrack: track == null,
+      captionLines: const [],
+    );
+    if (track == null) return;
+
+    bool isCurrent() =>
+        mounted && generation == _playGeneration && request == _captionRequest;
     try {
       final lines = await _innertubeClient.fetchCaptionLines(track.url);
-      state = state.copyWith(selectedCaptionTrack: track, captionLines: lines);
+      if (isCurrent()) state = state.copyWith(captionLines: lines);
     } catch (_) {
-      state = state.copyWith(
-        clearSelectedCaptionTrack: true,
-        captionLines: const [],
-      );
+      if (isCurrent()) state = state.copyWith(clearSelectedCaptionTrack: true);
     }
   }
 
   void handlePlaybackCompleted() {
+    final generation = _playGeneration;
     if (state.isLooping) {
-      seek(Duration.zero);
-      resume();
+      unawaited(
+        seek(Duration.zero).then((_) async {
+          if (!mounted || generation != _playGeneration) return;
+          await resume();
+        }),
+      );
     } else if (state.watchNextData != null &&
         state.watchNextData!.relatedVideos.isNotEmpty) {
-      playVideo(state.watchNextData!.relatedVideos.first);
+      final currentId = state.currentVideo?.id;
+      final nextVideo = state.watchNextData!.relatedVideos.firstWhere(
+        (v) => v.id != currentId,
+        orElse: () => state.watchNextData!.relatedVideos.first,
+      );
+      playVideo(nextVideo);
     }
   }
 
   Future<void> pause() async {
-    await _playerService.pause();
-    state = _playerService.state;
+    final generation = _playGeneration;
+    if (state.currentVideo == null ||
+        state.status == PlaybackStatus.idle ||
+        state.status == PlaybackStatus.error) {
+      return;
+    }
+    final token = _PendingPause(generation);
+    _pendingPauses.add(token);
+    try {
+      await _playerService.pause();
+    } finally {
+      if (generation == _playGeneration || token.consumed) {
+        _pendingPauses.remove(token);
+      } else {
+        // Real broadcast streams may drain pending paused events across microtasks;
+        // keep the token alive through the current microtask queue before cleanup.
+        unawaited(
+          Future<void>.delayed(Duration.zero, () {
+            _pendingPauses.remove(token);
+          }),
+        );
+      }
+    }
+    if (!mounted || generation != _playGeneration) return;
+    if (state.status != PlaybackStatus.idle &&
+        state.status != PlaybackStatus.error) {
+      // Never overwrite state with _playerService.state; preserve watchNextData & captions.
+      state = state.copyWith(status: PlaybackStatus.paused);
+    }
+  }
+
+  /// Retries playback of the currently selected video using its original
+  /// source (offline local path/URI vs online stream).
+  Future<void> retryCurrentVideo() async {
+    final video = state.currentVideo;
+    if (video == null) return;
+    if (_isOfflinePlayback) {
+      return playOfflineVideo(
+        video: video,
+        localPath: _lastOfflineLocalPath,
+        localUri: _lastOfflineLocalUri,
+      );
+    }
+    return playVideo(video);
   }
 
   Future<void> resume() async {
+    final generation = _playGeneration;
+    if (state.currentVideo == null ||
+        state.status == PlaybackStatus.idle ||
+        state.status == PlaybackStatus.error) {
+      return;
+    }
+    _releaseShortsForWatch();
     await _playerService.resume();
-    state = _playerService.state;
+    if (!mounted || generation != _playGeneration) return;
+    if (state.status == PlaybackStatus.paused ||
+        state.status == PlaybackStatus.completed) {
+      // Never overwrite state with _playerService.state; preserve watchNextData & captions.
+      state = state.copyWith(status: PlaybackStatus.playing);
+    }
   }
 
   Future<void> seek(Duration pos) async {
-    await _playerService.seek(pos);
-    state = state.copyWith(position: pos);
+    final generation = _playGeneration;
+    final clamped = pos < Duration.zero ? Duration.zero : pos;
+    await _playerService.seekTo(clamped);
+    if (!mounted || generation != _playGeneration) return;
+    state = state.copyWith(position: clamped);
   }
 
   Future<void> setSpeed(double speed) async {
-    await _playerService.setRate(speed);
-    state = state.copyWith(playbackRate: speed);
+    final clamped = speed.clamp(0.25, 4.0);
+    await _playerService.setPlaybackRate(clamped);
+    if (!mounted) return;
+    state = state.copyWith(playbackRate: clamped);
   }
 
-  void toggleLoop(bool loop) {
-    _playerService.toggleLoop(loop);
+  Future<void> toggleLoop(bool loop) async {
+    await _playerService.setLooping(loop);
+    if (!mounted) return;
     state = state.copyWith(isLooping: loop);
   }
 
   void setSleepTimer(Duration? duration) {
     _sleepTimer?.cancel();
+    _ref.read(sleepTimerPresetProvider.notifier).state = duration;
     if (duration != null) {
       _sleepTimer = Timer(duration, () {
+        _ref.read(sleepTimerPresetProvider.notifier).state = null;
         pause();
       });
     }
   }
 
   Future<void> setQuality(String quality) async {
+    final generation = _playGeneration;
+    _staleSelectedQuality = null;
+    await _playerService.setQuality(quality);
+    if (!mounted || generation != _playGeneration) return;
     state = state.copyWith(selectedQuality: quality);
   }
 
   Future<void> setAudioTrack(AudioTrack track) async {
+    final generation = _playGeneration;
+    _staleSelectedAudioTrack = null;
+    await _playerService.setAudioTrack(track);
+    if (!mounted || generation != _playGeneration) return;
     state = state.copyWith(selectedAudioTrack: track);
   }
 
   Future<void> stop() async {
-    _sleepTimer?.cancel();
+    _playGeneration++;
+    _awaitingPlayResult = false;
+    _awaitingServiceLoadingAck = false;
+    _localErrorActive = false;
+    _isOfflinePlayback = false;
+    _lastOfflineLocalPath = null;
+    _lastOfflineLocalUri = null;
+    _autoNextPrefetchedForVideoId = null;
+    _autoNextPrefetchedGeneration = null;
+    _autoNextRejectionRetries = 0;
+    _clearStaleTrackRefs();
+    setSleepTimer(null);
     await _playerService.stop();
-    state = const KtuberPlayerState(status: PlaybackStatus.idle);
+    if (!mounted) return;
+    state = KtuberPlayerState(
+      status: PlaybackStatus.idle,
+      playbackRate: state.playbackRate,
+      isLooping: state.isLooping,
+      textureId: _playerService.textureId ?? state.textureId,
+    );
   }
 
   @override
   void dispose() {
+    _playGeneration++;
+    _stateSub?.cancel();
     _sleepTimer?.cancel();
+    if (_lastAutoPipEnabled) {
+      _lastAutoPipEnabled = false;
+      unawaited(
+        _pipController.setAutoPipEnabled(enabled: false).catchError((_) => false),
+      );
+    }
     super.dispose();
   }
 }
@@ -190,12 +925,12 @@ final playerProvider = StateNotifierProvider<PlayerNotifier, KtuberPlayerState>(
   (ref) {
     final playerService = ref.watch(playerServiceProvider);
     final innertubeClient = ref.watch(innertubeClientProvider);
+    final pipController = ref.watch(pipControllerProvider);
     return PlayerNotifier(
       playerService: playerService,
       innertubeClient: innertubeClient,
+      pipController: pipController,
       ref: ref,
     );
   },
 );
-
-final playerExpandedProvider = StateProvider<bool>((ref) => false);

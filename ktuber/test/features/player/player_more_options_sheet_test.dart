@@ -10,8 +10,6 @@ void main() {
   testWidgets('PlayerMoreOptionsSheet displays quality, audio track, speed, and timer options', (tester) async {
     bool qualityOpened = false;
     bool audioOpened = false;
-    double? selectedSpeed;
-    bool? loopValue;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -29,8 +27,8 @@ void main() {
             sleepTimerRemainingText: null,
             onSelectQuality: () => qualityOpened = true,
             onSelectAudioTrack: () => audioOpened = true,
-            onSelectSpeed: (speed) => selectedSpeed = speed,
-            onToggleLoop: (loop) => loopValue = loop,
+            onSelectSpeed: (_) {},
+            onToggleLoop: (_) {},
             onSetSleepTimer: () {},
           ),
         ),

@@ -26,9 +26,15 @@ class HistoryState {
   }
 
   List<HistoryItem> get filteredItems {
-    if (searchQuery.trim().isEmpty) return items;
-    final q = searchQuery.toLowerCase();
-    return items.where((i) => i.video.title.toLowerCase().contains(q) || i.video.author.toLowerCase().contains(q)).toList();
+    final q = searchQuery.trim().toLowerCase();
+    if (q.isEmpty) return items;
+    return items
+        .where(
+          (i) =>
+              i.video.title.toLowerCase().contains(q) ||
+              i.video.author.toLowerCase().contains(q),
+        )
+        .toList();
   }
 }
 

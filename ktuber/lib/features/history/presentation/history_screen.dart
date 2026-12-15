@@ -1,32 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/innertube/models/history_item.dart';
-import '../../player/presentation/widgets/related_videos_list.dart';
-import '../../player/providers/player_provider.dart';
+import '../../library/presentation/widgets/library_media.dart';
 import '../providers/history_provider.dart';
 
 class HistoryScreen extends ConsumerWidget {
   const HistoryScreen({super.key});
 
-  String _getDateCategory(DateTime date) {
-    final now = DateTime.now();
-    final today = DateTime(now.year, now.month, now.day);
-    final itemDate = DateTime(date.year, date.month, date.day);
-
-    if (itemDate == today) {
-      return 'Hôm nay';
-    } else if (itemDate == today.subtract(const Duration(days: 1))) {
-      return 'Hôm qua';
-    } else if (today.difference(itemDate).inDays <= 7) {
-      return 'Tuần này';
-    }
-    return 'Cũ hơn';
-  }
-
   Map<String, List<HistoryItem>> _groupHistory(List<HistoryItem> items) {
     final Map<String, List<HistoryItem>> map = {};
+    final now = DateTime.now();
     for (final item in items) {
-      final cat = _getDateCategory(item.watchedAt);
+      final cat = libraryDay(item.watchedAt, now);
       map.putIfAbsent(cat, () => []).add(item);
     }
     return map;
@@ -44,15 +29,23 @@ class HistoryScreen extends ConsumerWidget {
         elevation: 0,
         title: const Text(
           'Lịch sử xem',
-          style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+          style: TextStyle(
+            color: Colors.white,
+            fontSize: 18,
+            fontWeight: FontWeight.bold,
+          ),
         ),
         actions: [
           IconButton(
             icon: Icon(
-              historyState.isPaused ? Icons.play_arrow_outlined : Icons.pause_circle_outline,
+              historyState.isPaused
+                  ? Icons.play_arrow_outlined
+                  : Icons.pause_circle_outline,
               color: Colors.white,
             ),
-            tooltip: historyState.isPaused ? 'Tiếp tục ghi lịch sử' : 'Tạm dừng ghi lịch sử',
+            tooltip: historyState.isPaused
+                ? 'Tiếp tục ghi lịch sử'
+                : 'Tạm dừng ghi lịch sử',
             onPressed: () {
               ref.read(historyProvider.notifier).togglePauseHistory();
             },
@@ -66,67 +59,111 @@ class HistoryScreen extends ConsumerWidget {
           ),
         ],
       ),
-      body: Column(
-        children: [
-          // Search within history
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 8.0),
-            child: TextField(
-              onChanged: (q) => ref.read(historyProvider.notifier).setSearchQuery(q),
-              style: const TextStyle(color: Colors.white),
-              decoration: InputDecoration(
-                hintText: 'Tìm kiếm trong lịch sử xem...',
-                hintStyle: const TextStyle(color: Colors.white38),
-                prefixIcon: const Icon(Icons.search, color: Colors.white60),
-                filled: true,
-                fillColor: const Color(0xFF1E1E1E),
-                contentPadding: const EdgeInsets.symmetric(vertical: 0),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(24),
-                  borderSide: BorderSide.none,
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            // Search within history
+            Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 16.0,
+                vertical: 8.0,
+              ),
+              child: TextFormField(
+                initialValue: historyState.searchQuery,
+                onChanged: (q) =>
+                    ref.read(historyProvider.notifier).setSearchQuery(q),
+                style: const TextStyle(color: Colors.white),
+                decoration: InputDecoration(
+                  hintText: 'Tìm kiếm trong lịch sử xem...',
+                  hintStyle: const TextStyle(color: libraryMuted),
+                  prefixIcon: const Icon(Icons.search, color: Colors.white60),
+                  filled: true,
+                  fillColor: const Color(0xFF272727),
+                  contentPadding: const EdgeInsets.symmetric(vertical: 0),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(24),
+                    borderSide: BorderSide.none,
+                  ),
                 ),
               ),
             ),
-          ),
 
-          // Grouped List
-          Expanded(
-            child: grouped.isEmpty
-                ? const Center(
-                    child: Text(
-                      'Không có video nào trong lịch sử',
-                      style: TextStyle(color: Colors.white60),
-                    ),
-                  )
-                : ListView(
-                    padding: const EdgeInsets.only(bottom: 24),
-                    children: grouped.entries.map((entry) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-                            child: Text(
-                              entry.key,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.bold,
+            // Grouped List
+            Expanded(
+              child: grouped.isEmpty
+                  ? Center(
+                      child: Text(
+                        historyState.items.isEmpty
+                            ? 'Không có video nào trong lịch sử'
+                            : 'Không tìm thấy video phù hợp',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white60),
+                      ),
+                    )
+                  : CustomScrollView(
+                      slivers: [
+                        for (final entry in grouped.entries) ...[
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                              child: Text(
+                                entry.key,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                ),
                               ),
                             ),
                           ),
-                          RelatedVideosList(
-                            videos: entry.value.map((i) => i.video).toList(),
-                            onVideoTap: (v) {
-                              ref.read(playerProvider.notifier).playVideo(v);
+                          SliverList.builder(
+                            itemCount: entry.value.length,
+                            itemBuilder: (context, index) {
+                              final video = entry.value[index].video;
+                              return Padding(
+                                // A playback callback can reorder rows mid-press.
+                                // Never transfer a pending tap or delete to a new ID.
+                                key: ValueKey(video.id),
+                                padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+                                child: Row(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Expanded(
+                                      child: WatchedVideoTap(
+                                        video: video,
+                                        child: LibraryMediaRow(
+                                          title: video.title,
+                                          author: video.author,
+                                          thumbnail: LibraryThumbnail(
+                                            url: video.thumbnailUrl,
+                                            badge: video.duration,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      tooltip: 'Xóa khỏi lịch sử',
+                                      icon: const Icon(
+                                        Icons.delete_outline,
+                                        color: libraryMuted,
+                                      ),
+                                      onPressed: () => ref
+                                          .read(historyProvider.notifier)
+                                          .removeVideo(video.id),
+                                    ),
+                                  ],
+                                ),
+                              );
                             },
                           ),
                         ],
-                      );
-                    }).toList(),
-                  ),
-          ),
-        ],
+                        const SliverToBoxAdapter(child: SizedBox(height: 24)),
+                      ],
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }

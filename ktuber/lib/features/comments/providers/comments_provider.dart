@@ -35,42 +35,48 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
   final InnertubeClient _client;
 
   CommentsNotifier({required InnertubeClient client})
-      : _client = client,
-        super(const CommentsState());
+    : _client = client,
+      super(const CommentsState());
+
+  // Watch and Shorts share this notifier. A token alone is not enough to
+  // disambiguate a late A after switching A -> B -> A, or an explicit reset.
+  int _generation = 0;
 
   Future<void> loadInitialComments(String? continuationToken) async {
+    final generation = ++_generation;
     if (continuationToken == null || continuationToken.isEmpty) {
       state = const CommentsState();
       return;
     }
-    state = state.copyWith(isLoading: true, continuationToken: continuationToken);
+    state = CommentsState(
+      continuationToken: continuationToken,
+      comments: state.continuationToken == continuationToken
+          ? state.comments
+          : const [],
+      isLoading: true,
+    );
     try {
       final comments = await _client.fetchComments(continuationToken);
-      state = state.copyWith(
-        comments: comments,
-        isLoading: false,
-      );
+      if (!mounted || generation != _generation) return;
+      state = state.copyWith(comments: comments, isLoading: false);
     } catch (e) {
+      if (!mounted || generation != _generation) return;
       state = state.copyWith(isLoading: false, errorMessage: e.toString());
     }
   }
 
   Future<void> loadMore() async {
-    if (state.isLoading || state.continuationToken == null) return;
-    state = state.copyWith(isLoading: true);
-    try {
-      final newComments = await _client.fetchComments(state.continuationToken!);
-      state = state.copyWith(
-        comments: [...state.comments, ...newComments],
-        isLoading: false,
-      );
-    } catch (e) {
-      state = state.copyWith(isLoading: false);
-    }
+    // fetchComments currently returns rows only, not a next-page cursor.
+    // The initial token identifies the video for the preview; replaying it
+    // on scroll would append the same page indefinitely. Only retry failures.
+    if (state.isLoading || state.errorMessage == null) return;
+    await loadInitialComments(state.continuationToken);
   }
 }
 
-final commentsProvider = StateNotifierProvider<CommentsNotifier, CommentsState>((ref) {
-  final client = ref.watch(innertubeClientProvider);
-  return CommentsNotifier(client: client);
-});
+final commentsProvider = StateNotifierProvider<CommentsNotifier, CommentsState>(
+  (ref) {
+    final client = ref.watch(innertubeClientProvider);
+    return CommentsNotifier(client: client);
+  },
+);

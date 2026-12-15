@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/innertube/models/playlist_detail.dart';
+import '../../../../core/innertube/models/video_item.dart';
+import '../../player/presentation/watch_navigation.dart';
 import '../../player/providers/player_provider.dart';
 import '../providers/playlist_provider.dart';
 import 'widgets/playlist_item_tile.dart';
@@ -20,165 +22,238 @@ class PlaylistScreen extends ConsumerWidget {
     this.onShuffle,
   });
 
+  void _openVideo(BuildContext context, WidgetRef ref, VideoItem video) {
+    openWatch(context, ref, video);
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final effectivePlaylist = initialPlaylist ??
-        (playlistId != null ? ref.watch(playlistProvider(playlistId!)).playlist : null);
-
+    final source = initialPlaylist == null && playlistId != null
+        ? ref.watch(playlistProvider(playlistId!))
+        : null;
+    final effectivePlaylist = initialPlaylist ?? source?.playlist;
+    const background = Color(0xff0f0f0f);
+    const primary = Color(0xfff1f1f1);
+    final topBar = AppBar(
+      backgroundColor: background,
+      surfaceTintColor: Colors.transparent,
+      title: Text(
+        effectivePlaylist?.title ?? 'Danh sách phát',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(color: primary, fontSize: 16),
+      ),
+    );
     if (effectivePlaylist == null) {
-      return const Scaffold(
-        backgroundColor: Color(0xFF0F0F0F),
+      return Scaffold(
+        backgroundColor: background,
+        appBar: topBar,
         body: Center(
-          child: CircularProgressIndicator(color: Colors.redAccent),
+          child: source == null
+              ? const Text('Không tìm thấy danh sách phát')
+              : source.isLoading
+              ? const CircularProgressIndicator(color: Color(0xffff0033))
+              : TextButton(
+                  onPressed: () => ref
+                      .read(playlistProvider(playlistId!).notifier)
+                      .loadPlaylist(playlistId!),
+                  child: const Text('Tải lại danh sách phát'),
+                ),
+        ),
+      );
+    }
+    final videos = effectivePlaylist.videos;
+    final thumbnail = effectivePlaylist.thumbnailUrl;
+    final metadata = [
+      effectivePlaylist.author,
+      ?effectivePlaylist.videoCountText,
+    ].where((e) => e.trim().isNotEmpty).join(' · ');
+    Widget action(
+      String label,
+      IconData icon,
+      VoidCallback? activate, {
+      required bool primaryAction,
+    }) {
+      return Expanded(
+        child: FilledButton(
+          onPressed: activate,
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+            minimumSize: const Size(44, 48),
+            shape: const StadiumBorder(),
+            foregroundColor: primaryAction ? background : primary,
+            backgroundColor: primaryAction ? primary : const Color(0xff272727),
+            textStyle: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 20),
+              const SizedBox(width: 4),
+              Flexible(child: Text(label, textAlign: TextAlign.center)),
+            ],
+          ),
         ),
       );
     }
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0F0F0F),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0F0F0F),
-        elevation: 0,
-        title: Text(
-          effectivePlaylist.title,
-          style: const TextStyle(color: Colors.white, fontSize: 16),
-        ),
-      ),
-      body: CustomScrollView(
-        slivers: [
-          // Header section
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.all(16.0),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // Playlist Cover
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(10),
-                        child: Container(
-                          width: 120,
-                          height: 120,
-                          color: Colors.white12,
-                          child: effectivePlaylist.thumbnailUrl != null
-                              ? CachedNetworkImage(
-                                  imageUrl: effectivePlaylist.thumbnailUrl!,
-                                  fit: BoxFit.cover,
-                                  errorWidget: (context, url, error) => const Icon(
-                                    Icons.playlist_play_rounded,
-                                    color: Colors.white24,
-                                    size: 48,
-                                  ),
-                                )
-                              : const Icon(Icons.playlist_play_rounded, color: Colors.white24, size: 48),
-                        ),
-                      ),
-                      const SizedBox(width: 16),
-                      // Playlist Info
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              effectivePlaylist.title,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.bold,
+      backgroundColor: background,
+      appBar: topBar,
+      body: SafeArea(
+        top: false,
+        child: CustomScrollView(
+          slivers: [
+            SliverToBoxAdapter(
+              child: Container(
+                padding: const EdgeInsets.all(16),
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [Color(0xff292932), background],
+                  ),
+                ),
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 560),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 400),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(12),
+                              child: AspectRatio(
+                                aspectRatio: 16 / 9,
+                                child: ColoredBox(
+                                  color: const Color(0xff212121),
+                                  child:
+                                      thumbnail != null && thumbnail.isNotEmpty
+                                      ? CachedNetworkImage(
+                                          imageUrl: thumbnail,
+                                          fit: BoxFit.cover,
+                                          errorWidget: (_, _, _) => const Icon(
+                                            Icons.playlist_play_rounded,
+                                            color: Colors.white54,
+                                            size: 48,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.playlist_play_rounded,
+                                          color: Colors.white54,
+                                          size: 48,
+                                        ),
+                                ),
                               ),
                             ),
-                            const SizedBox(height: 6),
-                            Text(
-                              effectivePlaylist.author,
-                              style: const TextStyle(color: Colors.white70, fontSize: 14),
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+                        Text(
+                          effectivePlaylist.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: primary,
+                            fontSize: 20,
+                            fontWeight: FontWeight.bold,
+                            height: 1.25,
+                          ),
+                        ),
+                        if (metadata.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            metadata,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xffaaaaaa),
+                              fontSize: 13,
                             ),
-                            if (effectivePlaylist.videoCountText != null) ...[
-                              const SizedBox(height: 4),
-                              Text(
-                                effectivePlaylist.videoCountText!,
-                                style: const TextStyle(color: Colors.white38, fontSize: 12),
+                          ),
+                        ],
+                        const SizedBox(height: 16),
+                        IntrinsicHeight(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              action(
+                                'Phát tất cả',
+                                Icons.play_arrow_rounded,
+                                onPlayAll ??
+                                    (videos.isEmpty
+                                        ? null
+                                        : () => _openVideo(
+                                            context,
+                                            ref,
+                                            videos.first,
+                                          )),
+                                primaryAction: true,
+                              ),
+                              const SizedBox(width: 10),
+                              action(
+                                'Trộn bài',
+                                Icons.shuffle_rounded,
+                                onShuffle ??
+                                    (videos.isEmpty
+                                        ? null
+                                        : () {
+                                            final list = List.of(videos)
+                                              ..shuffle();
+                                            _openVideo(
+                                              context,
+                                              ref,
+                                              list.first,
+                                            );
+                                          }),
+                                primaryAction: false,
                               ),
                             ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Play All & Shuffle action row
-                  Row(
-                    children: [
-                      Expanded(
-                        child: ElevatedButton.icon(
-                          onPressed: () {
-                            if (onPlayAll != null) {
-                              onPlayAll!();
-                            } else if (effectivePlaylist.videos.isNotEmpty) {
-                              ref.read(playerProvider.notifier).playVideo(effectivePlaylist.videos.first);
-                            }
-                          },
-                          icon: const Icon(Icons.play_arrow_rounded, color: Colors.black),
-                          label: const Text('Phát tất cả', style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold)),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                            padding: const EdgeInsets.symmetric(vertical: 10),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          onPressed: () {
-                            if (onShuffle != null) {
-                              onShuffle!();
-                            } else if (effectivePlaylist.videos.isNotEmpty) {
-                              final list = List.of(effectivePlaylist.videos)..shuffle();
-                              ref.read(playerProvider.notifier).playVideo(list.first);
-                            }
-                          },
-                          icon: const Icon(Icons.shuffle_rounded, color: Colors.white),
-                          label: const Text('Phát xáo trộn', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                          style: OutlinedButton.styleFrom(
-                            side: const BorderSide(color: Colors.white24),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
-          const SliverToBoxAdapter(
-            child: Divider(color: Colors.white12, height: 1),
-          ),
-
-          // Videos list
-          SliverList(
-            delegate: SliverChildBuilderDelegate(
-              (context, index) {
+            if (videos.isEmpty)
+              const SliverToBoxAdapter(
+                child: Padding(
+                  padding: EdgeInsets.all(24),
+                  child: Text(
+                    'Danh sách phát chưa có video.',
+                    style: TextStyle(color: Color(0xffaaaaaa)),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
+            // Videos list
+            SliverList(
+              delegate: SliverChildBuilderDelegate((context, index) {
                 final video = effectivePlaylist.videos[index];
                 return PlaylistItemTile(
                   index: index + 1,
                   video: video,
+                  onPointerDown: () {
+                    ref
+                        .read(playerProvider.notifier)
+                        .prefetchPointerDown(video.id);
+                  },
                   onTap: () {
-                    ref.read(playerProvider.notifier).playVideo(video);
+                    _openVideo(context, ref, video);
                   },
                 );
-              },
-              childCount: effectivePlaylist.videos.length,
+              }, childCount: effectivePlaylist.videos.length),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

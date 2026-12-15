@@ -1,46 +1,89 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:media_kit_video/media_kit_video.dart';
-import '../../../../core/innertube/models/audio_track.dart';
-
-import '../../channel/presentation/channel_screen.dart';
-import '../../subscriptions/providers/subscriptions_provider.dart';
+import '../../../../core/download/ktuber_downloader_service.dart';
 import '../../../../core/innertube/models/subscribed_channel.dart';
+import '../../../../core/innertube/models/video_item.dart';
+import '../../../../core/player/pip_controller.dart';
+import '../../../../core/player/player_state.dart';
+import '../../channel/presentation/channel_screen.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
-import '../../playlist/providers/user_playlists_provider.dart';
-import '../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 import '../../library/providers/downloads_provider.dart';
-import '../../../../core/player/pip_controller.dart';
+import '../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
+import '../../playlist/providers/user_playlists_provider.dart';
+import '../../settings/providers/settings_provider.dart';
+import '../../subscriptions/providers/subscriptions_provider.dart';
 import '../providers/player_provider.dart';
+import 'widgets/audio_track_selector_sheet.dart';
+import 'widgets/caption_overlay.dart';
+import 'widgets/caption_selector_sheet.dart';
 import 'widgets/download_quality_dialog.dart';
 import 'widgets/player_controls_overlay.dart';
 import 'widgets/player_more_options_sheet.dart';
+import 'widgets/player_seek_bar.dart';
 import 'widgets/quality_selector_sheet.dart';
-import 'widgets/audio_track_selector_sheet.dart';
-import 'widgets/sleep_timer_sheet.dart';
-import 'widgets/caption_overlay.dart';
-import 'widgets/caption_selector_sheet.dart';
-import 'widgets/video_metadata_section.dart';
 import 'widgets/related_videos_list.dart';
+import 'widgets/sleep_timer_sheet.dart';
+import 'widgets/video_metadata_section.dart';
+
+Future<void> _enterPip(BuildContext context, WidgetRef ref) async {
+  final pip = ref.read(pipControllerProvider);
+  final state = ref.read(playerProvider);
+  final hasSize = state.videoWidth > 0 && state.videoHeight > 0;
+  final entered = await pip.enterPipMode(
+    aspectRatioWidth: hasSize ? state.videoWidth : 16,
+    aspectRatioHeight: hasSize ? state.videoHeight : 9,
+  );
+  if (!entered && context.mounted) {
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Thiết bị không hỗ trợ PiP')));
+  }
+}
 
 class VideoPlayerView extends ConsumerStatefulWidget {
   final VoidCallback onCollapse;
 
-  const VideoPlayerView({super.key, required this.onCollapse});
+  /// When false (kept mounted offstage inside PersistentShell while collapsed
+  /// to Miniplayer), high-frequency seekbar/caption listeners are suspended AND
+  /// the [Texture] widget is unmounted so at most ONE [Texture] per `textureId`
+  /// is ever mounted in the widget tree (prevents Impeller dual-Texture issues).
+  final bool isVisible;
+
+  const VideoPlayerView({
+    super.key,
+    required this.onCollapse,
+    this.isVisible = true,
+  });
 
   @override
   ConsumerState<VideoPlayerView> createState() => _VideoPlayerViewState();
 }
 
 class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
-  VideoController? _videoController;
+  final GlobalKey _viewportKey = GlobalKey();
+  final ScrollController _scrollController = ScrollController();
+  // Keep immediate feedback only until the local playlist write finishes.
+  final Map<String, bool> _pendingLikes = {};
+
   bool _isFullscreen = false;
-  bool _isLiked = false;
+  String? _lastVideoId;
+
+  @override
+  void didUpdateWidget(covariant VideoPlayerView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.isVisible && !widget.isVisible && _isFullscreen) {
+      _isFullscreen = false;
+      SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+      SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    }
+  }
 
   @override
   void dispose() {
+    _scrollController.dispose();
     SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     super.dispose();
@@ -62,99 +105,338 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     });
   }
 
-  void _showMoreOptions(BuildContext context) {
-    final playerState = ref.read(playerProvider);
+  void _handleCollapse() {
+    if (_isFullscreen) {
+      _toggleFullscreen();
+    }
+    widget.onCollapse();
+  }
 
+  String? _formatTelemetrySummary(Map<String, dynamic>? telemetry) {
+    if (telemetry == null || telemetry.isEmpty) return null;
+    final ttff = telemetry['ttffMs'] ?? telemetry['ttff_ms'];
+    final protocol = telemetry['protocol'] ?? telemetry['transport'];
+    final codec =
+        telemetry['codec'] ?? telemetry['videoCodec'] ?? telemetry['codecs'];
+    final parts = <String>[];
+    if (ttff != null) parts.add('${ttff}ms');
+    if (protocol != null && '$protocol'.isNotEmpty) parts.add('$protocol');
+    if (codec != null && '$codec'.isNotEmpty) parts.add('$codec');
+    return parts.isEmpty ? null : parts.join(' • ');
+  }
+
+  void _showMoreOptions(BuildContext context) {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (ctx) => PlayerMoreOptionsSheet(
-        currentQuality: playerState.selectedQuality,
-        currentAudioTrack: playerState.selectedAudioTrack,
-        currentSpeed: playerState.playbackRate,
-        isLooping: playerState.isLooping,
-        sleepTimerRemainingText: null,
-        onSelectQuality: () {
-          Navigator.pop(ctx);
-          _showQualityPicker(context);
-        },
-        onSelectAudioTrack: () {
-          Navigator.pop(ctx);
-          _showAudioTrackPicker(context);
-        },
-        captionLabel:
-            playerState.selectedCaptionTrack?.name ??
-            (playerState.captionTracks.isEmpty ? 'Không có' : 'Tắt'),
-        onSelectCaptions: () {
-          Navigator.pop(ctx);
-          showModalBottomSheet<void>(
-            context: context,
-            backgroundColor: Colors.transparent,
-            builder: (_) => CaptionSelectorSheet(
-              tracks: playerState.captionTracks,
-              selectedTrack: playerState.selectedCaptionTrack,
-              onSelected: (track) =>
-                  ref.read(playerProvider.notifier).selectCaptionTrack(track),
-            ),
+      builder: (ctx) => Consumer(
+        builder: (sheetContext, sheetRef, _) {
+          final selectedQuality = sheetRef.watch(
+            playerProvider.select((s) => s.selectedQuality),
+          );
+          final selectedAudioTrack = sheetRef.watch(
+            playerProvider.select((s) => s.selectedAudioTrack),
+          );
+          final playbackRate = sheetRef.watch(
+            playerProvider.select((s) => s.playbackRate),
+          );
+          final isLooping = sheetRef.watch(
+            playerProvider.select((s) => s.isLooping),
+          );
+          final selectedCaptionTrack = sheetRef.watch(
+            playerProvider.select((s) => s.selectedCaptionTrack),
+          );
+          final captionTracks = sheetRef.watch(
+            playerProvider.select((s) => s.captionTracks),
+          );
+          final lastTelemetry = sheetRef.watch(
+            playerProvider.select((s) => s.lastTelemetry),
+          );
+
+          final timer = sheetRef.watch(sleepTimerPresetProvider);
+          return PlayerMoreOptionsSheet(
+            currentQuality: selectedQuality,
+            currentAudioTrack: selectedAudioTrack,
+            currentSpeed: playbackRate,
+            isLooping: isLooping,
+            sleepTimerRemainingText: timer == null
+                ? null
+                : 'Đã đặt ${timer.inMinutes} phút',
+            onSelectQuality: () {
+              Navigator.pop(ctx);
+              _showQualityPicker(context);
+            },
+            onSelectAudioTrack: () {
+              Navigator.pop(ctx);
+              _showAudioTrackPicker(context);
+            },
+            captionLabel:
+                selectedCaptionTrack?.name ??
+                (captionTracks.isEmpty ? 'Không có' : 'Tắt'),
+            onSelectCaptions: () {
+              Navigator.pop(ctx);
+              showModalBottomSheet<void>(
+                context: context,
+                backgroundColor: Colors.transparent,
+                builder: (_) => Consumer(
+                  builder: (_, ref, _) {
+                    final (id, tracks, selected) = ref.watch(
+                      playerProvider.select(
+                        (s) => (
+                          s.currentVideo?.id,
+                          s.captionTracks,
+                          s.selectedCaptionTrack,
+                        ),
+                      ),
+                    );
+                    return CaptionSelectorSheet(
+                      key: ValueKey((id, tracks)),
+                      tracks: tracks,
+                      selectedTrack: selected,
+                      onSelected: (track) {
+                        final current = ref.read(playerProvider);
+                        if (id == null ||
+                            current.currentVideo?.id != id ||
+                            (track != null &&
+                                !current.captionTracks.contains(track))) {
+                          return;
+                        }
+                        ref
+                            .read(playerProvider.notifier)
+                            .selectCaptionTrack(track);
+                      },
+                    );
+                  },
+                ),
+              );
+            },
+            onSelectSpeed: (speed) {
+              ref.read(playerProvider.notifier).setSpeed(speed);
+            },
+            onToggleLoop: (loop) {
+              ref.read(playerProvider.notifier).toggleLoop(loop);
+            },
+            onSetSleepTimer: () {
+              Navigator.pop(ctx);
+              _showSleepTimerPicker(context);
+            },
+            telemetrySummary: _formatTelemetrySummary(lastTelemetry),
+            onShowTelemetry: () {
+              Navigator.pop(ctx);
+              _showTelemetrySheet(context);
+            },
           );
         },
-        onSelectSpeed: (speed) {
-          ref.read(playerProvider.notifier).setSpeed(speed);
-        },
-        onToggleLoop: (loop) {
-          ref.read(playerProvider.notifier).toggleLoop(loop);
-        },
-        onSetSleepTimer: () {
-          Navigator.pop(ctx);
-          _showSleepTimerPicker(context);
+      ),
+    );
+  }
+
+  void _showTelemetrySheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (_) => Consumer(
+        builder: (context, ref, _) {
+          final telemetry =
+              ref.watch(playerProvider.select((s) => s.lastTelemetry)) ??
+              const <String, dynamic>{};
+          final videoWidth = ref.watch(
+            playerProvider.select((s) => s.videoWidth),
+          );
+          final videoHeight = ref.watch(
+            playerProvider.select((s) => s.videoHeight),
+          );
+          final selectedQuality = ref.watch(
+            playerProvider.select((s) => s.selectedQuality),
+          );
+          final selectedAudioTrack = ref.watch(
+            playerProvider.select((s) => s.selectedAudioTrack),
+          );
+          final textureId = ref.watch(
+            playerProvider.select((s) => s.textureId),
+          );
+
+          final ttff = telemetry['ttffMs'] ?? telemetry['ttff_ms'];
+          final ttffFromPointer = telemetry['ttffFromPointerDownMs'];
+          final protocol = telemetry['protocol'] ?? telemetry['transport'];
+          final transport = telemetry['transport'];
+          final codec =
+              telemetry['codec'] ??
+              telemetry['videoCodec'] ??
+              telemetry['codecs'];
+          final clientUsed = telemetry['clientUsed'] ?? telemetry['client'];
+          final extractMs =
+              telemetry['extractLatencyMs'] ?? telemetry['extractMs'];
+          final sourceProvider = telemetry['sourceProvider'];
+          final resolution = (videoWidth > 0 && videoHeight > 0)
+              ? '${videoWidth}x$videoHeight'
+              : (selectedQuality ?? 'Auto');
+
+          final rows = <(String, String)>[
+            ('TTFF', ttff != null ? '$ttff ms' : 'Đang đo...'),
+            if (ttffFromPointer != null)
+              ('TTFF (PointerDown)', '$ttffFromPointer ms'),
+            ('Protocol', protocol != null ? '$protocol' : 'N/A'),
+            if (transport != null && '$transport' != '$protocol')
+              ('Transport', '$transport'),
+            ('Codec', codec != null ? '$codec' : 'N/A'),
+            ('Độ phân giải', resolution),
+            if (sourceProvider != null) ('Nguồn phát', '$sourceProvider'),
+            if (clientUsed != null) ('InnerTube Client', '$clientUsed'),
+            if (extractMs != null) ('Extract Latency', '$extractMs ms'),
+            if (selectedAudioTrack != null)
+              ('Âm thanh', selectedAudioTrack.displayName),
+            if (textureId != null) ('Texture ID', '$textureId'),
+          ];
+
+          return Container(
+            decoration: const BoxDecoration(
+              color: Color(0xFF212121),
+              borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
+            ),
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(
+                            Icons.analytics_outlined,
+                            color: Colors.redAccent,
+                            size: 20,
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Thống kê tốc độ phát (TTFF)',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      const Divider(color: Colors.white12, height: 1),
+                      const SizedBox(height: 8),
+                      for (final row in rows)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  row.$1,
+                                  style: const TextStyle(
+                                    color: Colors.white60,
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  row.$2,
+                                  textAlign: TextAlign.end,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
         },
       ),
     );
   }
 
   void _showQualityPicker(BuildContext context) {
-    const qualities = ['1080p', '720p', '480p', '360p', 'Auto'];
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => QualitySelectorSheet(
-        availableQualities: qualities,
-        selectedQuality: ref.read(playerProvider).selectedQuality ?? 'Auto',
-        onQualitySelected: (q) {
-          ref.read(playerProvider.notifier).setQuality(q);
+      builder: (_) => Consumer(
+        builder: (_, ref, _) {
+          final (id, options, selected) = ref.watch(
+            playerProvider.select(
+              (s) =>
+                  (s.currentVideo?.id, s.availableQualities, s.selectedQuality),
+            ),
+          );
+          return QualitySelectorSheet(
+            // Cancel a held selection if autoplay or a track update replaces
+            // the rows. Recheck on release in case the frame is still queued.
+            key: ValueKey((id, options)),
+            availableQualities: options.isEmpty ? const ['Auto'] : options,
+            selectedQuality: selected ?? 'Auto',
+            onQualitySelected: (quality) {
+              final current = ref.read(playerProvider);
+              if (id == null ||
+                  current.currentVideo?.id != id ||
+                  (quality != 'Auto' &&
+                      !current.availableQualities.contains(quality))) {
+                return;
+              }
+              ref.read(playerProvider.notifier).setQuality(quality);
+            },
+          );
         },
       ),
     );
   }
 
   void _showAudioTrackPicker(BuildContext context) {
-    final playerState = ref.read(playerProvider);
-    final tracks = playerState.availableAudioTracks.isNotEmpty
-        ? playerState.availableAudioTracks
-        : [
-            const AudioTrack(
-              id: 'vi.1',
-              languageCode: 'vi',
-              displayName: 'Tiếng Việt [Lồng tiếng gốc]',
-              isDefault: true,
-            ),
-            const AudioTrack(
-              id: 'en.1',
-              languageCode: 'en',
-              displayName: 'English [Original]',
-              isDefault: false,
-            ),
-          ];
-
+    if (ref.read(playerProvider).availableAudioTracks.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Không có bản âm thanh khác')),
+      );
+      return;
+    }
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => AudioTrackSelectorSheet(
-        availableTracks: tracks,
-        selectedTrackId: playerState.selectedAudioTrack?.id,
-        onTrackSelected: (t) {
-          ref.read(playerProvider.notifier).setAudioTrack(t);
+      builder: (_) => Consumer(
+        builder: (_, ref, _) {
+          final (id, tracks, selected) = ref.watch(
+            playerProvider.select(
+              (s) => (
+                s.currentVideo?.id,
+                s.availableAudioTracks,
+                s.selectedAudioTrack?.id,
+              ),
+            ),
+          );
+          return AudioTrackSelectorSheet(
+            key: ValueKey((id, tracks)),
+            availableTracks: tracks,
+            selectedTrackId: selected,
+            onTrackSelected: (track) {
+              final current = ref.read(playerProvider);
+              if (id == null ||
+                  current.currentVideo?.id != id ||
+                  !current.availableAudioTracks.contains(track)) {
+                return;
+              }
+              ref.read(playerProvider.notifier).setAudioTrack(track);
+            },
+          );
         },
       ),
     );
@@ -164,15 +446,18 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => SleepTimerSheet(
-        onTimerSelected: (d) {
-          ref.read(playerProvider.notifier).setSleepTimer(d);
-        },
+      builder: (_) => Consumer(
+        builder: (_, ref, _) => SleepTimerSheet(
+          currentTimerDuration: ref.watch(sleepTimerPresetProvider),
+          onTimerSelected: (d) {
+            ref.read(playerProvider.notifier).setSleepTimer(d);
+          },
+        ),
       ),
     );
   }
 
-  void _showDownloadDialog(BuildContext context, dynamic video) async {
+  void _showDownloadDialog(BuildContext context, VideoItem video) async {
     final client = ref.read(innertubeClientProvider);
     try {
       final manifest = await client.getPlayerManifest(video.id);
@@ -184,19 +469,34 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
         builder: (_) => DownloadQualityDialog(
           manifest: manifest,
           videoTitle: video.title,
-          onSelectFormat: (format, isAudio) {
-            ref
-                .read(downloadsProvider.notifier)
-                .startDownload(
-                  video: video,
-                  format: format,
-                  isAudioOnly: isAudio,
-                );
+          onSelectFormat: (format, isAudio) async {
+            if (!context.mounted) return;
+            try {
+              await ref
+                  .read(downloadsProvider.notifier)
+                  .startDownload(
+                    video: video,
+                    format: format,
+                    isAudioOnly: isAudio,
+                  );
+            } catch (_) {
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Không thể bắt đầu tải xuống. Vui lòng thử lại.',
+                  ),
+                ),
+              );
+              return;
+            }
+            if (!context.mounted) return;
+            final label =
+                format.qualityLabel ??
+                '.${KtuberDownloaderService.resolveFileExtension(format, isAudioOnly: isAudio)}';
             ScaffoldMessenger.of(context).showSnackBar(
               SnackBar(
-                content: Text(
-                  'Bắt đầu tải ${video.title} (${format.qualityLabel ?? ""})',
-                ),
+                content: Text('Bắt đầu tải ${video.title} ($label)'),
                 backgroundColor: const Color(0xFF212121),
               ),
             );
@@ -216,9 +516,20 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
     BuildContext context,
     String? commentToken,
     int? count,
+    bool disabled,
   ) {
-    if (commentToken != null) {
-      ref.read(commentsProvider.notifier).loadInitialComments(commentToken);
+    if (!disabled && commentToken != null && commentToken.isNotEmpty) {
+      // Join a pending page for this video only. CommentsNotifier resets
+      // rows on a new token and drops late results from older generations.
+      final pending = ref.read(commentsProvider);
+      if (!pending.isLoading || pending.continuationToken != commentToken) {
+        final notifier = ref.read(commentsProvider.notifier);
+        if (pending.errorMessage != null &&
+            pending.continuationToken == commentToken) {
+          notifier.loadInitialComments(null);
+        }
+        notifier.loadInitialComments(commentToken);
+      }
     }
 
     showModalBottomSheet(
@@ -228,14 +539,25 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
       builder: (ctx) {
         return Consumer(
           builder: (context, ref, _) {
-            final commentsState = ref.watch(commentsProvider);
+            final loaded = ref.watch(commentsProvider);
+            final commentsState =
+                !disabled &&
+                    commentToken?.isNotEmpty == true &&
+                    loaded.continuationToken == commentToken
+                ? loaded
+                : const CommentsState();
             return CommentsBottomSheet(
-              commentCountText: count != null ? '$count' : '0',
+              commentCountText: count != null ? '$count' : '',
+              commentsDisabled: disabled,
               comments: commentsState.comments,
               isLoading: commentsState.isLoading,
-              onSortChanged: (_) {},
+              onSortChanged: null,
+              onLoadReplies: (token) =>
+                  ref.read(innertubeClientProvider).fetchComments(token),
               onLoadMore: () {
-                ref.read(commentsProvider.notifier).loadMore();
+                if (commentsState.continuationToken != null) {
+                  ref.read(commentsProvider.notifier).loadMore();
+                }
               },
               onTimestampTap: (d) {
                 ref.read(playerProvider.notifier).seek(d);
@@ -250,268 +572,322 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
 
   @override
   Widget build(BuildContext context) {
-    final playerService = ref.watch(playerServiceProvider);
-    final playerState = ref.watch(playerProvider);
-    final video = playerState.currentVideo;
-    final watchNext = playerState.watchNextData;
-    final videoController = playerService.videoController ?? _videoController;
-    final subscriptions = ref.watch(subscriptionsProvider);
+    // Watch ONLY low-frequency structural fields here. High-frequency position /
+    // buffer ticks are completely isolated inside _LivePlayerSeekBar & _LiveCaptionOverlay.
+    final isInPipMode = ref.watch(isInPipModeProvider);
+    if (isInPipMode) {
+      return ColoredBox(
+        key: const ValueKey('pip_full_bleed_surface'),
+        color: Colors.black,
+        child: SizedBox.expand(
+          child: _VideoPlayerViewport(
+            key: _viewportKey,
+            isFullscreen: true,
+            isPipMode: true,
+            isVisible: widget.isVisible,
+            onToggleFullscreen: _toggleFullscreen,
+            onCollapse: _handleCollapse,
+            onOptionsTap: () {},
+            onNext: () {},
+            onPrevious: () {},
+          ),
+        ),
+      );
+    }
+
+    final video = ref.watch(playerProvider.select((s) => s.currentVideo));
+    final watchNext = ref.watch(playerProvider.select((s) => s.watchNextData));
+
+    if (video != null && _lastVideoId != video.id) {
+      final previousId = _lastVideoId;
+      _lastVideoId = video.id;
+      if (previousId != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              _scrollController.hasClients &&
+              _scrollController.offset > 0) {
+            _scrollController.jumpTo(0);
+          }
+        });
+      }
+    }
+
+    final isLiked =
+        video != null &&
+        (_pendingLikes[video.id] ??
+            ref.watch(
+              userPlaylistsProvider.select(
+                (lists) => lists.any(
+                  (list) =>
+                      list.id == 'liked_videos' &&
+                      list.videoIds.contains(video.id),
+                ),
+              ),
+            ));
+
     final resolvedChannelId = watchNext?.channelId.isNotEmpty == true
         ? watchNext!.channelId
         : video?.channelId;
+
+    // Reads ONLY local subscribed IDs — never triggers subscriptionsProvider / getHomeFeed()!
     final isChannelSubscribed =
         resolvedChannelId != null &&
-        subscriptions.channels.any((c) => c.channelId == resolvedChannelId);
-
-    if (playerService.player != null &&
-        _videoController == null &&
-        playerService.videoController == null) {
-      try {
-        _videoController = VideoController(playerService.player!);
-      } catch (_) {}
-    }
-
-    final videoSurface = AspectRatio(
-      aspectRatio: 16 / 9,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (videoController != null)
-            Video(controller: videoController)
-          else
-            Container(color: Colors.black),
-          CaptionOverlay(
-            position: playerState.position,
-            lines: playerState.captionLines,
+        resolvedChannelId.isNotEmpty &&
+        ref.watch(
+          localSubscribedIdsProvider.select(
+            (ids) => ids.contains(resolvedChannelId),
           ),
-          PlayerControlsOverlay(
-            isPlaying: playerState.isPlaying,
-            isBuffering: playerState.isLoading,
-            position: playerState.position,
-            duration: playerState.duration,
-            bufferPosition: playerState.bufferPosition,
-            isFullscreen: _isFullscreen,
-            onPlayPause: () {
-              if (playerState.isPlaying) {
-                ref.read(playerProvider.notifier).pause();
-              } else {
-                ref.read(playerProvider.notifier).resume();
-              }
-            },
-            onSeek: (pos) {
-              ref.read(playerProvider.notifier).seek(pos);
-            },
-            onToggleFullscreen: _toggleFullscreen,
-            onCollapse: widget.onCollapse,
-            onOptionsTap: () => _showMoreOptions(context),
-            onNext: () {
-              if (watchNext != null && watchNext.relatedVideos.isNotEmpty) {
-                ref
-                    .read(playerProvider.notifier)
-                    .playVideo(watchNext.relatedVideos.first);
-              }
-            },
-            onPrevious: () {
-              ref.read(playerProvider.notifier).seek(Duration.zero);
-            },
-          ),
-        ],
-      ),
+        );
+
+    final videoSurface = _VideoPlayerViewport(
+      key: _viewportKey,
+      isFullscreen: _isFullscreen,
+      isVisible: widget.isVisible,
+      onToggleFullscreen: _toggleFullscreen,
+      onCollapse: _handleCollapse,
+      onOptionsTap: () => _showMoreOptions(context),
+      onNext: () {
+        final next = ref.read(playerProvider).watchNextData;
+        if (next != null && next.relatedVideos.isNotEmpty) {
+          ref.read(playerProvider.notifier).playVideo(next.relatedVideos.first);
+        }
+      },
+      onPrevious: () {
+        ref.read(playerProvider.notifier).seek(Duration.zero);
+      },
     );
 
     if (_isFullscreen) {
-      return Container(
-        color: Colors.black,
-        child: Center(child: videoSurface),
-      );
+      return Container(color: Colors.black, child: videoSurface);
     }
 
     return Container(
       color: const Color(0xFF0F0F0F),
       child: SafeArea(
-        child: Column(
+        child: _WatchBody(
+          viewport: videoSurface,
           children: [
-            videoSurface,
             if (video != null)
               Expanded(
-                child: ListView(
-                  padding: EdgeInsets.zero,
-                  children: [
+                child: CustomScrollView(
+                  controller: _scrollController,
+                  slivers: [
                     // Video Metadata & Action Buttons
-                    VideoMetadataSection(
-                      onChannelTap: () {
-                        final channelId =
-                            watchNext?.channelId.isNotEmpty == true
-                            ? watchNext!.channelId
-                            : video.channelId;
-                        if (channelId == null || channelId.isEmpty) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Không tìm thấy thông tin kênh'),
-                            ),
-                          );
-                          return;
-                        }
-                        Navigator.of(context).push(
-                          MaterialPageRoute(
-                            builder: (_) => ChannelScreen(channelId: channelId),
-                          ),
-                        );
-                      },
-                      title: watchNext?.title.isNotEmpty == true
-                          ? watchNext!.title
-                          : video.title,
-                      viewCountText: watchNext?.viewCount != null
-                          ? '${watchNext!.viewCount} lượt xem'
-                          : video.viewCount,
-                      publishDateText: watchNext?.publishDateText,
-                      description: watchNext?.description ?? '',
-                      channelTitle: watchNext?.channelTitle.isNotEmpty == true
-                          ? watchNext!.channelTitle
-                          : video.author,
-                      channelAvatarUrl: watchNext?.channelAvatarUrl,
-                      subscriberCountText: watchNext?.subscriberCountText,
-                      isSubscribed: isChannelSubscribed,
-                      isLiked: _isLiked,
-                      likeCount: 25000,
-                      onLike: () {
-                        setState(() => _isLiked = !_isLiked);
-                        ref
-                            .read(userPlaylistsProvider.notifier)
-                            .toggleVideoInPlaylist('liked_videos', video.id);
-                      },
-                      onDislike: () {},
-                      onShare: () async {
-                        try {
-                          await Clipboard.setData(
-                            ClipboardData(text: 'https://youtu.be/${video.id}'),
-                          );
-                          if (context.mounted) {
+                    SliverToBoxAdapter(
+                      child: VideoMetadataSection(
+                        onChannelTap: () {
+                          final channelId =
+                              watchNext?.channelId.isNotEmpty == true
+                              ? watchNext!.channelId
+                              : video.channelId;
+                          if (channelId == null || channelId.isEmpty) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
-                                content: Text('Đã sao chép liên kết video'),
+                                content: Text('Không tìm thấy thông tin kênh'),
                               ),
                             );
+                            return;
                           }
-                        } catch (_) {}
-                      },
-                      onSavePlaylist: () {
-                        showModalBottomSheet<void>(
-                          context: context,
-                          backgroundColor: Colors.transparent,
-                          isScrollControlled: true,
-                          builder: (_) =>
-                              SaveToPlaylistBottomSheet(videoId: video.id),
-                        );
-                      },
-                      onSubscribe: () {
-                        if (resolvedChannelId == null ||
-                            resolvedChannelId.isEmpty)
-                          return;
-                        final channelTitle =
-                            watchNext?.channelTitle.isNotEmpty == true
-                            ? watchNext!.channelTitle
-                            : (video.author.isNotEmpty
-                                  ? video.author
-                                  : 'Kênh YouTube');
-                        ref
-                            .read(subscriptionsProvider.notifier)
-                            .toggleSubscribe(
-                              SubscribedChannel(
-                                channelId: resolvedChannelId,
-                                title: channelTitle,
-                                avatarUrl: watchNext?.channelAvatarUrl,
-                              ),
-                            );
-                      },
-                      onBackgroundPlay: () {
-                        widget.onCollapse();
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Đang phát âm thanh dưới nền'),
-                            duration: Duration(seconds: 2),
-                          ),
-                        );
-                      },
-                      onPiP: () async {
-                        final pip = ref.read(pipControllerProvider);
-                        final entered = await pip.enterPipMode();
-                        if (!entered && context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Thiết bị không hỗ trợ PiP'),
+                          Navigator.of(context).push(
+                            MaterialPageRoute(
+                              builder: (_) =>
+                                  ChannelScreen(channelId: channelId),
                             ),
                           );
-                        }
-                      },
-                      onDownload: () => _showDownloadDialog(context, video),
+                        },
+                        title: watchNext?.title.isNotEmpty == true
+                            ? watchNext!.title
+                            : video.title,
+                        viewCountText: watchNext?.viewCount != null
+                            ? '${watchNext!.viewCount} lượt xem'
+                            : video.viewCount,
+                        publishDateText: watchNext?.publishDateText,
+                        description: watchNext?.description ?? '',
+                        channelTitle: watchNext?.channelTitle.isNotEmpty == true
+                            ? watchNext!.channelTitle
+                            : video.author,
+                        channelAvatarUrl: watchNext?.channelAvatarUrl,
+                        subscriberCountText: watchNext?.subscriberCountText,
+                        isSubscribed: isChannelSubscribed,
+                        isLiked: isLiked,
+                        onLike: () async {
+                          if (_pendingLikes.containsKey(video.id)) return;
+                          setState(() => _pendingLikes[video.id] = !isLiked);
+                          try {
+                            await ref
+                                .read(userPlaylistsProvider.notifier)
+                                .toggleVideoInPlaylist(
+                                  'liked_videos',
+                                  video.id,
+                                );
+                          } finally {
+                            if (mounted) {
+                              setState(() => _pendingLikes.remove(video.id));
+                            }
+                          }
+                        },
+                        onShare: () async {
+                          try {
+                            await Clipboard.setData(
+                              ClipboardData(
+                                text: 'https://youtu.be/${video.id}',
+                              ),
+                            );
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text('Đã sao chép liên kết video'),
+                                ),
+                              );
+                            }
+                          } catch (_) {}
+                        },
+                        onSavePlaylist: () {
+                          showModalBottomSheet<void>(
+                            context: context,
+                            backgroundColor: Colors.transparent,
+                            isScrollControlled: true,
+                            builder: (_) =>
+                                SaveToPlaylistBottomSheet(videoId: video.id),
+                          );
+                        },
+                        onSubscribe: () {
+                          if (resolvedChannelId == null ||
+                              resolvedChannelId.isEmpty) {
+                            return;
+                          }
+                          final channelTitle =
+                              watchNext?.channelTitle.isNotEmpty == true
+                              ? watchNext!.channelTitle
+                              : (video.author.isNotEmpty
+                                    ? video.author
+                                    : 'Kênh YouTube');
+                          ref
+                              .read(localSubscribedIdsProvider.notifier)
+                              .toggleSubscribe(
+                                SubscribedChannel(
+                                  channelId: resolvedChannelId,
+                                  title: channelTitle,
+                                  avatarUrl: watchNext?.channelAvatarUrl,
+                                ),
+                              );
+                        },
+                        onBackgroundPlay: () {
+                          _handleCollapse();
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Đang phát âm thanh dưới nền'),
+                              duration: Duration(seconds: 2),
+                            ),
+                          );
+                        },
+                        onPiP: () => _enterPip(context, ref),
+                        onSetSleepTimer: () => _showSleepTimerPicker(context),
+                        onDownload: () => _showDownloadDialog(context, video),
+                      ),
                     ),
 
                     // Comments Preview Card
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16.0,
-                        vertical: 8.0,
-                      ),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(12),
-                        onTap: () => _showCommentsSheet(
-                          context,
-                          watchNext?.commentContinuationToken,
-                          watchNext?.commentCount,
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16.0,
+                          vertical: 8.0,
                         ),
-                        child: Container(
-                          padding: const EdgeInsets.all(12),
-                          decoration: BoxDecoration(
-                            color: Colors.white10,
-                            borderRadius: BorderRadius.circular(12),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => _showCommentsSheet(
+                            context,
+                            watchNext?.commentContinuationToken,
+                            watchNext?.commentCount,
+                            watchNext?.commentsDisabled == true,
                           ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.comment_outlined,
-                                color: Colors.white70,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                watchNext?.commentCount != null
-                                    ? 'Bình luận • ${watchNext!.commentCount}'
-                                    : 'Bình luận',
-                                style: const TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
+                          child: Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF212121),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Column(
+                              children: [
+                                Row(
+                                  children: [
+                                    const Flexible(
+                                      flex: 2,
+                                      child: Text(
+                                        'Bình luận',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: Color(0xFFF1F1F1),
+                                          fontSize: 14,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        watchNext?.commentCount?.toString() ??
+                                            '',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Color(0xFFAAAAAA),
+                                          fontSize: 13,
+                                          fontFeatures: [
+                                            FontFeature.tabularFigures(),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                    const Icon(
+                                      Icons.keyboard_arrow_down_rounded,
+                                      color: Color(0xFFAAAAAA),
+                                      size: 22,
+                                    ),
+                                  ],
                                 ),
-                              ),
-                              const Spacer(),
-                              const Icon(
-                                Icons.chevron_right_rounded,
-                                color: Colors.white54,
-                                size: 20,
-                              ),
-                            ],
+                                if (watchNext != null &&
+                                    watchNext.videoId == video.id &&
+                                    !watchNext.commentsDisabled &&
+                                    watchNext
+                                            .commentContinuationToken
+                                            ?.isNotEmpty ==
+                                        true)
+                                  _CommentPreview(
+                                    token: watchNext.commentContinuationToken!,
+                                  ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
                     ),
 
-                    // Related Videos
+                    // Related Videos (virtualized SliverList, zero shrinkWrap!)
                     if (watchNext != null &&
                         watchNext.relatedVideos.isNotEmpty) ...[
-                      const Padding(
-                        padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
-                        child: Text(
-                          'Video đề xuất tiếp theo',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 15,
-                            fontWeight: FontWeight.bold,
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+                          child: Text(
+                            'Video đề xuất tiếp theo',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 15,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
                         ),
                       ),
-                      RelatedVideosList(
+                      RelatedVideosSliverList(
                         videos: watchNext.relatedVideos,
+                        onVideoPointerDown: (rel) {
+                          ref
+                              .read(playerProvider.notifier)
+                              .prefetchPointerDown(rel.id);
+                        },
                         onVideoTap: (rel) {
                           ref.read(playerProvider.notifier).playVideo(rel);
                         },
@@ -523,6 +899,380 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
           ],
         ),
       ),
+    );
+  }
+}
+
+// Scaffold already deducts the keyboard. The media size alone would let a
+// non-flex viewport overflow this column when the landscape IME is visible.
+class _WatchBody extends StatelessWidget {
+  const _WatchBody({required this.viewport, required this.children});
+  final Widget viewport;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (_, bounds) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: bounds.maxHeight),
+          child: viewport,
+        ),
+        ...children,
+      ],
+    ),
+  );
+}
+
+/// Only use already loaded data for this video's token. Do not fetch a
+/// comments page or surface a previous video's preview on player startup.
+class _CommentPreview extends ConsumerWidget {
+  final String token;
+  const _CommentPreview({required this.token});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final preview = ref.watch(
+      commentsProvider.select((state) {
+        if (state.continuationToken != token ||
+            state.isLoading ||
+            state.errorMessage != null ||
+            state.comments.isEmpty) {
+          return null;
+        }
+        return state.comments.first;
+      }),
+    );
+    if (preview == null) return const SizedBox.shrink();
+    final avatar = preview.authorAvatarUrl;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 12,
+            backgroundColor: const Color(0xFF393939),
+            foregroundImage: avatar != null && avatar.isNotEmpty
+                ? CachedNetworkImageProvider(avatar)
+                : null,
+            child: const Icon(
+              Icons.person_outline,
+              size: 16,
+              color: Colors.white70,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              preview.text,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: Color(0xFFF1F1F1),
+                fontSize: 13,
+                height: 1.3,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VideoPlayerViewport extends ConsumerWidget {
+  final bool isFullscreen;
+  final bool isPipMode;
+  final bool isVisible;
+  final VoidCallback onToggleFullscreen;
+  final VoidCallback onCollapse;
+  final VoidCallback onOptionsTap;
+  final VoidCallback onNext;
+  final VoidCallback onPrevious;
+
+  const _VideoPlayerViewport({
+    super.key,
+    required this.isFullscreen,
+    this.isPipMode = false,
+    required this.isVisible,
+    required this.onToggleFullscreen,
+    required this.onCollapse,
+    required this.onOptionsTap,
+    required this.onNext,
+    required this.onPrevious,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final videoWidth = ref.watch(playerProvider.select((s) => s.videoWidth));
+    final videoHeight = ref.watch(playerProvider.select((s) => s.videoHeight));
+    final videoAspect = (videoWidth > 0 && videoHeight > 0)
+        ? (videoWidth / videoHeight).clamp(0.25, 4.0)
+        : 16 / 9;
+
+    if (isPipMode) {
+      return SizedBox.expand(
+        child: _VideoTextureSurface(
+          videoAspect: videoAspect,
+          isVisible: isVisible,
+        ),
+      );
+    }
+
+    final stack = Stack(
+      fit: StackFit.expand,
+      children: [
+        _VideoTextureSurface(videoAspect: videoAspect, isVisible: isVisible),
+        _ConnectedPlayerControlsOverlay(
+          isFullscreen: isFullscreen,
+          isVisible: isVisible,
+          onToggleFullscreen: onToggleFullscreen,
+          onCollapse: onCollapse,
+          onOptionsTap: onOptionsTap,
+          onNext: onNext,
+          onPrevious: onPrevious,
+        ),
+      ],
+    );
+
+    if (isFullscreen) {
+      // Fill the full viewport so controls never overflow on vertical/narrow videos,
+      // while _VideoTextureSurface centers AspectRatio(videoAspect) internally.
+      return SizedBox.expand(child: stack);
+    }
+
+    final maxPortraitHeight = MediaQuery.sizeOf(context).height * 0.65;
+    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: maxPortraitHeight),
+      child: AspectRatio(aspectRatio: 16 / 9, child: stack),
+    );
+  }
+}
+
+/// Renders Flutter [Texture] directly over Media3's SurfaceProducer, with a
+/// thumbnail poster that smoothly fades out (~100 ms) ONLY once
+/// [isFirstFrameRendered] becomes true (eliminates startup black flash).
+class _VideoTextureSurface extends ConsumerWidget {
+  final double videoAspect;
+  final bool isVisible;
+
+  const _VideoTextureSurface({
+    required this.videoAspect,
+    required this.isVisible,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final textureId = ref.watch(playerProvider.select((s) => s.textureId));
+    final isFirstFrameRendered = ref.watch(
+      playerProvider.select((s) => s.isFirstFrameRendered),
+    );
+    final thumbnailUrl = ref.watch(
+      playerProvider.select((s) => s.currentVideo?.thumbnailUrl ?? ''),
+    );
+    final showTexture = isVisible && textureId != null;
+    final ready = textureId != null && isFirstFrameRendered;
+
+    return ColoredBox(
+      color: Colors.black,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (showTexture)
+            Center(
+              child: AspectRatio(
+                aspectRatio: videoAspect,
+                child: Texture(textureId: textureId),
+              ),
+            ),
+          IgnorePointer(
+            child: AnimatedOpacity(
+              key: const ValueKey('video_poster_overlay'),
+              // The texture is reused across videos. Cover it immediately,
+              // even while the thumbnail is loading; only fade on reveal.
+              opacity: ready ? 0.0 : 1.0,
+              duration: ready
+                  ? const Duration(milliseconds: 100)
+                  : Duration.zero,
+              child: ColoredBox(
+                color: Colors.black,
+                child: thumbnailUrl.isNotEmpty
+                    ? CachedNetworkImage(
+                        imageUrl: thumbnailUrl,
+                        fit: BoxFit.cover,
+                        errorWidget: (context, url, error) =>
+                            const SizedBox.shrink(),
+                      )
+                    : null,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Isolates caption rendering so position ticks rebuild captions ONLY when
+/// visible AND caption lines are actually loaded.
+class _LiveCaptionOverlay extends ConsumerWidget {
+  final bool isVisible;
+
+  final bool controlsVisible;
+
+  const _LiveCaptionOverlay({
+    required this.isVisible,
+    required this.controlsVisible,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!isVisible) return const SizedBox.shrink();
+    final lines = ref.watch(playerProvider.select((s) => s.captionLines));
+    if (lines.isEmpty) return const SizedBox.shrink();
+
+    final position = ref.watch(playerProvider.select((s) => s.position));
+    return CaptionOverlay(
+      position: position,
+      lines: lines,
+      controlsVisible: controlsVisible,
+    );
+  }
+}
+
+/// Isolates high-frequency position / bufferPosition updates exclusively to
+/// [PlayerSeekBar], and suspends subscriptions when offstage.
+class _LivePlayerSeekBar extends ConsumerWidget {
+  final bool isVisible;
+  final ValueChanged<Duration> onSeek;
+
+  const _LivePlayerSeekBar({required this.isVisible, required this.onSeek});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!isVisible) return const SizedBox.shrink();
+
+    final position = ref.watch(playerProvider.select((s) => s.position));
+    final duration = ref.watch(playerProvider.select((s) => s.duration));
+    final bufferPosition = ref.watch(
+      playerProvider.select((s) => s.bufferPosition),
+    );
+
+    return PlayerSeekBar(
+      position: position,
+      duration: duration,
+      bufferPosition: bufferPosition,
+      onSeek: onSeek,
+    );
+  }
+}
+
+/// Watches only low-frequency transport state, never rebuilding on
+/// 250ms progress ticks.
+class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
+  final bool isFullscreen;
+  final bool isVisible;
+  final VoidCallback onToggleFullscreen;
+  final VoidCallback onCollapse;
+  final VoidCallback onOptionsTap;
+  final VoidCallback onNext;
+  final VoidCallback onPrevious;
+
+  const _ConnectedPlayerControlsOverlay({
+    required this.isFullscreen,
+    required this.isVisible,
+    required this.onToggleFullscreen,
+    required this.onCollapse,
+    required this.onOptionsTap,
+    required this.onNext,
+    required this.onPrevious,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isPlaying = ref.watch(playerProvider.select((s) => s.isPlaying));
+    final isBuffering = ref.watch(playerProvider.select((s) => s.isLoading));
+    final hasError = ref.watch(
+      playerProvider.select((s) => s.status == PlaybackStatus.error),
+    );
+    final errorMessage = ref.watch(
+      playerProvider.select((s) => s.errorMessage),
+    );
+
+    final videoId = ref.watch(playerProvider.select((s) => s.currentVideo?.id));
+    final captionsEnabled = ref.watch(
+      playerProvider.select((s) => s.selectedCaptionTrack != null),
+    );
+    final captionsAvailable = ref.watch(
+      playerProvider.select((s) => s.captionTracks.isNotEmpty),
+    );
+    final hasNext = ref.watch(
+      playerProvider.select(
+        (s) => s.watchNextData?.relatedVideos.isNotEmpty == true,
+      ),
+    );
+    final isLooping = ref.watch(playerProvider.select((s) => s.isLooping));
+
+    return PlayerControlsOverlay(
+      key: ValueKey((videoId, isVisible)),
+      captionsBuilder: (visible) =>
+          _LiveCaptionOverlay(isVisible: isVisible, controlsVisible: visible),
+      captionsEnabled: captionsEnabled,
+      onCaptions: !captionsAvailable && !captionsEnabled
+          ? null
+          : () {
+              final state = ref.read(playerProvider);
+              final tracks = state.captionTracks;
+              final selected = state.selectedCaptionTrack;
+              if (selected == null && tracks.isEmpty) return;
+              final target = selected == null
+                  ? tracks.firstWhere(
+                      (t) => t.isDefault,
+                      orElse: () => tracks.first,
+                    )
+                  : null;
+              ref.read(playerProvider.notifier).selectCaptionTrack(target);
+            },
+      onPip: () => _enterPip(context, ref),
+      // PlayerNotifier auto-advances with a queue unless looping. No independent
+      // autoplay preference exists; expose the real state, not a dummy switch.
+      autoNextAvailable: hasNext && !isLooping,
+      isPlaying: isPlaying,
+      isBuffering: isBuffering,
+      hasError: hasError,
+      errorMessage: errorMessage,
+      onRetry: () {
+        ref.read(playerProvider.notifier).retryCurrentVideo();
+      },
+      position: Duration.zero,
+      duration: Duration.zero,
+      bufferPosition: Duration.zero,
+      isFullscreen: isFullscreen,
+      doubleTapSeekSeconds: ref.watch(
+        settingsProvider.select((s) => s.doubleTapSeekSeconds),
+      ),
+      readPosition: () => ref.read(playerProvider).position,
+      readDuration: () => ref.read(playerProvider).duration,
+      seekBar: _LivePlayerSeekBar(
+        isVisible: isVisible,
+        onSeek: (pos) => ref.read(playerProvider.notifier).seek(pos),
+      ),
+      onPlayPause: () {
+        if (ref.read(playerProvider).isPlaying) {
+          ref.read(playerProvider.notifier).pause();
+        } else {
+          ref.read(playerProvider.notifier).resume();
+        }
+      },
+      onSeek: (pos) {
+        ref.read(playerProvider.notifier).seek(pos);
+      },
+      onToggleFullscreen: onToggleFullscreen,
+      onCollapse: onCollapse,
+      onOptionsTap: onOptionsTap,
+      onNext: hasNext ? onNext : null,
+      onPrevious: onPrevious,
     );
   }
 }
