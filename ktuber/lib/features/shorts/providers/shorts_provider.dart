@@ -114,8 +114,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
 
   String? _loadedVideoId;
   int _playGeneration = 0;
-  int? _preparedForCurrentIndex;
-  String? _preparedForCurrentVideoId;
+  ({int index, String videoId, Object request})? _preparedForCurrent;
   int? _activatingGeneration;
   String? _pendingStandbyVideoId;
   int? _pendingStandbyTextureId;
@@ -130,8 +129,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
       (raw != null && raw >= 0) ? raw : null;
 
   void _clearPreparedTracking({bool clearService = true}) {
-    _preparedForCurrentIndex = null;
-    _preparedForCurrentVideoId = null;
+    _preparedForCurrent = null;
     _pendingStandbyVideoId = null;
     _pendingStandbyTextureId = null;
     if (clearService) {
@@ -470,9 +468,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         continuationToken: merged.continuationToken,
         clearContinuation: merged.continuationToken == null,
       );
-      if (state.isActive && state.isFirstFrameRendered) {
-        _maybePrepareAndPreloadUpcoming();
-      }
+      _maybePrepareAndPreloadUpcoming();
     } catch (_) {
       if (mounted && generation == _feedGeneration) {
         state = state.copyWith(loadingMore: false, pageFailed: true);
@@ -904,38 +900,44 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     }
     if (!state.isFirstFrameRendered) return;
     final idx = state.currentIndex;
-    if (idx < 0 || idx >= state.items.length) return;
+    if (idx < 0 || idx + 1 >= state.items.length) return;
     final currentItem = state.items[idx];
     if (state.activeVideoId != currentItem.videoId) return;
-    if (_preparedForCurrentIndex == idx &&
-        _preparedForCurrentVideoId == currentItem.videoId) {
+    if (_preparedForCurrent?.index == idx &&
+        _preparedForCurrent?.videoId == currentItem.videoId) {
+      return;
+    }
+    final nextItem = state.items[idx + 1];
+    if (nextItem.videoId.trim().isEmpty ||
+        nextItem.videoId == currentItem.videoId) {
       return;
     }
 
-    _preparedForCurrentIndex = idx;
-    _preparedForCurrentVideoId = currentItem.videoId;
-
-    // 1. Pre-decode Frame 0 of currentIndex + 1 on the standby Shorts ExoPlayer.
-    if (idx + 1 < state.items.length) {
-      final nextItem = state.items[idx + 1];
-      if (nextItem.videoId.isNotEmpty &&
-          nextItem.videoId != currentItem.videoId) {
-        unawaited(
-          _playerService
-              .prepareNextShort(
-                videoId: nextItem.videoId,
-                title: nextItem.title,
-                author: nextItem.channelTitle,
-                thumbnailUrl: nextItem.thumbnailUrl,
-                preferVietnameseAudio: preferVietnamese?.call() ?? true,
-              )
-              .catchError((_) => null),
-        );
-      }
-    }
-
-    // 2. Ensure manifest + full Seg0 in SimpleCache for [index + 1, index + 2].
+    final request = Object();
+    _preparedForCurrent = (
+      index: idx,
+      videoId: currentItem.videoId,
+      request: request,
+    );
+    unawaited(_prepareStandby(nextItem, request));
+    // Cache the manifests and segment heads for the next two Shorts.
     _preloadUpcoming(idx);
+  }
+
+  Future<void> _prepareStandby(ShortsItem item, Object request) async {
+    try {
+      final result = await _playerService.prepareNextShort(
+        videoId: item.videoId,
+        title: item.title,
+        author: item.channelTitle,
+        thumbnailUrl: item.thumbnailUrl,
+        preferVietnameseAudio: preferVietnamese?.call() ?? true,
+      );
+      if (result?.videoId == item.videoId) return;
+    } catch (_) {
+      // A later playback or pagination event can retry standby preparation.
+    }
+    if (_preparedForCurrent?.request == request) _preparedForCurrent = null;
   }
 
   void _preloadUpcoming(int index) {

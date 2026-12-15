@@ -2,6 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../../core/innertube/models/video_item.dart';
+import '../../../../core/player/viewport_idle_prefetcher.dart';
 import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
 import 'queue_bottom_sheet.dart';
@@ -284,11 +285,13 @@ class RelatedVideosList extends StatelessWidget {
   final bool loading;
   final String? error;
   final Widget? header;
+  final bool prefetchVisible;
   const RelatedVideosList({
     this.onMore,
     this.loading = false,
     this.error,
     this.header,
+    this.prefetchVisible = false,
     super.key,
     required this.videos,
     required this.onVideoTap,
@@ -317,13 +320,16 @@ class RelatedVideosList extends StatelessWidget {
             return PageFooter(loading: loading, error: error, onMore: onMore!);
           }
           final item = videos[index];
-          return RelatedVideoTile(
+          final row = RelatedVideoTile(
             item: item,
             onTap: () => onVideoTap(item),
             onPointerDown: onVideoPointerDown == null
                 ? null
                 : () => onVideoPointerDown!(item),
           );
+          return prefetchVisible
+              ? ViewportPrefetchVideo(video: item, child: row)
+              : row;
         },
       ),
     );

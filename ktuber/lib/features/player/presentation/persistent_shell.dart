@@ -160,7 +160,7 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
       key: ValueKey('shell_tab_$index'),
       offstage: !active,
       child: TickerMode(
-        enabled: interactive,
+        enabled: interactive && ModalRoute.isCurrentOf(context) != false,
         child: ExcludeFocus(
           excluding: !interactive,
           child: ExcludeSemantics(

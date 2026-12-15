@@ -163,7 +163,7 @@ void main() {
         requests.add((path, input));
         return switch (input) {
           'FEwhat_to_watch' => homeNudge,
-          'thịnh hành việt nam' => append([
+          'video nổi bật việt nam hôm nay' => append([
             video('a'),
             reel,
             shortsGrid([shortLockup, cursor('shelf-only')]),
@@ -210,7 +210,7 @@ void main() {
       expect(feed.state.continuationToken, 'ktuber:home-search:1:seed-1-page');
       expect(requests, [
         ('browse', 'FEwhat_to_watch'),
-        ('search', 'thịnh hành việt nam'),
+        ('search', 'video nổi bật việt nam hôm nay'),
         ('search', 'opaque%3D'),
         ('search', 'nhạc trẻ việt nam mới nhất'),
       ]);
@@ -232,7 +232,7 @@ void main() {
     }
     expect(page.continuationToken, isNull);
     expect(queries, [
-      'thịnh hành việt nam',
+      'video nổi bật việt nam hôm nay',
       'nhạc trẻ việt nam mới nhất',
       'giải trí hài hước việt nam',
       'tin tức mới nhất hôm nay',
@@ -249,7 +249,7 @@ void main() {
       final client = clientWith((path, body) {
         if (path == 'browse') return homeNudge;
         expect(path, 'search');
-        if (body['query'] == 'thịnh hành việt nam') {
+        if (body['query'] == 'video nổi bật việt nam hôm nay') {
           return append([video('home')]);
         }
         if (body['query'] == 'nhạc trẻ việt nam mới nhất') {
@@ -495,6 +495,9 @@ void main() {
           expect(query, isNotEmpty);
           if (tab == TrendingTab.now) {
             expect(query, contains(regions[country]!.name));
+            if (country == 'VN') {
+              expect(query, 'video nổi bật việt nam hôm nay');
+            }
           }
           expect(queries.add(query), isTrue);
           return append([video('first'), cursor('regional%3D')]);

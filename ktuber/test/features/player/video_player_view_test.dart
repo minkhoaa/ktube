@@ -104,6 +104,10 @@ class _Player extends StateNotifier<KtuberPlayerState>
     state = state.copyWith(isOffline: true, isAudioOnlyMode: audioOnly);
   }
 
+  void setTelemetry(Map<String, dynamic> telemetry) {
+    state = state.copyWith(lastTelemetry: telemetry);
+  }
+
   int retries = 0;
   final seeks = <Duration>[];
 
@@ -230,6 +234,56 @@ Future<void> _watch(
 }
 
 void main() {
+  testWidgets('Stats for Nerds shows P0-A timings, clients and standby mode', (
+    tester,
+  ) async {
+    final player = _Player()..setTelemetry({
+      'ttffMs': 202,
+      'visitorDataWaitMs': 23,
+      'decoderInitDurationMs': 45,
+      'attemptedClients': ['IOS', 'ANDROID_VR'],
+      'preDecodedHit': true,
+      'standbyBufferingHit': true,
+      'retryCount': 2,
+      'recovered403': true,
+    });
+    await _watch(tester, player);
+    await tester.tap(find.byTooltip('Cài đặt'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Thống kê tốc độ (TTFF)'));
+    await tester.pumpAndSettle();
+    for (final text in [
+      '202 ms',
+      'Chờ Visitor Data',
+      '23 ms',
+      'Khởi tạo bộ giải mã',
+      '45 ms',
+      'Các client đã thử',
+      'IOS, ANDROID_VR',
+      'Standby Hit',
+      'Pre-decoded',
+      'Số lần thử lại',
+      '2',
+      'Khôi phục lỗi 403',
+      'Có',
+    ]) {
+      expect(find.text(text), findsOneWidget);
+    }
+
+    player.setTelemetry({
+      'visitorDataWaitMs': 0,
+      'retryCount': 0,
+      'recovered403': false,
+      'standbyBufferingHit': true,
+    });
+    await tester.pump();
+    expect(find.text('Standby Buffering'), findsOneWidget);
+    expect(find.text('Pre-decoded'), findsNothing);
+    expect(find.text('Chờ Visitor Data'), findsNothing);
+    expect(find.text('Số lần thử lại'), findsNothing);
+    expect(find.text('Khôi phục lỗi 403'), findsNothing);
+  });
+
   testWidgets('offline Watch hides online sections even with stale Watch data', (tester) async {
     final player = _Player()..showVideo(_clip, chat: 'stale')..setOffline();
     await _watch(tester, player);

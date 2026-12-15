@@ -11,6 +11,7 @@ import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/core/player/android_media3_backend.dart';
 import 'package:ktuber/core/player/ktuber_player_backend.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
+import 'package:ktuber/core/player/playback_queue.dart';
 import 'package:ktuber/core/player/pip_controller.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
@@ -713,8 +714,58 @@ void main() {
   });
 
   group('Wave 4B Lever #1 — PlayerNotifier Auto-Next Preload After Frame 1', () {
+    test('preloads the playlist successor first without advancing the queue', () async {
+      final backend = _TwoPlayerFakeBackend();
+      final related = Completer<WatchNextResponse>();
+      final client = _Wave4BFakeClient(
+        watchNextHandler: (id) => id == 'vid_0'
+            ? related.future
+            : Future.value(WatchNextResponse(
+                videoId: id,
+                title: '',
+                description: '',
+                channelId: '',
+                channelTitle: '',
+              )),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          playerServiceProvider.overrideWithValue(
+            KtuberPlayerService(backend: backend),
+          ),
+          innertubeClientProvider.overrideWithValue(client),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(playerProvider.notifier);
+      await notifier.playPlaylist([feedVideos[0], feedVideos[4]]);
+      related.complete(WatchNextResponse(
+        videoId: 'vid_0',
+        title: '',
+        description: '',
+        channelId: '',
+        channelTitle: '',
+        relatedVideos: [feedVideos[1], feedVideos[4], feedVideos[2]],
+      ));
+      await Future<void>.delayed(Duration.zero);
+      backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
+        'videoId': 'vid_0',
+        'width': 1920,
+        'height': 1080,
+      });
+      await Future<void>.delayed(Duration.zero);
+
+      expect(backend.watchPrefetchCalls.single.videoIds, ['vid_4', 'vid_1']);
+      expect(backend.watchPrefetchCalls.single.precacheFirst, isTrue);
+      expect(container.read(playbackQueueProvider).currentIndex, 0);
+      notifier.handlePlaybackCompleted();
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(playerProvider).currentVideo?.id, 'vid_4');
+      expect(container.read(playbackQueueProvider).currentIndex, 1);
+    });
+
     test(
-      'prefetches relatedVideos.first ONLY AFTER isFirstFrameRendered == true (watchNext first, then firstFrame)',
+      'prefetches the first two distinct related videos after the first frame',
       () async {
         final backend = _TwoPlayerFakeBackend();
         final service = KtuberPlayerService(backend: backend);
@@ -726,7 +777,13 @@ void main() {
               description: '',
               channelId: 'UC_0',
               channelTitle: 'Channel 0',
-              relatedVideos: [feedVideos[1], feedVideos[2]],
+              relatedVideos: [
+                feedVideos[0],
+                feedVideos[1],
+                feedVideos[1],
+                feedVideos[2],
+                feedVideos[3],
+              ],
             ),
           },
         );
@@ -754,7 +811,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // Frame 1 arrives -> triggers prefetchWatchCandidates([vid_1], precacheFirst: true) ONCE!
+        // The first frame enables prefetch for the top two distinct candidates.
         backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
           'videoId': 'vid_0',
           'width': 1920,
@@ -763,7 +820,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
 
         expect(backend.watchPrefetchCalls, hasLength(1));
-        expect(backend.watchPrefetchCalls.single.videoIds, ['vid_1']);
+        expect(backend.watchPrefetchCalls.single.videoIds, ['vid_1', 'vid_2']);
         expect(backend.watchPrefetchCalls.single.precacheFirst, isTrue);
 
         // Subsequent progress ticks & pause/resume MUST NOT re-trigger prefetch!
@@ -780,7 +837,7 @@ void main() {
     );
 
     test(
-      'prefetches relatedVideos.first when firstFrame arrives BEFORE watchNextData and skips self videoId',
+      'prefetches related videos when Watch Next arrives after the first frame',
       () async {
         final backend = _TwoPlayerFakeBackend();
         final service = KtuberPlayerService(backend: backend);
@@ -823,7 +880,7 @@ void main() {
         await Future<void>.delayed(Duration.zero);
 
         expect(backend.watchPrefetchCalls, hasLength(1));
-        expect(backend.watchPrefetchCalls.single.videoIds, ['vid_2']);
+        expect(backend.watchPrefetchCalls.single.videoIds, ['vid_2', 'vid_3']);
         expect(backend.watchPrefetchCalls.single.precacheFirst, isTrue);
       },
     );
@@ -982,6 +1039,49 @@ void main() {
   });
 
   group('Wave 4B Lever #3 — Shorts 2-Player Instant Swipe Pool', () {
+    test('pagination prepares standby at the end and can retry a failure', () async {
+      final nextPage = Completer<PagedResult<ShortsItem>>();
+      final backend = _TwoPlayerFakeBackend()..failNextPrepare = true;
+      final client = _Wave4BFakeClient(
+        shortsPageHandler: (token) async => switch (token) {
+          null => PagedResult(items: [shortItems[0]], continuationToken: 'next'),
+          'next' => nextPage.future,
+          _ => PagedResult(items: [shortItems[3]]),
+        },
+      );
+      final container = ProviderContainer(
+        overrides: [
+          playerServiceProvider.overrideWithValue(
+            KtuberPlayerService(backend: backend),
+          ),
+          innertubeClientProvider.overrideWithValue(client),
+        ],
+      );
+      addTearDown(container.dispose);
+      final notifier = container.read(shortsProvider.notifier);
+      await notifier.activateAndLoad(isActive: true);
+      backend.emit(KtuberPlayerBackend.shortsSlot, 'firstFrame', {
+        'videoId': 's_1',
+        'textureId': 202,
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(shortsProvider).isFirstFrameRendered, isTrue);
+      expect(backend.preparedShorts, isEmpty);
+
+      nextPage.complete(
+        PagedResult(items: shortItems.sublist(1, 3), continuationToken: 'more'),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(backend.preparedShorts, ['s_2']);
+      expect(backend.preloadedShorts, [
+        ['s_2', 's_3'],
+      ]);
+
+      await notifier.loadMore();
+      expect(backend.preparedShorts, ['s_2', 's_2']);
+      expect(backend.standbyVideoId, 's_2');
+    });
+
     test(
       'ShortsNotifier prepares next Short only after Frame 1, swaps textureId & Frame 0 immediately on preDecodedHit, and falls back smoothly on miss',
       () async {
@@ -1550,6 +1650,7 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
 
   bool throwOnWatchPrefetch = false;
   bool watchPrefetchReturnValue = true;
+  bool failNextPrepare = false;
   final Future<PlayVideoResult?> Function(String videoId)? onActivateOverride;
 
   int activeShortsTextureId = 202;
@@ -1624,6 +1725,10 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
     bool preferVietnameseAudio = true,
   }) async {
     preparedShorts.add(videoId);
+    if (failNextPrepare) {
+      failNextPrepare = false;
+      return null;
+    }
     standbyVideoId = videoId;
     return PreparedShortResult(
       textureId: standbyShortsTextureId,
@@ -1755,16 +1860,20 @@ class _Wave4BFakeClient extends InnertubeClient {
   final List<ShortsItem> shorts;
   final Map<String, WatchNextResponse> watchNextByVideoId;
   final Future<WatchNextResponse> Function(String videoId)? watchNextHandler;
+  final Future<PagedResult<ShortsItem>> Function(String? token)? shortsPageHandler;
 
   _Wave4BFakeClient({
     this.shorts = const [],
     this.watchNextByVideoId = const {},
     this.watchNextHandler,
+    this.shortsPageHandler,
   });
 
   @override
-  Future<PagedResult<ShortsItem>> fetchShortsFeed({String? continuation}) async =>
-      PagedResult(items: shorts);
+  Future<PagedResult<ShortsItem>> fetchShortsFeed({String? continuation}) async {
+    final handler = shortsPageHandler;
+    return handler == null ? PagedResult(items: shorts) : handler(continuation);
+  }
 
   @override
   Future<WatchNextResponse> fetchWatchNext(String videoId) async {

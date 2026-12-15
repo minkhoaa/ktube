@@ -223,9 +223,18 @@ class PlaybackQueueNotifier extends StateNotifier<PlaybackQueueState> {
     return state.current;
   }
 
-  QueueEntry? nextEntry() => state.hasNext
-      ? jumpTo((state.currentIndex + 1) % state.items.length)
-      : null;
+  int? get _nextIndex =>
+      state.hasNext ? (state.currentIndex + 1) % state.items.length : null;
+
+  QueueEntry? peekNextEntry() {
+    final index = _nextIndex;
+    return index == null ? null : state.items[index];
+  }
+
+  QueueEntry? nextEntry() {
+    final index = _nextIndex;
+    return index == null ? null : jumpTo(index);
+  }
 
   QueueEntry? previousEntry() {
     if (state.currentIndex > 0) return jumpTo(state.currentIndex - 1);

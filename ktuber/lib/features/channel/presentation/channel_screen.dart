@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/player/viewport_idle_prefetcher.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/innertube/models/channel_detail.dart';
@@ -164,7 +165,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
       ChannelTab.shorts => channel.shortsVideos,
       _ => channel.uploadVideos,
     };
-    if (page == null || videos.isEmpty && more == null && sort == null) {
+    if (videos.isEmpty && (page == null || more == null && sort == null)) {
       return ChannelVideosTab(
         videos: videos,
         onVideoTap: play,
@@ -175,7 +176,8 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
       videos: videos,
       onVideoTap: play,
       onVideoPointerDown: warm,
-      header: sort,
+      header: page == null ? null : sort,
+      prefetchVisible: tab == ChannelTab.videos,
       onMore: more,
       loading: loading,
       error: error,
@@ -243,254 +245,260 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
         ),
         body: SafeArea(
           top: false,
-          child: NestedScrollView(
-            headerSliverBuilder: (context, innerBoxIsScrolled) {
-              return [
-                if (effectiveChannel.bannerUrl?.isNotEmpty == true)
-                  SliverToBoxAdapter(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: AspectRatio(
-                          aspectRatio: 6,
-                          child: CachedNetworkImage(
-                            imageUrl: effectiveChannel.bannerUrl!,
-                            fit: BoxFit.cover,
-                            placeholder: (_, _) =>
-                                const ColoredBox(color: Color(0xff212121)),
-                            errorWidget: (_, _, _) =>
-                                const ColoredBox(color: Color(0xff212121)),
+          child: ViewportPrefetch(
+            tabIndex: ChannelTab.videos.index,
+            child: NestedScrollView(
+              headerSliverBuilder: (context, innerBoxIsScrolled) {
+                return [
+                  if (effectiveChannel.bannerUrl?.isNotEmpty == true)
+                    SliverToBoxAdapter(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(12),
+                          child: AspectRatio(
+                            aspectRatio: 6,
+                            child: CachedNetworkImage(
+                              imageUrl: effectiveChannel.bannerUrl!,
+                              fit: BoxFit.cover,
+                              placeholder: (_, _) =>
+                                  const ColoredBox(color: Color(0xff212121)),
+                              errorWidget: (_, _, _) =>
+                                  const ColoredBox(color: Color(0xff212121)),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16.0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            CircleAvatar(
-                              radius: 36,
-                              backgroundColor: Colors.white12,
-                              foregroundImage:
-                                  effectiveChannel.avatarUrl?.isNotEmpty == true
-                                  ? CachedNetworkImageProvider(
-                                      effectiveChannel.avatarUrl!,
-                                    )
-                                  : null,
-                              onForegroundImageError:
-                                  effectiveChannel.avatarUrl?.isNotEmpty == true
-                                  ? (_, _) {}
-                                  : null,
-                              child: const Icon(
-                                Icons.person,
-                                color: Colors.white70,
-                                size: 32,
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16.0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              CircleAvatar(
+                                radius: 36,
+                                backgroundColor: Colors.white12,
+                                foregroundImage:
+                                    effectiveChannel.avatarUrl?.isNotEmpty ==
+                                        true
+                                    ? CachedNetworkImageProvider(
+                                        effectiveChannel.avatarUrl!,
+                                      )
+                                    : null,
+                                onForegroundImageError:
+                                    effectiveChannel.avatarUrl?.isNotEmpty ==
+                                        true
+                                    ? (_, _) {}
+                                    : null,
+                                child: const Icon(
+                                  Icons.person,
+                                  color: Colors.white70,
+                                  size: 32,
+                                ),
                               ),
-                            ),
-                            const SizedBox(width: 16),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    effectiveChannel.title,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 22,
-                                      fontWeight: FontWeight.bold,
+                              const SizedBox(width: 16),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      effectiveChannel.title,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 22,
+                                        fontWeight: FontWeight.bold,
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  DefaultTextStyle(
-                                    style: const TextStyle(
-                                      color: Color(0xffaaaaaa),
-                                      fontSize: 12.5,
-                                    ),
-                                    child: Wrap(
-                                      spacing: 5,
-                                      runSpacing: 2,
-                                      children: [
-                                        if (effectiveChannel.channelId
-                                            .startsWith('@'))
-                                          Text(effectiveChannel.channelId),
-                                        if (effectiveChannel
-                                                .subscriberCountText
-                                                ?.isNotEmpty ==
-                                            true)
-                                          Text(
-                                            effectiveChannel
-                                                .subscriberCountText!,
-                                          ),
-                                        if (effectiveChannel
-                                                .videosCountText
-                                                ?.isNotEmpty ==
-                                            true) ...[
+                                    const SizedBox(height: 4),
+                                    DefaultTextStyle(
+                                      style: const TextStyle(
+                                        color: Color(0xffaaaaaa),
+                                        fontSize: 12.5,
+                                      ),
+                                      child: Wrap(
+                                        spacing: 5,
+                                        runSpacing: 2,
+                                        children: [
+                                          if (effectiveChannel.channelId
+                                              .startsWith('@'))
+                                            Text(effectiveChannel.channelId),
                                           if (effectiveChannel
                                                   .subscriberCountText
                                                   ?.isNotEmpty ==
                                               true)
-                                            const Text('·'),
-                                          Text(
-                                            effectiveChannel.videosCountText!,
-                                          ),
+                                            Text(
+                                              effectiveChannel
+                                                  .subscriberCountText!,
+                                            ),
+                                          if (effectiveChannel
+                                                  .videosCountText
+                                                  ?.isNotEmpty ==
+                                              true) ...[
+                                            if (effectiveChannel
+                                                    .subscriberCountText
+                                                    ?.isNotEmpty ==
+                                                true)
+                                              const Text('·'),
+                                            Text(
+                                              effectiveChannel.videosCountText!,
+                                            ),
+                                          ],
                                         ],
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (effectiveChannel.description?.trim().isNotEmpty ==
-                            true)
-                          Builder(
-                            builder: (context) => InkWell(
-                              onTap: () => _showAbout(context),
-                              borderRadius: BorderRadius.circular(8),
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  minHeight: 48,
-                                ),
-                                child: Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        effectiveChannel.description!,
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(
-                                          color: Color(0xffaaaaaa),
-                                          fontSize: 13,
-                                        ),
                                       ),
-                                    ),
-                                    const Icon(
-                                      Icons.chevron_right,
-                                      color: Color(0xfff1f1f1),
-                                      size: 20,
-                                      semanticLabel: 'Giới thiệu',
                                     ),
                                   ],
                                 ),
                               ),
-                            ),
-                          )
-                        else
-                          const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: ElevatedButton(
-                            onPressed: effectiveChannel.channelId.isEmpty
-                                ? null
-                                : () async {
-                                    try {
-                                      await ref
-                                          .read(
-                                            localSubscribedIdsProvider.notifier,
-                                          )
-                                          .toggleSubscribe(
-                                            SubscribedChannel(
-                                              channelId:
-                                                  effectiveChannel.channelId,
-                                              title: effectiveChannel.title,
-                                              avatarUrl:
-                                                  effectiveChannel.avatarUrl,
-                                            ),
-                                            remoteHint:
-                                                effectiveChannel.isSubscribed,
-                                          );
-                                    } catch (e) {
-                                      if (context.mounted) {
-                                        ScaffoldMessenger.of(
-                                          context,
-                                        ).showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              e is SubscriptionSyncException
-                                                  ? e.toString()
-                                                  : 'Không thể cập nhật đăng ký.',
-                                            ),
-                                          ),
-                                        );
-                                      }
-                                    }
-                                  },
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: isSubscribed
-                                  ? const Color(0xff272727)
-                                  : const Color(0xfff1f1f1),
-                              minimumSize: const Size(44, 44),
-                              foregroundColor: isSubscribed
-                                  ? Colors.white
-                                  : Colors.black,
-                              shape: const StadiumBorder(),
-                              elevation: 0,
-                            ),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                if (isSubscribed) ...[
-                                  const Icon(
-                                    Icons.notifications_none_rounded,
-                                    size: 18,
+                            ],
+                          ),
+                          if (effectiveChannel.description?.trim().isNotEmpty ==
+                              true)
+                            Builder(
+                              builder: (context) => InkWell(
+                                onTap: () => _showAbout(context),
+                                borderRadius: BorderRadius.circular(8),
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    minHeight: 48,
                                   ),
-                                  const SizedBox(width: 6),
-                                ],
-                                Flexible(
-                                  child: Text(
-                                    isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                    textAlign: TextAlign.center,
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          effectiveChannel.description!,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            color: Color(0xffaaaaaa),
+                                            fontSize: 13,
+                                          ),
+                                        ),
+                                      ),
+                                      const Icon(
+                                        Icons.chevron_right,
+                                        color: Color(0xfff1f1f1),
+                                        size: 20,
+                                        semanticLabel: 'Giới thiệu',
+                                      ),
+                                    ],
                                   ),
                                 ),
-                              ],
+                              ),
+                            )
+                          else
+                            const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            child: ElevatedButton(
+                              onPressed: effectiveChannel.channelId.isEmpty
+                                  ? null
+                                  : () async {
+                                      try {
+                                        await ref
+                                            .read(
+                                              localSubscribedIdsProvider
+                                                  .notifier,
+                                            )
+                                            .toggleSubscribe(
+                                              SubscribedChannel(
+                                                channelId:
+                                                    effectiveChannel.channelId,
+                                                title: effectiveChannel.title,
+                                                avatarUrl:
+                                                    effectiveChannel.avatarUrl,
+                                              ),
+                                              remoteHint:
+                                                  effectiveChannel.isSubscribed,
+                                            );
+                                      } catch (e) {
+                                        if (context.mounted) {
+                                          ScaffoldMessenger.of(
+                                            context,
+                                          ).showSnackBar(
+                                            SnackBar(
+                                              content: Text(
+                                                e is SubscriptionSyncException
+                                                    ? e.toString()
+                                                    : 'Không thể cập nhật đăng ký.',
+                                              ),
+                                            ),
+                                          );
+                                        }
+                                      }
+                                    },
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: isSubscribed
+                                    ? const Color(0xff272727)
+                                    : const Color(0xfff1f1f1),
+                                minimumSize: const Size(44, 44),
+                                foregroundColor: isSubscribed
+                                    ? Colors.white
+                                    : Colors.black,
+                                shape: const StadiumBorder(),
+                                elevation: 0,
+                              ),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  if (isSubscribed) ...[
+                                    const Icon(
+                                      Icons.notifications_none_rounded,
+                                      size: 18,
+                                    ),
+                                    const SizedBox(width: 6),
+                                  ],
+                                  Flexible(
+                                    child: Text(
+                                      isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
-                ),
-                SliverOverlapAbsorber(
-                  handle: NestedScrollView.sliverOverlapAbsorberHandleFor(
-                    context,
+                  SliverOverlapAbsorber(
+                    handle: NestedScrollView.sliverOverlapAbsorberHandleFor(
+                      context,
+                    ),
+                    sliver: SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _SliverTabBarDelegate(_tabs),
+                    ),
                   ),
-                  sliver: SliverPersistentHeader(
-                    pinned: true,
-                    delegate: _SliverTabBarDelegate(_tabs),
-                  ),
+                ];
+              },
+              // The tab bar is pinned at a constant height. Reserve its space
+              // once for every page, including the empty and About states.
+              body: Padding(
+                padding: EdgeInsets.only(top: _tabs.preferredSize.height),
+                child: DiscoveryTabs(
+                  onSelected: (i) {
+                    if (source != null &&
+                        (effectiveChannel.endpoints.isNotEmpty ||
+                            effectiveChannel.pages.isNotEmpty)) {
+                      ref
+                          .read(channelProvider(widget.channelId!).notifier)
+                          .selectTab(ChannelTab.values[i]);
+                    }
+                  },
+                  children: [
+                    for (final tab in ChannelTab.values)
+                      _tab(tab, effectiveChannel, source),
+                  ],
                 ),
-              ];
-            },
-            // The tab bar is pinned at a constant height. Reserve its space
-            // once for every page, including the empty and About states.
-            body: Padding(
-              padding: EdgeInsets.only(top: _tabs.preferredSize.height),
-              child: DiscoveryTabs(
-                onSelected: (i) {
-                  if (source != null &&
-                      (effectiveChannel.endpoints.isNotEmpty ||
-                          effectiveChannel.pages.isNotEmpty)) {
-                    ref
-                        .read(channelProvider(widget.channelId!).notifier)
-                        .selectTab(ChannelTab.values[i]);
-                  }
-                },
-                children: [
-                  for (final tab in ChannelTab.values)
-                    _tab(tab, effectiveChannel, source),
-                ],
               ),
             ),
           ),

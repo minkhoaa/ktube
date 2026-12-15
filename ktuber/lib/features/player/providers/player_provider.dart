@@ -722,7 +722,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
   void _maybePrefetchAutoNext() {
     if (!mounted || state.isOffline) return;
-    final currentId = state.currentVideo?.id;
+    final currentId = state.currentVideo?.id.trim();
     if (currentId == null || currentId.isEmpty) return;
     if (!state.isFirstFrameRendered) return;
     if (state.status == PlaybackStatus.idle ||
@@ -733,21 +733,25 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
         _autoNextPrefetchedGeneration == _playGeneration) {
       return;
     }
-    final related = state.watchNextData?.relatedVideos;
-    if (related == null || related.isEmpty) return;
-
-    final firstRelated = related.where((item) {
+    final next = _queue.peekNextEntry()?.video;
+    final candidates = <String, VideoItem>{};
+    for (final item in [
+      ?next,
+      ...?state.watchNextData?.relatedVideos,
+    ]) {
       final id = item.id.trim();
-      return id.isNotEmpty && id != currentId;
-    }).firstOrNull;
-    if (firstRelated == null) return;
+      if (id.isEmpty || id == currentId) continue;
+      candidates.putIfAbsent(id, () => item);
+      if (candidates.length == 2) break;
+    }
+    if (candidates.isEmpty) return;
 
     _autoNextPrefetchedForVideoId = currentId;
     _autoNextPrefetchedGeneration = _playGeneration;
     unawaited(
       _dispatchAutoNextPrefetch(
         videoId: currentId,
-        relatedVideo: firstRelated,
+        candidates: candidates.values.toList(),
         generation: _playGeneration,
         statusAtDispatch: state.status,
       ),
@@ -756,11 +760,11 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
   Future<void> _dispatchAutoNextPrefetch({
     required String videoId,
-    required VideoItem relatedVideo,
+    required List<VideoItem> candidates,
     required int generation,
     required PlaybackStatus statusAtDispatch,
   }) async {
-    await prefetchWatchCandidates([relatedVideo], precacheFirst: true);
+    await prefetchWatchCandidates(candidates, precacheFirst: true);
     if (!mounted || generation != _playGeneration) return;
     if (!_playerService.lastWatchPrefetchAccepted &&
         statusAtDispatch == PlaybackStatus.loading &&

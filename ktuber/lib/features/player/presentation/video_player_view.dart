@@ -393,6 +393,10 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
           final clientUsed = telemetry['clientUsed'] ?? telemetry['client'];
           final extractMs =
               telemetry['extractLatencyMs'] ?? telemetry['extractMs'];
+          final visitorWait = telemetry['visitorDataWaitMs'];
+          final decoderInit = telemetry['decoderInitDurationMs'];
+          final attemptedClients = telemetry['attemptedClients'];
+          final retryCount = telemetry['retryCount'];
           final sourceProvider = telemetry['sourceProvider'];
           final resolution = (videoWidth > 0 && videoHeight > 0)
               ? '${videoWidth}x$videoHeight'
@@ -409,7 +413,26 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
             ('Độ phân giải', resolution),
             if (sourceProvider != null) ('Nguồn phát', '$sourceProvider'),
             if (clientUsed != null) ('InnerTube Client', '$clientUsed'),
+            if (attemptedClients != null)
+              (
+                'Các client đã thử',
+                attemptedClients is List
+                    ? attemptedClients.join(', ')
+                    : '$attemptedClients',
+              ),
             if (extractMs != null) ('Extract Latency', '$extractMs ms'),
+            if (visitorWait is num && visitorWait > 0)
+              ('Chờ Visitor Data', '$visitorWait ms'),
+            if (decoderInit != null)
+              ('Khởi tạo bộ giải mã', '$decoderInit ms'),
+            if (telemetry['preDecodedHit'] == true)
+              ('Standby Hit', 'Pre-decoded')
+            else if (telemetry['standbyBufferingHit'] == true)
+              ('Standby Hit', 'Standby Buffering'),
+            if (retryCount is num && retryCount > 0)
+              ('Số lần thử lại', '$retryCount'),
+            if (telemetry['recovered403'] == true)
+              ('Khôi phục lỗi 403', 'Có'),
             if (selectedAudioTrack != null)
               ('Âm thanh', selectedAudioTrack.displayName),
             if (textureId != null) ('Texture ID', '$textureId'),

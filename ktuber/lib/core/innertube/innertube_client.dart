@@ -339,8 +339,10 @@ class InnertubeClient {
   static const _homeTopicNextPrefix = 'ktuber:home-topic-next:';
   static const _trendingSearchPrefix = 'ktuber:trend-search:';
 
+  static const _vietnamDiscoveryQuery = 'video nổi bật việt nam hôm nay';
+
   static const _homeDiscoverySeeds = [
-    'thịnh hành việt nam',
+    _vietnamDiscoveryQuery,
     'nhạc trẻ việt nam mới nhất',
     'giải trí hài hước việt nam',
     'tin tức mới nhất hôm nay',
@@ -530,7 +532,7 @@ class InnertubeClient {
     'VN': (
       language: 'vi',
       queries: {
-        TrendingTab.now: 'video thịnh hành việt nam hôm nay',
+        TrendingTab.now: _vietnamDiscoveryQuery,
         TrendingTab.music: 'bảng xếp hạng âm nhạc việt nam mới nhất',
         TrendingTab.gaming: 'game thịnh hành việt nam hôm nay',
         TrendingTab.movies: 'trailer phim việt nam mới nhất',

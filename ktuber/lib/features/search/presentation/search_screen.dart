@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/player/viewport_idle_prefetcher.dart';
 import '../../../core/innertube/models/search_result_item.dart';
 import '../../feed/presentation/widgets/pagination.dart';
 import 'widgets/discovery_result_card.dart';
@@ -258,61 +259,80 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     }
 
     final notifier = ref.read(searchProvider.notifier);
-    return PageScroll(
-      onMore: searchState.continuationToken != null && searchState.error == null
-          ? notifier.loadMore
-          : null,
-      child: RefreshIndicator(
-        color: const Color(0xFFFF0033),
-        backgroundColor: const Color(0xFF212121),
-        onRefresh: () async {
-          final error = await ref.read(searchProvider.notifier).refreshSearch();
-          if (error != null && context.mounted) {
-            ScaffoldMessenger.of(context)
-              ..hideCurrentSnackBar()
-              ..showSnackBar(
-                SnackBar(
-                  content: Text('Không thể làm mới kết quả: $error'),
-                  behavior: SnackBarBehavior.floating,
+    return ViewportPrefetch(
+      canPrefetch: () {
+        final current = ref.read(searchProvider);
+        return !current.showSuggestions &&
+            !current.isLoading &&
+            current.results == searchState.results;
+      },
+      child: PageScroll(
+        onMore:
+            searchState.continuationToken != null && searchState.error == null
+            ? notifier.loadMore
+            : null,
+        child: RefreshIndicator(
+          color: const Color(0xFFFF0033),
+          backgroundColor: const Color(0xFF212121),
+          onRefresh: () async {
+            final error = await ref
+                .read(searchProvider.notifier)
+                .refreshSearch();
+            if (error != null && context.mounted) {
+              ScaffoldMessenger.of(context)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(
+                  SnackBar(
+                    content: Text('Không thể làm mới kết quả: $error'),
+                    behavior: SnackBarBehavior.floating,
+                  ),
+                );
+            }
+          },
+          child: ListView.separated(
+            key: const PageStorageKey<String>('search-results'),
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.only(bottom: 80),
+            itemCount:
+                searchState.results.length +
+                (searchState.continuationToken == null ? 0 : 1),
+            separatorBuilder: (context, index) => const Divider(
+              color: Color(0xFF0F0F0F),
+              height: 8,
+              thickness: 8,
+            ),
+            itemBuilder: (context, index) {
+              if (index == searchState.results.length) {
+                return PageFooter(
+                  loading: searchState.isLoadingMore,
+                  error: searchState.error,
+                  onMore: notifier.loadMore,
+                );
+              }
+              final result = searchState.results[index];
+              if (result.type != SearchResultType.video) {
+                return DiscoveryResultCard(item: result);
+              }
+              final video = result.video!;
+              return ViewportPrefetchVideo(
+                key: ValueKey(result.key),
+                video: video,
+                child: VideoCard(
+                  onHide: () => notifier.hide(result),
+                  video: video,
+                  onPointerDown: () {
+                    ref
+                        .read(playerProvider.notifier)
+                        .prefetchPointerDown(video);
+                  },
+                  onTap: () {
+                    FocusScope.of(context).unfocus();
+                    openWatch(context, ref, video);
+                  },
                 ),
               );
-          }
-        },
-        child: ListView.separated(
-          key: const PageStorageKey<String>('search-results'),
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.only(bottom: 80),
-          itemCount:
-              searchState.results.length +
-              (searchState.continuationToken == null ? 0 : 1),
-          separatorBuilder: (context, index) =>
-              const Divider(color: Color(0xFF0F0F0F), height: 8, thickness: 8),
-          itemBuilder: (context, index) {
-            if (index == searchState.results.length) {
-              return PageFooter(
-                loading: searchState.isLoadingMore,
-                error: searchState.error,
-                onMore: notifier.loadMore,
-              );
-            }
-            final result = searchState.results[index];
-            if (result.type != SearchResultType.video) {
-              return DiscoveryResultCard(item: result);
-            }
-            final video = result.video!;
-            return VideoCard(
-              key: ValueKey(result.key),
-              onHide: () => notifier.hide(result),
-              video: video,
-              onPointerDown: () {
-                ref.read(playerProvider.notifier).prefetchPointerDown(video);
-              },
-              onTap: () {
-                FocusScope.of(context).unfocus();
-                openWatch(context, ref, video);
-              },
-            );
-          },
+            },
+          ),
         ),
       ),
     );
