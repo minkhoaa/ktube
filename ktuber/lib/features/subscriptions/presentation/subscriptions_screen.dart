@@ -100,15 +100,12 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
         ? state.feedVideos.where(_today).toList()
         : state.feedVideos;
     return Scaffold(
-      backgroundColor: const Color(0xff0f0f0f),
       appBar: AppBar(
-        backgroundColor: const Color(0xff0f0f0f),
         title: const Text(
           'Kênh đăng ký',
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: TextStyle(
-            color: Colors.white,
             fontSize: 18,
             fontWeight: FontWeight.bold,
           ),
@@ -165,7 +162,6 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                               'Đăng nhập để xem video từ các kênh bạn đăng ký',
                               textAlign: TextAlign.center,
                               style: TextStyle(
-                                color: Colors.white,
                                 fontSize: 16,
                                 fontWeight: FontWeight.w600,
                               ),
@@ -173,8 +169,8 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                             const SizedBox(height: 16),
                             FilledButton(
                               style: FilledButton.styleFrom(
-                                backgroundColor: const Color(0xfff1f1f1),
-                                foregroundColor: const Color(0xff0f0f0f),
+                                backgroundColor: Theme.of(context).colorScheme.onSurface,
+                                foregroundColor: Theme.of(context).scaffoldBackgroundColor,
                               ),
                               onPressed: () async {
                                 if (ModalRoute.of(context)?.isCurrent ==
@@ -216,15 +212,15 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                                   showCheckmark: false,
                                   label: Text(filter.label),
                                   selected: _active == filter,
-                                  selectedColor: const Color(0xfff1f1f1),
-                                  backgroundColor: const Color(0xff272727),
+                                  selectedColor: Theme.of(context).colorScheme.onSurface,
+                                  backgroundColor: Theme.of(context).colorScheme.surfaceContainer,
                                   side: BorderSide.none,
                                   labelStyle: TextStyle(
                                     fontWeight: FontWeight.w500,
                                     fontSize: 13,
                                     color: _active == filter
-                                        ? const Color(0xff0f0f0f)
-                                        : const Color(0xfff1f1f1),
+                                        ? Theme.of(context).scaffoldBackgroundColor
+                                        : Theme.of(context).colorScheme.onSurface,
                                   ),
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(8),

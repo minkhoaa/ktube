@@ -1,6 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/player/android_media3_backend.dart';
+import '../../player/providers/player_provider.dart';
 import '../providers/settings_provider.dart';
+
+final _cacheSize = FutureProvider.autoDispose<int>((ref) async {
+  final media = await AndroidMedia3Backend.getCacheSizeBytes();
+  return media + PaintingBinding.instance.imageCache.currentSizeBytes;
+});
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -16,7 +23,6 @@ class SettingsScreen extends ConsumerWidget {
       context: context,
       builder: (ctx) => AlertDialog(
         scrollable: true,
-        backgroundColor: const Color(0xFF212121),
         // Let tiles own the horizontal padding. Otherwise the default dialog
         // and tile gutters together can split even "Auto" across two lines.
         insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
@@ -26,7 +32,7 @@ class SettingsScreen extends ConsumerWidget {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: Text(
             title,
-            style: const TextStyle(color: Colors.white, fontSize: 16),
+            style: const TextStyle(fontSize: 16),
           ),
         ),
         content: Column(
@@ -37,7 +43,7 @@ class SettingsScreen extends ConsumerWidget {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 16),
                 horizontalTitleGap: 8,
                 selected: value == current,
-                title: Text(label, style: const TextStyle(color: Colors.white)),
+                title: Text(label),
                 trailing: value == current
                     ? const Icon(Icons.check, color: Color(0xFFFF0033))
                     : null,
@@ -96,24 +102,56 @@ class SettingsScreen extends ConsumerWidget {
     );
   }
 
+  Future<void> _clearCache(BuildContext context, WidgetRef ref) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xóa bộ nhớ đệm?'),
+        content: const Text('Video đã tải xuống, danh sách phát, lịch sử và cài đặt sẽ được giữ lại.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Hủy')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Xóa')),
+        ],
+      ),
+    );
+    if (!context.mounted || confirm != true) return;
+    ref.read(innertubeClientProvider).clearCache();
+    PaintingBinding.instance.imageCache
+      ..clear()
+      ..clearLiveImages();
+    var cleared = false;
+    try {
+      cleared = await AndroidMedia3Backend.clearMediaCache();
+    } catch (error) {
+      debugPrint('Cannot clear media cache: $error');
+    }
+    if (!context.mounted) return;
+    ref.invalidate(_cacheSize);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:
+      Text(cleared ? 'Đã xóa bộ nhớ đệm' : 'Không thể xóa bộ nhớ đệm Media3')));
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final settings = ref.watch(settingsProvider);
+    final notifier = ref.read(settingsProvider.notifier);
+    final size = ref.watch(_cacheSize);
+    const modes = {
+      'always': 'Luôn bật',
+      'headphones': 'Tai nghe & loa ngoài',
+      'off': 'Tắt',
+    };
+    Widget section(String label) => Padding(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+      child: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+    );
+    Widget choice(IconData icon, String title, String value, VoidCallback open) => ListTile(
+      leading: Icon(icon), title: Text(title), subtitle: Text(value),
+      trailing: const Icon(Icons.chevron_right_rounded), onTap: open,
+    );
 
     return Scaffold(
-      backgroundColor: const Color(0xFF0F0F0F),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF0F0F0F),
-        elevation: 0,
-        title: const Text(
-          'Cài đặt',
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-      ),
+      appBar: AppBar(title: const Text('Cài đặt', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold))),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
@@ -121,176 +159,53 @@ class SettingsScreen extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 0),
-                child: Text(
-                  'Cài đặt chỉ lưu trong phiên này. Chủ đề và chất lượng mạng di động chưa được áp dụng.',
-                  style: TextStyle(color: Color(0xffaaaaaa), fontSize: 13),
-                ),
-              ),
-              // Section: General
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Text(
-                  'Giao diện & Chủ đề',
-                  style: TextStyle(
-                    color: Color(0xFFF1F1F1),
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              ListTile(
-                leading: const Icon(
-                  Icons.dark_mode_outlined,
-                  color: Colors.white,
-                ),
-                title: const Text(
-                  'Chế độ giao diện',
-                  style: TextStyle(color: Colors.white),
-                ),
-                subtitle: Text(
-                  settings.themeMode == ThemeMode.dark
-                      ? 'Tối (Chuẩn YouTube)'
-                      : settings.themeMode == ThemeMode.light
-                      ? 'Sáng'
-                      : 'Theo hệ thống',
-                  style: const TextStyle(
-                    color: Color(0xFFAAAAAA),
-                    fontSize: 13,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-                trailing: const Icon(
-                  Icons.chevron_right_rounded,
-                  color: Colors.white54,
-                ),
-                onTap: () => _showThemeDialog(context, ref),
-              ),
-              ListTile(
-                leading: const Icon(
-                  Icons.touch_app_outlined,
-                  color: Colors.white,
-                ),
-                title: const Text(
-                  'Tua khi chạm đúp',
-                  style: TextStyle(color: Colors.white),
-                ),
-                subtitle: Text(
-                  '${settings.doubleTapSeekSeconds} giây',
-                  style: const TextStyle(
-                    color: Color(0xFFAAAAAA),
-                    fontSize: 13,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-                trailing: const Icon(
-                  Icons.chevron_right_rounded,
-                  color: Colors.white54,
-                ),
-                onTap: () => _showSeekDurationDialog(context, ref),
-              ),
-              const Divider(color: Color(0x14ffffff), height: 20),
-
-              // Section: Playback
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Text(
-                  'Chất lượng phát mặc định',
-                  style: TextStyle(
-                    color: Color(0xFFF1F1F1),
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              ListTile(
-                leading: const Icon(Icons.wifi, color: Colors.white),
-                title: const Text(
-                  'Mạng Wi-Fi',
-                  style: TextStyle(color: Colors.white),
-                ),
-                subtitle: Text(
-                  settings.defaultWifiQuality,
-                  style: const TextStyle(
-                    color: Color(0xFFAAAAAA),
-                    fontSize: 13,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-                trailing: const Icon(
-                  Icons.chevron_right_rounded,
-                  color: Colors.white54,
-                ),
-                onTap: () => _showQualityDialog(context, ref, true),
-              ),
-              ListTile(
-                leading: const Icon(Icons.network_cell, color: Colors.white),
-                title: const Text(
-                  'Mạng di động (4G/5G)',
-                  style: TextStyle(color: Colors.white),
-                ),
-                subtitle: Text(
-                  settings.defaultCellularQuality,
-                  style: const TextStyle(
-                    color: Color(0xFFAAAAAA),
-                    fontSize: 13,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-                trailing: const Icon(
-                  Icons.chevron_right_rounded,
-                  color: Colors.white54,
-                ),
-                onTap: () => _showQualityDialog(context, ref, false),
+              section('Giao diện & Chủ đề'),
+              choice(Icons.dark_mode_outlined, 'Chế độ giao diện', switch (settings.themeMode) {
+                ThemeMode.dark => 'Tối (Chuẩn YouTube)',
+                ThemeMode.light => 'Sáng',
+                ThemeMode.system => 'Theo hệ thống',
+              }, () => _showThemeDialog(context, ref)),
+              choice(Icons.touch_app_outlined, 'Tua khi chạm đúp', '${settings.doubleTapSeekSeconds} giây',
+                () => _showSeekDurationDialog(context, ref)),
+              const Divider(height: 20),
+              section('Chất lượng phát mặc định'),
+              choice(Icons.wifi, 'Mạng Wi-Fi', settings.defaultWifiQuality, () => _showQualityDialog(context, ref, true)),
+              choice(Icons.network_cell, 'Mạng di động (4G/5G)', settings.defaultCellularQuality,
+                () => _showQualityDialog(context, ref, false)),
+              SwitchListTile(
+                secondary: const Icon(Icons.record_voice_over_outlined),
+                title: const Text('Ưu tiên lồng tiếng Tiếng Việt'),
+                subtitle: const Text('Tự động chọn track âm thanh tiếng Việt nếu có'),
+                value: settings.prioritizeVietnameseDub,
+                onChanged: notifier.toggleVietnameseDub,
               ),
               SwitchListTile(
-                secondary: const Icon(
-                  Icons.record_voice_over_outlined,
-                  color: Colors.white,
-                ),
-                title: const Text(
-                  'Ưu tiên lồng tiếng Tiếng Việt',
-                  style: TextStyle(color: Colors.white),
-                ),
-                subtitle: const Text(
-                  'Tự động chọn track âm thanh tiếng Việt nếu có',
-                  style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 13),
-                ),
-                value: settings.prioritizeVietnameseDub,
-                activeThumbColor: const Color(0xFFFF0033),
-                onChanged: (val) => ref
-                    .read(settingsProvider.notifier)
-                    .toggleVietnameseDub(val),
+                secondary: const Icon(Icons.play_circle_outline),
+                title: const Text('Tự động phát'),
+                value: settings.autoplayEnabled,
+                onChanged: notifier.setAutoplayEnabled,
               ),
               SwitchListTile(
                 secondary: const Icon(Icons.picture_in_picture_alt_outlined),
-                title: const Text('Tự động mở cửa sổ nổi (PiP)'),
+                title: const Text('Tự động vào Hình trong Hình (Auto-PiP)'),
                 value: settings.autoPipEnabled,
-                onChanged: ref.read(settingsProvider.notifier).setAutoPipEnabled,
+                onChanged: notifier.setAutoPipEnabled,
               ),
-              const Divider(color: Color(0x14ffffff), height: 20),
-
-              // Section: Data & Cache
-              const Padding(
-                padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
-                child: Text(
-                  'Bộ nhớ & Dữ liệu',
-                  style: TextStyle(
-                    color: Color(0xFFF1F1F1),
-                    fontSize: 15,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-              const ListTile(
-                enabled: false,
-                leading: Icon(Icons.cleaning_services_outlined),
-                title: Text('Xóa bộ nhớ đệm (Cache)'),
-                subtitle: Text(
-                  'Chưa hỗ trợ xóa bộ nhớ đệm trong ứng dụng.',
-                  style: TextStyle(color: Color(0xffaaaaaa), fontSize: 13),
-                ),
+              choice(Icons.headphones, 'Chế độ phát dưới nền', modes[settings.backgroundPlayMode]!,
+                () => _showChoices(context, title: 'Chế độ phát dưới nền',
+                  choices: modes.entries.map((e) => (e.key, e.value)),
+                  current: settings.backgroundPlayMode, onSelected: notifier.setBackgroundPlayMode)),
+              const Divider(height: 20),
+              section('Bộ nhớ & Dữ liệu'),
+              ListTile(
+                leading: const Icon(Icons.cleaning_services_outlined),
+                title: const Text('Xóa bộ nhớ đệm (Cache)'),
+                subtitle: Text(size.when(
+                  data: (bytes) => '${(bytes / 1048576).toStringAsFixed(2)} MB',
+                  loading: () => 'Đang tính…',
+                  error: (_, _) => 'Không thể đọc dung lượng',
+                )),
+                onTap: () => _clearCache(context, ref),
               ),
             ],
           ),

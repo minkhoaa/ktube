@@ -185,7 +185,6 @@ class VideoCard extends StatelessWidget {
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
                                 style: const TextStyle(
-                                  color: Color(0xFFF1F1F1),
                                   fontWeight: FontWeight.w500,
                                   fontSize: 15,
                                   height: 1.28,
@@ -197,8 +196,8 @@ class VideoCard extends StatelessWidget {
                                   metadata,
                                   maxLines: largeText ? 2 : 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: Color(0xFFAAAAAA),
+                                  style: TextStyle(
+                                    color: Theme.of(context).colorScheme.onSurfaceVariant,
                                     fontSize: 12.5,
                                   ),
                                 ),
@@ -222,7 +221,6 @@ class VideoCard extends StatelessWidget {
               icon: const Icon(
                 Icons.more_vert,
                 size: 20,
-                color: Color(0xFFF1F1F1),
               ),
               tooltip: 'Thao tác khác',
               onPressed: onMore ?? () => showActions(context, video),

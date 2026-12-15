@@ -12,6 +12,7 @@ class BackendActiveSnapshot {
   final double playbackRate;
   final bool isLooping;
   final bool isOffline;
+  final bool isAudioOnly;
   final String? localUri;
   final bool isLive;
   final int positionMs;
@@ -35,6 +36,7 @@ class BackendActiveSnapshot {
     this.playbackRate = 1.0,
     this.isLooping = false,
     this.isOffline = false,
+    this.isAudioOnly = false,
     this.localUri,
     this.isLive = false,
     this.positionMs = 0,
@@ -92,6 +94,8 @@ class BackendPlayResult {
   final String? protocol;
   final int? textureId;
   final bool preDecodedHit;
+  final bool firstFrameRendered;
+  final int? playbackState;
   final int width;
   final int height;
 
@@ -108,6 +112,8 @@ class BackendPlayResult {
     this.protocol,
     this.textureId,
     this.preDecodedHit = false,
+    this.firstFrameRendered = false,
+    this.playbackState,
     this.width = 0,
     this.height = 0,
   });
@@ -149,9 +155,10 @@ abstract class KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    bool preferVietnameseAudio = true,
   });
 
-  Future<bool> preloadShorts(List<String> videoIds);
+  Future<bool> preloadShorts(List<String> videoIds, {bool preferVietnameseAudio = true});
 
   Future<PreparedShortResult?> prepareNextShort({
     required String videoId,
@@ -208,7 +215,9 @@ abstract class KtuberPlayerBackend {
     String? trackId,
   });
 
-  Future<bool> setEqualizer(String slot, List<double> gainsDb);
+  Future<bool> setAudioOnlyMode(String slot, bool enabled);
+
+  Future<Map<String, dynamic>> setEqualizer(String slot, List<double> gainsDb, {int bassBoostStrength = 0, int virtualizerStrength = 0});
 
   Future<Map<String, dynamic>> getTelemetry(String slot);
 

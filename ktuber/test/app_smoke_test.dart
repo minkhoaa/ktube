@@ -46,7 +46,8 @@ void main() {
       ),
     );
     final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
-    final theme = app.theme!;
+    expect(app.themeMode, ThemeMode.dark);
+    final theme = app.darkTheme!;
     expect(theme.scaffoldBackgroundColor, const Color(0xff0f0f0f));
     expect(theme.colorScheme.primary, const Color(0xffff0033));
     expect(

@@ -617,7 +617,14 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         )
         whenever(mockExtractor.getManifest("shortSeg0_1", PlaybackRole.SHORTS, false)).thenReturn(manifestBoth)
 
+        val meteredCheck = java.util.concurrent.CountDownLatch(1)
+        var wifi = false
         val controller = ShortsPreloadController(
+            isUnmeteredWifiProvider = {
+                val allowed = wifi
+                meteredCheck.countDown()
+                allowed
+            },
             extractor = mockExtractor,
             httpEngine = mockHttpEngine,
             poTokenProvider = mock(),
@@ -643,6 +650,10 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             val videoKey = InMemoryDashBuilder.buildCacheKey("shortSeg0_1", video247)
             val audioKey = InMemoryDashBuilder.buildCacheKey("shortSeg0_1", audio140)
 
+            controller.preloadShorts(listOf("shortSeg0_1"))
+            assertTrue(meteredCheck.await(3, TimeUnit.SECONDS))
+            assertEquals(0L, simpleCache.cacheSpace)
+            wifi = true
             controller.preloadShorts(listOf("shortSeg0_1", "shortSeg0_2"))
             awaitCondition(timeoutMs = 5_000L) {
                 simpleCache.getCachedBytes(videoKey, 0L, expectedVideoBytes) == expectedVideoBytes &&
@@ -845,6 +856,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
 
             assertEquals(1, swapHookCalls.get())
             assertEquals(true, activateB["preDecodedHit"])
+            assertEquals(true, activateB["firstFrameRendered"])
             assertEquals(102L, activateB["textureId"])
             assertEquals("shortPool_B", activateB["videoId"])
             assertEquals(28_000L, activateB["durationMs"])
@@ -910,6 +922,8 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             )
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertEquals(true, activateC["preDecodedHit"])
+            assertEquals(false, activateC["firstFrameRendered"])
+            assertTrue(activateC["playbackState"] in listOf(Player.STATE_BUFFERING, Player.STATE_READY))
             assertTrue((activateC["playGeneration"] as Long) > (activateB["playGeneration"] as Long))
             assertEquals(101L, activateC["textureId"])
             assertSame(player1, engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS))
@@ -1030,6 +1044,13 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse(activeShort.playWhenReady)
             assertFalse(standbyShort.playWhenReady)
+
+            val clock = Shadows.shadowOf(Looper.getMainLooper())
+            clock.idleFor(java.time.Duration.ofSeconds(14))
+            assertSame(standbyShort, engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT))
+            clock.idleFor(java.time.Duration.ofSeconds(2))
+            assertNull(engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT))
+            engine.prepareNextShort(PrepareNextShortRequest(videoId = "shortClean2"))
 
             // 3. stop("shorts") MUST stop active AND release standby player so ZERO idle MediaCodec leaks!
             disposedSlots.clear()
@@ -1181,6 +1202,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         whenever(mockExtractor.getManifest("shortEdge01", PlaybackRole.SHORTS, false)).thenReturn(manifest)
 
         val controller = ShortsPreloadController(
+            isUnmeteredWifiProvider = { true },
             extractor = mockExtractor,
             httpEngine = mockHttpEngine,
             poTokenProvider = mock(),

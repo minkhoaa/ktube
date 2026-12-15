@@ -38,7 +38,8 @@ class MiniplayerView extends ConsumerWidget {
     );
     final videoWidth = ref.watch(playerProvider.select((s) => s.videoWidth));
     final videoHeight = ref.watch(playerProvider.select((s) => s.videoHeight));
-    final showTexture = showSurface && !isExpanded && textureId != null;
+    final audioOnly = ref.watch(playerProvider.select((s) => s.isAudioOnlyMode));
+    final showTexture = !audioOnly && showSurface && !isExpanded && textureId != null;
     final order = ref.watch(playbackQueueProvider);
     final hasNext =
         order.hasNext ||
@@ -61,7 +62,7 @@ class MiniplayerView extends ConsumerWidget {
       onExpand: expand,
       onClose: close,
       child: Material(
-        color: YtTheme.elevated,
+        color: Theme.of(context).colorScheme.surface,
         child: DecoratedBox(
           position: DecorationPosition.foreground,
           decoration: const BoxDecoration(
@@ -105,6 +106,9 @@ class MiniplayerView extends ConsumerWidget {
                                     child: Texture(textureId: textureId),
                                   ),
                                 ),
+                              if (audioOnly)
+                                const Tooltip(message: 'Xem video', child: Icon(Icons.headphones, color: Colors.white))
+                              else
                               IgnorePointer(
                                 child: AnimatedOpacity(
                                   opacity: (showTexture && isFirstFrameRendered)
@@ -149,14 +153,14 @@ class MiniplayerView extends ConsumerWidget {
                               video?.title ?? '',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: YtTheme.miniTitle,
+                              style: YtTheme.miniTitle.copyWith(color: Theme.of(context).colorScheme.onSurface),
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              video?.author ?? '',
+                              audioOnly ? 'Đang nghe nền (chỉ âm thanh)' : video?.author ?? '',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: YtTheme.miniAuthor,
+                              style: YtTheme.miniAuthor.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
                             ),
                           ],
                         ),
@@ -181,7 +185,7 @@ class MiniplayerView extends ConsumerWidget {
                                 : (isPlaying ? Icons.pause : Icons.play_arrow),
                             color: hasError
                                 ? YtTheme.accent
-                                : YtTheme.primaryText,
+                                : Theme.of(context).colorScheme.onSurface,
                           ),
                           tooltip: hasError
                               ? 'Thử lại'
@@ -216,7 +220,6 @@ class MiniplayerView extends ConsumerWidget {
                           tooltip: 'Đóng trình phát',
                           icon: const Icon(
                             Icons.close,
-                            color: YtTheme.primaryText,
                           ),
                         ),
                       ),

@@ -68,18 +68,20 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    bool preferVietnameseAudio = true,
   }) async {
     calls.add(
       BackendCall('prefetchWatch', {
         'videoIds': List<String>.from(videoIds),
         'precacheFirst': precacheFirst,
+        'preferVietnameseAudio': preferVietnameseAudio,
       }),
     );
     return true;
   }
 
   @override
-  Future<bool> preloadShorts(List<String> videoIds) async {
+  Future<bool> preloadShorts(List<String> videoIds, {bool preferVietnameseAudio = true}) async {
     calls.add(BackendCall('preloadShorts', {'videoIds': videoIds}));
     return true;
   }
@@ -274,9 +276,16 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
   }
 
   @override
-  Future<bool> setEqualizer(String slot, List<double> gainsDb) async {
-    calls.add(BackendCall('setEqualizer', {'slot': slot, 'gainsDb': gainsDb}));
+  Future<bool> setAudioOnlyMode(String slot, bool enabled) async {
+    calls.add(BackendCall('setAudioOnlyMode', {'slot': slot, 'enabled': enabled}));
     return true;
+  }
+
+  @override
+  Future<Map<String, dynamic>> setEqualizer(String slot, List<double> gainsDb, {int bassBoostStrength = 0, int virtualizerStrength = 0}) async {
+    calls.add(BackendCall('setEqualizer', {'slot': slot, 'gainsDb': gainsDb,
+      'bassBoostStrength': bassBoostStrength, 'virtualizerStrength': virtualizerStrength}));
+    return {'applied': true};
   }
 
   @override

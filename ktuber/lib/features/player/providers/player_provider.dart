@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/audio_track.dart';
@@ -35,13 +36,31 @@ final playerExpandedProvider = StateProvider<bool>((ref) => false);
 
 final playerFullscreenProvider = StateProvider<bool>((ref) => false);
 
+class _Lifecycle extends StateNotifier<AppLifecycleState> with WidgetsBindingObserver {
+  _Lifecycle() : super(WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) {
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState next) => state = next;
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+}
+
+final appLifecycleStateProvider = StateNotifierProvider<_Lifecycle, AppLifecycleState>((ref) => _Lifecycle());
+
 /// True ONLY when the Shorts tab (index 1) is active and NOT covered by
 /// the expanded Watch VideoPlayerView or active PiP mode.
 final isShortsActiveProvider = Provider<bool>((ref) {
   final activeTab = ref.watch(activeTabIndexProvider);
   final isExpanded = ref.watch(playerExpandedProvider);
   final isInPipMode = ref.watch(isInPipModeProvider);
-  return activeTab == 1 && !isExpanded && !isInPipMode;
+  final foreground = ref.watch(appLifecycleStateProvider) == AppLifecycleState.resumed;
+  return foreground && activeTab == 1 && !isExpanded && !isInPipMode;
 });
 
 /// Active preset, not a countdown. Reset it together with the player instance.
@@ -91,6 +110,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   bool _awaitingServiceLoadingAck = false;
   bool _localErrorActive = false;
   bool _lastAutoPipEnabled = false;
+  bool _screenOn = false;
   int _lastAutoPipWidth = 0;
   int _lastAutoPipHeight = 0;
   List<CaptionTrack> _staleCaptionTracks = const [];
@@ -160,7 +180,16 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     _ref.listen(settingsProvider.select((s) => s.autoPipEnabled), (_, _) {
       _syncAutoPip();
     });
+    _ref.listen(settingsProvider.select((s) => s.backgroundPlayMode), (_, mode) {
+      unawaited(_pipController.setBackgroundPlaybackEnabled(mode != 'off'));
+    }, fireImmediately: true);
+    _ref.listen(appLifecycleStateProvider, (_, next) {
+      _syncScreen();
+      if (next == AppLifecycleState.paused) unawaited(_checkBackgroundPlay());
+    });
+    _syncScreen();
     _ref.listen<bool>(playerExpandedProvider, (_, expanded) {
+      if (expanded && state.isAudioOnlyMode) unawaited(setAudioOnlyMode(false));
       if (!expanded) _ref.read(playerFullscreenProvider.notifier).state = false;
       _syncAutoPip();
     });
@@ -179,7 +208,28 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   @override
   set state(KtuberPlayerState value) {
     super.state = value;
+    _syncScreen();
     _syncAutoPip();
+  }
+
+  void _syncScreen() {
+    final keep = state.isPlaying && !state.isAudioOnlyMode &&
+        _ref.read(appLifecycleStateProvider) == AppLifecycleState.resumed;
+    if (_screenOn == keep) return;
+    _screenOn = keep;
+    unawaited(_pipController.setKeepScreenOn(keep));
+  }
+
+  Future<void> _checkBackgroundPlay() async {
+    if (!state.isPlaying && !state.isLoading) return;
+    final mode = _ref.read(settingsProvider).backgroundPlayMode;
+    if (mode == 'always' || _pipController.isInPipMode || await _pipController.inNativePip()) return;
+    if (mode == 'headphones' && await _pipController.hasExternalAudio()) return;
+    if (!mounted || _ref.read(appLifecycleStateProvider) != AppLifecycleState.paused ||
+        _pipController.isInPipMode) {
+      return;
+    }
+    await pause();
   }
 
   void _syncAutoPip() {
@@ -187,6 +237,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     final isExpanded = _ref.read(playerExpandedProvider);
     final shouldEnable =
         state.isPlaying &&
+        !state.isAudioOnlyMode &&
         isExpanded &&
         _ref.read(settingsProvider).autoPipEnabled;
     final hasDims = state.videoWidth > 0 && state.videoHeight > 0;
@@ -224,6 +275,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     state = state.copyWith(
       status: serviceState.status,
       currentVideo: restoredVideo,
+      isAudioOnlyMode: serviceState.isAudioOnlyMode,
       isOffline: serviceState.isOffline,
       localUri: serviceState.localUri,
       position: serviceState.position,
@@ -328,6 +380,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       status: PlaybackStatus.loading,
       currentVideo: video,
       isOffline: isOffline,
+      isAudioOnlyMode: state.isAudioOnlyMode,
       localUri: localUri,
       position: Duration(milliseconds: startPositionMs),
       playbackRate: state.playbackRate,
@@ -491,6 +544,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     // all engine state updates (including pause/resume/progress ticks).
     state = state.copyWith(
       status: serviceState.status,
+      isAudioOnlyMode: serviceState.isAudioOnlyMode,
       position: serviceState.position,
       duration: serviceState.duration > Duration.zero
           ? serviceState.duration
@@ -590,8 +644,11 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     if (cleaned.isEmpty) return;
 
     try {
+      await _ref.read(settingsProvider.notifier).ready;
+      if (!mounted) return;
       await _playerService.prefetchWatchCandidates(
         cleaned,
+        preferVietnameseAudio: _ref.read(settingsProvider).prioritizeVietnameseDub,
         precacheFirst: precacheFirst,
       );
     } catch (_) {
@@ -801,8 +858,14 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     }
     if (!offline) _pendingWatchNextGeneration = generation;
     try {
+      await _ref.read(settingsProvider.notifier).ready;
+      if (!mounted || generation != _playGeneration) return;
+      final metered = !offline && await _pipController.isMeteredNetwork();
+      if (!mounted || generation != _playGeneration) return;
       final settings = _ref.read(settingsProvider);
-      final preferredHeight = _parseQualityHeight(settings.defaultWifiQuality);
+      final preferredHeight = _parseQualityHeight(
+        metered ? settings.defaultCellularQuality : settings.defaultWifiQuality,
+      );
 
       await _playerService.playVideoById(
         video,
@@ -822,6 +885,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
         if (offline) state = state.copyWith(selectedQuality: 'Offline');
       }
       _syncFromServiceState(_playerService.state);
+      if (_ref.read(appLifecycleStateProvider) == AppLifecycleState.paused) {
+        await _checkBackgroundPlay();
+      }
     } catch (e) {
       if (!mounted || generation != _playGeneration) return;
       _awaitingPlayResult = false;
@@ -974,6 +1040,20 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
         countdown.state = UpNextCountdownState(related, 5 - timer.tick);
       }
     });
+  }
+
+  Future<bool> setAudioOnlyMode(bool enabled) async {
+    final generation = _playGeneration;
+    try {
+      if (!await _playerService.setAudioOnlyMode(enabled) ||
+          !mounted || generation != _playGeneration) {
+        return false;
+      }
+      state = state.copyWith(isAudioOnlyMode: enabled);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> pause() async {
@@ -1130,6 +1210,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     _countdown?.cancel();
     _stateSub?.cancel();
     _sleepTimer?.cancel();
+    if (_screenOn) unawaited(_pipController.setKeepScreenOn(false));
     if (_lastAutoPipEnabled) {
       _lastAutoPipEnabled = false;
       unawaited(

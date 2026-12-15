@@ -17,15 +17,29 @@ class EqualizerScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final eqState = ref.watch(equalizerProvider);
 
+    final colors = Theme.of(context).colorScheme;
+    final eq = ref.read(equalizerProvider.notifier);
+    Widget strength(String label, double value, bool supported, ValueChanged<double> update) {
+      return ListTile(
+        enabled: supported,
+        title: Text(label),
+        trailing: Text('${(value * 100).round()}%'),
+        subtitle: supported
+          ? Slider(
+              value: value,
+              divisions: 100,
+              semanticFormatterCallback: (v) => '${(v * 100).round()}%',
+              onChanged: eqState.isEnabled ? update : null,
+            )
+          : const Text('Thiết bị không hỗ trợ hiệu ứng này'),
+      );
+    }
     return Scaffold(
-      backgroundColor: const Color(0xFF0F0F0F),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0F0F0F),
         elevation: 0,
         title: const Text(
           'Bộ Cân Bằng Âm Thanh (EQ)',
           style: TextStyle(
-            color: Colors.white,
             fontSize: 18,
             fontWeight: FontWeight.bold,
           ),
@@ -53,7 +67,6 @@ class EqualizerScreen extends ConsumerWidget {
               const Text(
                 'Cấu hình có sẵn (Presets)',
                 style: TextStyle(
-                  color: Colors.white70,
                   fontSize: 14,
                   fontWeight: FontWeight.bold,
                 ),
@@ -69,15 +82,15 @@ class EqualizerScreen extends ConsumerWidget {
                       child: ChoiceChip(
                         label: Text(p),
                         selected: isSelected,
-                        selectedColor: const Color(0xFFF1F1F1),
+                        selectedColor: colors.onSurface,
                         showCheckmark: false,
                         shape: const StadiumBorder(),
                         side: BorderSide.none,
-                        backgroundColor: const Color(0xFF272727),
+                        backgroundColor: colors.surfaceContainer,
                         labelStyle: TextStyle(
                           color: isSelected
-                              ? const Color(0xFF0F0F0F)
-                              : const Color(0xFFF1F1F1),
+                              ? colors.surface
+                              : colors.onSurface,
                           fontWeight: isSelected
                               ? FontWeight.bold
                               : FontWeight.normal,
@@ -98,7 +111,7 @@ class EqualizerScreen extends ConsumerWidget {
               Container(
                 padding: const EdgeInsets.symmetric(vertical: 16),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF212121),
+                  color: colors.surfaceContainerHighest,
                   borderRadius: BorderRadius.circular(16),
                 ),
                 child: Column(
@@ -121,28 +134,16 @@ class EqualizerScreen extends ConsumerWidget {
                 ),
               ),
               const SizedBox(height: 16),
-              const Material(
-                color: Color(0xff212121),
-                borderRadius: BorderRadius.all(Radius.circular(16)),
+              Material(
+                color: colors.surfaceContainerHighest,
+                borderRadius: const BorderRadius.all(Radius.circular(16)),
                 child: Column(
                   children: [
-                    ListTile(
-                      enabled: false,
-                      title: Text('Tăng âm trầm (Bass Boost)'),
-                      subtitle: Text(
-                        'Chưa hỗ trợ trên trình phát',
-                        style: TextStyle(color: Color(0xffaaaaaa)),
-                      ),
-                    ),
-                    Divider(height: 1, color: Color(0x14ffffff)),
-                    ListTile(
-                      enabled: false,
-                      title: Text('Âm thanh vòm 3D (Virtualizer)'),
-                      subtitle: Text(
-                        'Chưa hỗ trợ trên trình phát',
-                        style: TextStyle(color: Color(0xffaaaaaa)),
-                      ),
-                    ),
+                    strength('Tăng âm trầm (Bass Boost)', eqState.bassBoost, eqState.bassSupported, eq.setBassBoost),
+                    const Divider(height: 1),
+                    strength('Âm thanh vòm 3D (Virtualizer)', eqState.virtualizer, eqState.virtualizerSupported, eq.setVirtualizer),
+                    if (eqState.error != null)
+                      ListTile(title: Text('Không thể áp dụng: ${eqState.error}')),
                   ],
                 ),
               ),
@@ -178,7 +179,6 @@ class _Band extends StatelessWidget {
                 Text(
                   frequency,
                   style: const TextStyle(
-                    color: Color(0xfff1f1f1),
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                   ),
@@ -187,7 +187,6 @@ class _Band extends StatelessWidget {
                   child: Text(
                     label,
                     style: const TextStyle(
-                      color: Color(0xffaaaaaa),
                       fontSize: 13,
                       fontFeatures: [FontFeature.tabularFigures()],
                     ),
@@ -201,7 +200,6 @@ class _Band extends StatelessWidget {
             min: -10,
             max: 10,
             activeColor: const Color(0xffff0033),
-            inactiveColor: Colors.white24,
             semanticFormatterCallback: (value) =>
                 '${value.toStringAsFixed(1)} dB',
             onChanged: onChanged,

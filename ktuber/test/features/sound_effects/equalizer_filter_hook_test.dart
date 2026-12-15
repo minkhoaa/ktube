@@ -1,43 +1,55 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
+import 'package:ktuber/core/storage/settings_store.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/sound_effects/providers/equalizer_provider.dart';
 
+import '../../core/player/player_service_test.dart' show FakeKtuberPlayerBackend;
+
 void main() {
-  test('syncs gains, presets, and enabled changes to Media3 player service', () async {
-    final service = _RecordingPlayerService();
-    final container = ProviderContainer(
-      overrides: [
-        ktuberPlayerServiceProvider.overrideWithValue(service),
-      ],
-    );
-    addTearDown(container.dispose);
+  test('persists EQ and sends gains and strengths to both Media3 slots', () async {
+    final store = SettingsStore();
+    final backend = FakeKtuberPlayerBackend();
+    final service = KtuberPlayerService(backend: backend);
+    addTearDown(service.dispose);
+    ProviderContainer open() => ProviderContainer(overrides: [
+      settingsStoreProvider.overrideWithValue(store),
+      ktuberPlayerServiceProvider.overrideWithValue(service),
+    ]);
+    final container = open();
+    final eq = container.read(equalizerProvider.notifier);
+    await eq.ready;
+    await service.initialize();
+    await service.initializeShortsSlot();
+    eq.toggleEnabled(true);
+    eq.setGain(2, 5);
+    expect(backend.calls.last.args['gainsDb'], [0, 0, 5, 0, 0]);
+    eq.setPreset('Pop');
+    eq.setBassBoost(.42);
+    eq.setVirtualizer(.75);
+    eq.toggleEnabled(false);
+    expect(backend.calls.last.args['gainsDb'], [0, 0, 0, 0, 0]);
+    expect(backend.calls.last.args['bassBoostStrength'], 0);
+    expect(backend.calls.last.args['virtualizerStrength'], 0);
+    eq.toggleEnabled(true);
+    await store.load();
+    container.dispose();
 
-    final notifier = container.read(equalizerProvider.notifier);
-    notifier.setGain(2, 5);
-    notifier.setPreset('Pop');
-    notifier.toggleEnabled(false);
-    notifier.toggleEnabled(true);
-
-    expect(service.updates, hasLength(4));
-    expect(service.updates[0], [0.0, 0.0, 5.0, 0.0, 0.0]);
-    expect(service.updates[1], [-1.0, 1.0, 3.0, 2.0, -1.0]);
-    // Disabling equalizer sends flat 0.0 dB gains to Media3
-    expect(service.updates[2], [0.0, 0.0, 0.0, 0.0, 0.0]);
-    // Re-enabling restores the active preset gains
-    expect(service.updates[3], [-1.0, 1.0, 3.0, 2.0, -1.0]);
+    final restored = open();
+    addTearDown(restored.dispose);
+    backend.calls.clear();
+    await restored.read(equalizerProvider.notifier).ready;
+    final state = restored.read(equalizerProvider);
+    expect(state.isEnabled, isTrue);
+    expect(state.preset, 'Pop');
+    expect(state.bassBoost, .42);
+    expect(state.virtualizer, .75);
+    expect(backend.calls.map((c) => c.args['slot']), ['main', 'shorts']);
+    for (final call in backend.calls) {
+      expect(call.args['gainsDb'], [-1, 1, 3, 2, -1]);
+      expect(call.args['bassBoostStrength'], 420);
+      expect(call.args['virtualizerStrength'], 750);
+    }
   });
-}
-
-class _RecordingPlayerService extends KtuberPlayerService {
-  final updates = <List<double>>[];
-
-  @override
-  Future<void> setEqualizer(List<double> gainsDb) async {
-    updates.add(List.of(gainsDb));
-  }
-
-  @override
-  Future<void> dispose() async {}
 }

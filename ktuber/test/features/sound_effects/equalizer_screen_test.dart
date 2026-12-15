@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,12 +8,16 @@ import 'package:ktuber/features/sound_effects/presentation/equalizer_screen.dart
 
 class _Player extends KtuberPlayerService {
   List<double>? gains;
+  final effects = StreamController<Map<String, dynamic>>.broadcast();
 
   @override
-  Future<void> setEqualizer(List<double> gainsDb) async => gains = gainsDb;
+  Stream<Map<String, dynamic>> get effectStatus => effects.stream;
 
   @override
-  Future<void> dispose() async {}
+  Future<void> setEqualizer(List<double> gainsDb, {int bassBoostStrength = 0, int virtualizerStrength = 0}) async => gains = gainsDb;
+
+  @override
+  Future<void> dispose() => effects.close();
 }
 
 void main() {
@@ -20,12 +25,17 @@ void main() {
     tester,
   ) async {
     final player = _Player();
+    addTearDown(player.dispose);
     await tester.pumpWidget(
       ProviderScope(
         overrides: [ktuberPlayerServiceProvider.overrideWithValue(player)],
         child: const MaterialApp(home: EqualizerScreen()),
       ),
     );
+
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    expect(tester.widgetList<Slider>(find.byType(Slider)).where((s) => s.onChanged != null), hasLength(7));
 
     for (final label in ['60Hz', '230Hz', '910Hz', '3.6kHz', '14kHz']) {
       final band = find.semantics.byLabel(label);
@@ -40,6 +50,16 @@ void main() {
         ),
       );
     }
+
+    player.effects.add({
+      'applied': false,
+      'bassBoostSupported': false,
+      'virtualizerSupported': true,
+      'error': 'Bass Boost',
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Thiết bị không hỗ trợ hiệu ứng này'), findsOneWidget);
+    expect(tester.widgetList<Slider>(find.byType(Slider)).where((s) => s.onChanged != null), hasLength(6));
 
     final mid = find.semantics.byLabel('910Hz');
     tester.semantics.increase(mid);

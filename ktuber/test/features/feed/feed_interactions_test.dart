@@ -69,6 +69,7 @@ class _Spy extends StateNotifier<KtuberPlayerState> implements PlayerNotifier {
   Future<void> prefetchWatchCandidates(
     List<String> ids, {
     bool precacheFirst = true,
+    bool preferVietnameseAudio = true,
   }) async => idle.add(ids);
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

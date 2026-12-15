@@ -54,6 +54,7 @@ class ShortsPreloadController(
     private val simpleCache: SimpleCache,
     private val codecSelector: HardwareCodecSelector,
     private val preloadBytes: Long = DEFAULT_PRELOAD_BYTES,
+    private val isUnmeteredWifiProvider: () -> Boolean = { false },
     private val shouldSkipBytePrecache: (String) -> Boolean = { false },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -91,6 +92,7 @@ class ShortsPreloadController(
                 if (preloadGeneration.get() != generation) return@launch
                 val manifest = extractor.getManifest(nextOne, PlaybackRole.SHORTS)
                 if (preloadGeneration.get() != generation) return@launch
+                if (!isUnmeteredWifiProvider()) return@launch
                 prewarmMediaHost(manifest)
                 precacheInitialBytes(manifest, preferVietnameseAudio, generation)
             } catch (ce: CancellationException) {

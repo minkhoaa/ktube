@@ -309,15 +309,15 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
-  testWidgets('EQ fits large text, and identifies unsupported effects', (
+  testWidgets('EQ fits large text with both strength sliders', (
     t,
   ) async {
     await mount(t, const EqualizerScreen());
     expect(t.takeException(), isNull);
-    expect(find.byType(Slider), findsNWidgets(5));
-    expect(find.textContaining('Chưa hỗ trợ'), findsWidgets);
+    expect(find.byType(Slider), findsNWidgets(7));
+    expect(find.textContaining('Virtualizer'), findsOneWidget);
   });
-  testWidgets('Settings does not pretend that the cache has been cleared', (
+  testWidgets('Settings asks before clearing cache and supports cancellation', (
     t,
   ) async {
     await mount(t, const SettingsScreen());
@@ -330,9 +330,14 @@ void main() {
             find.widgetWithText(ListTile, 'Xóa bộ nhớ đệm (Cache)'),
           )
           .enabled,
-      isFalse,
+      isTrue,
     );
-    expect(find.textContaining('Chưa hỗ trợ'), findsOneWidget);
+    await t.tap(find.text('Xóa bộ nhớ đệm (Cache)'));
+    await t.pumpAndSettle();
+    expect(find.text('Xóa bộ nhớ đệm?'), findsOneWidget);
+    await t.tap(find.text('Hủy'));
+    await t.pumpAndSettle();
+    expect(find.byType(SnackBar), findsNothing);
   });
   testWidgets('Subscriptions show actual channels and today filter', (t) async {
     await mount(t, const SubscriptionsScreen());

@@ -1,4 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:ktuber/core/player/android_media3_backend.dart';
+import 'package:ktuber/core/storage/settings_store.dart';
+import 'package:ktuber/features/feed/providers/feed_provider.dart';
+import 'package:ktuber/main.dart';
+import '../../core/player/queue_fixture.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +12,86 @@ import 'package:ktuber/features/settings/presentation/settings_screen.dart';
 import 'package:ktuber/features/settings/providers/settings_provider.dart';
 
 void main() {
+  testWidgets('light and system preferences reach MaterialApp', (t) async {
+    final scope = ProviderContainer(overrides: [feedProvider.overrideWith((_) => [])]);
+    addTearDown(scope.dispose);
+    await t.pumpWidget(UncontrolledProviderScope(container: scope, child: const KTuberApp()));
+    final settings = scope.read(settingsProvider.notifier);
+    settings.setThemeMode(ThemeMode.light);
+    await t.pumpAndSettle();
+    MaterialApp app() => t.widget<MaterialApp>(find.byType(MaterialApp));
+    expect(app().themeMode, ThemeMode.light);
+    expect(app().theme!.scaffoldBackgroundColor, Colors.white);
+    expect(app().darkTheme!.brightness, Brightness.dark);
+    settings.setThemeMode(ThemeMode.system);
+    await t.pump();
+    expect(app().themeMode, ThemeMode.system);
+  });
+
+  testWidgets('metered quality and audio language apply to Watch and prefetch', (t) async {
+    var metered = true;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.ktuber/system_player'),
+      (call) async => call.method == 'isMeteredNetwork' && metered,
+    );
+    final f = QueueFixture();
+    final settings = f.scope.read(settingsProvider.notifier);
+    await settings.ready;
+    settings.setDefaultCellularQuality('360p');
+    settings.setDefaultWifiQuality('1080p');
+    settings.toggleVietnameseDub(false);
+    await f.player.playVideo(clip('a'));
+    expect(f.lastPlay['preferredQualityHeight'], 360);
+    expect(f.lastPlay['preferVietnameseAudio'], isFalse);
+    await f.player.prefetchWatchCandidates(['b']);
+    expect(f.backend.calls.last.args['preferVietnameseAudio'], isFalse);
+    metered = false;
+    await f.player.playVideo(clip('b'));
+    expect(f.lastPlay['preferredQualityHeight'], 1080);
+  });
+
+  test('playback preferences survive notifier recreation', () async {
+    final store = SettingsStore();
+    final settings = SettingsNotifier(store);
+    await settings.ready;
+    settings.setAutoplayEnabled(false);
+    settings.setAutoPipEnabled(false);
+    settings.setBackgroundPlayMode('headphones');
+    settings.dispose();
+    final scope = ProviderContainer(overrides: [settingsStoreProvider.overrideWithValue(store)]);
+    addTearDown(scope.dispose);
+    await scope.read(settingsProvider.notifier).ready;
+    final state = scope.read(settingsProvider);
+    expect(state.autoplayEnabled, isFalse);
+    expect(state.autoPipEnabled, isFalse);
+    expect(state.backgroundPlayMode, 'headphones');
+  });
+
+  testWidgets('clear cache confirms, evicts media, refreshes size and preserves settings', (t) async {
+    var bytes = 2097152;
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel(AndroidMedia3Backend.methodChannelName),
+      (call) async {
+        if (call.method == 'getCacheSizeBytes') return bytes;
+        expect(call.method, 'clearMediaCache');
+        bytes = 0;
+        return true;
+      },
+    );
+    final f = QueueFixture();
+    f.scope.read(settingsProvider.notifier).setAutoplayEnabled(false);
+    await t.pumpWidget(UncontrolledProviderScope(container: f.scope, child: const MaterialApp(home: SettingsScreen())));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('2.00 MB'));
+    await t.tap(find.text('Xóa bộ nhớ đệm (Cache)'));
+    await t.pumpAndSettle();
+    expect(bytes, 2097152);
+    await t.tap(find.text('Xóa'));
+    await t.pumpAndSettle();
+    expect(find.text('0.00 MB'), findsOneWidget);
+    expect(f.scope.read(settingsProvider).autoplayEnabled, isFalse);
+  });
+
   for (final (setting, current, alternate) in [
     ('Chế độ giao diện', 'Tối (Chuẩn YouTube)', 'Sáng'),
     ('Tua khi chạm đúp', '10 giây', '15 giây'),

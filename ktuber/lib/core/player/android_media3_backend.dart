@@ -140,6 +140,7 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
       playbackRate: (snap['playbackRate'] as num?)?.toDouble() ?? 1.0,
       isLooping: snap['isLooping'] == true,
       isOffline: snap['isOffline'] == true,
+      isAudioOnly: snap['isAudioOnly'] == true,
       localUri: snap['localUri'] as String?,
       isLive: snap['isLive'] == true,
       errorMessage: snap['errorMessage'] as String?,
@@ -171,6 +172,7 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    bool preferVietnameseAudio = true,
   }) {
     final limited = videoIds
         .map((id) => id.trim())
@@ -184,12 +186,13 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
     return _invokeBool('prefetchWatch', {
       'videoIds': limited,
       'precacheFirst': precacheFirst,
+      'preferVietnameseAudio': preferVietnameseAudio,
     });
   }
 
   @override
-  Future<bool> preloadShorts(List<String> videoIds) {
-    return _invokeBool('preloadShorts', {'videoIds': videoIds});
+  Future<bool> preloadShorts(List<String> videoIds, {bool preferVietnameseAudio = true}) {
+    return _invokeBool('preloadShorts', {'videoIds': videoIds, 'preferVietnameseAudio': preferVietnameseAudio});
   }
 
   @override
@@ -334,6 +337,8 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
       protocol: map['protocol'] as String?,
       textureId: _parseTextureId(map['textureId']),
       preDecodedHit: map['preDecodedHit'] == true,
+      firstFrameRendered: map['firstFrameRendered'] == true,
+      playbackState: (map['playbackState'] as num?)?.toInt(),
       width: (map['width'] as num?)?.toInt() ?? 0,
       height: (map['height'] as num?)?.toInt() ?? 0,
     );
@@ -380,8 +385,27 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
   });
 
   @override
-  Future<bool> setEqualizer(String slot, List<double> gainsDb) =>
-      _invokeBool('setEqualizer', {'slot': slot, 'gainsDb': gainsDb});
+  Future<bool> setAudioOnlyMode(String slot, bool enabled) =>
+      _invokeBool('setAudioOnlyMode', {'slot': slot, 'enabled': enabled});
+
+  @override
+  Future<Map<String, dynamic>> setEqualizer(String slot, List<double> gainsDb, {int bassBoostStrength = 0, int virtualizerStrength = 0}) async {
+    final raw = await _invokeSafe<dynamic>('setEqualizer', {
+      'slot': slot,
+      'gainsDb': gainsDb,
+      'bassBoostStrength': bassBoostStrength,
+      'virtualizerStrength': virtualizerStrength,
+    });
+    return raw is Map ? _deepConvertMap(raw) : {'applied': false, 'error': 'Media3'};
+  }
+
+  static const _cacheChannel = MethodChannel(methodChannelName);
+
+  static Future<int> getCacheSizeBytes() async =>
+      await _cacheChannel.invokeMethod<int>('getCacheSizeBytes') ?? 0;
+
+  static Future<bool> clearMediaCache() async =>
+      await _cacheChannel.invokeMethod<bool>('clearMediaCache') ?? false;
 
   @override
   Future<Map<String, dynamic>> getTelemetry(String slot) async {

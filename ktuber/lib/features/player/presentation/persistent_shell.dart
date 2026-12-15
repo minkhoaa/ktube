@@ -370,9 +370,9 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
         unselectedLabelStyle: YtTheme.navLabel,
         currentIndex: currentIndex,
         onTap: _selectTab,
-        backgroundColor: YtTheme.background,
-        selectedItemColor: YtTheme.primaryText,
-        unselectedItemColor: YtTheme.secondaryText,
+        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
+        selectedItemColor: Theme.of(context).colorScheme.onSurface,
+        unselectedItemColor: Theme.of(context).colorScheme.onSurfaceVariant,
         type: BottomNavigationBarType.fixed,
         items: const [
           BottomNavigationBarItem(

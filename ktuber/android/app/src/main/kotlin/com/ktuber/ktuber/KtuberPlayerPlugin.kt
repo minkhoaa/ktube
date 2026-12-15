@@ -31,6 +31,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -226,6 +227,20 @@ class KtuberPlayerPlugin(
         try {
             when (call.method) {
                 "initialize" -> handleInitialize(call, currentEngine, result)
+                "clearMediaCache", "getCacheSizeBytes" -> pluginScope.launch {
+                    try {
+                        val value = withContext(Dispatchers.IO) {
+                            if (call.method == "clearMediaCache") currentEngine.clearCache()
+                            else currentEngine.getCacheSizeBytes()
+                        }
+                        result.success(value)
+                    } catch (e: Exception) {
+                        result.error("CACHE_ERROR", e.message, null)
+                    }
+                }
+                "setAudioOnlyMode" -> result.success(
+                    currentEngine.setAudioOnlyMode(requireSlot(call), call.argument<Boolean>("enabled") == true),
+                )
                 "prefetchPointerDown" -> {
                     val videoId = call.argument<String>("videoId").orEmpty()
                     val role = parseRole(call.argument<String>("role"))
@@ -241,12 +256,18 @@ class KtuberPlayerPlugin(
                 "preloadShorts" -> {
                     val rawList = call.argument<List<*>>("videoIds").orEmpty()
                     val ids = rawList.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
-                    result.success(currentEngine.preloadShorts(ids))
+                    result.success(currentEngine.preloadShorts(ids, call.argument<Boolean>("preferVietnameseAudio") ?: true))
                 }
                 "prepareNextShort" -> handlePrepareNextShort(call, currentEngine, result)
                 "activatePreparedShort" -> handleActivatePreparedShort(call, currentEngine, result)
                 "playVideo" -> handlePlayVideo(call, currentEngine, result)
-                "pause" -> result.success(currentEngine.pause(requireSlot(call)))
+                "pause" -> {
+                    val slot = requireSlot(call)
+                    if (slot == KtuberMedia3Engine.SLOT_SHORTS) {
+                        activePlayJobs.remove(KtuberMedia3Engine.SLOT_SHORTS_NEXT)?.cancel()
+                    }
+                    result.success(currentEngine.pause(slot))
+                }
                 "resume" -> {
                     val slot = requireSlot(call)
                     if (slot == KtuberMedia3Engine.SLOT_MAIN) {
@@ -313,7 +334,11 @@ class KtuberPlayerPlugin(
                     val slot = requireSlot(call)
                     val rawGains = call.argument<List<*>>("gainsDb").orEmpty()
                     val gains = rawGains.mapNotNull { (it as? Number)?.toDouble() }
-                    result.success(currentEngine.setEqualizer(slot, gains))
+                    result.success(currentEngine.setEqualizer(
+                        slot, gains,
+                        call.argument<Int>("bassBoostStrength") ?: 0,
+                        call.argument<Int>("virtualizerStrength") ?: 0,
+                    ))
                 }
                 "getTelemetry" -> {
                     val slot = requireSlot(call)
@@ -492,6 +517,10 @@ class KtuberPlayerPlugin(
             return
         }
 
+        if (!currentEngine.canPreloadShortsBytes()) {
+            result.success(null)
+            return
+        }
         val standbySlot = KtuberMedia3Engine.SLOT_SHORTS_NEXT
         getOrCreateSurfaceEntry(
             slot = standbySlot,

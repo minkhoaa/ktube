@@ -262,13 +262,14 @@ class _FakeBackend implements KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    bool preferVietnameseAudio = true,
   }) async {
     watchPrefetchCalls.add(List<String>.from(videoIds));
     return true;
   }
 
   @override
-  Future<bool> preloadShorts(List<String> videoIds) async => true;
+  Future<bool> preloadShorts(List<String> videoIds, {bool preferVietnameseAudio = true}) async => true;
 
   @override
   Future<PreparedShortResult?> prepareNextShort({
@@ -381,7 +382,10 @@ class _FakeBackend implements KtuberPlayerBackend {
   }) async => true;
 
   @override
-  Future<bool> setEqualizer(String slot, List<double> gainsDb) async => true;
+  Future<bool> setAudioOnlyMode(String slot, bool enabled) async => true;
+
+  @override
+  Future<Map<String, dynamic>> setEqualizer(String slot, List<double> gainsDb, {int bassBoostStrength = 0, int virtualizerStrength = 0}) async => {'applied': true};
 
   @override
   Future<Map<String, dynamic>> getTelemetry(String slot) async => const {};

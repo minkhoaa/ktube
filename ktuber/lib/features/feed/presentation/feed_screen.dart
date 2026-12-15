@@ -394,14 +394,11 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       },
     );
     return Scaffold(
-      backgroundColor: const Color(0xFF0F0F0F),
       appBar: AppBar(
-        backgroundColor: const Color(0xFF0F0F0F),
         elevation: 0,
         scrolledUnderElevation: 0,
         centerTitle: false,
         titleSpacing: 12,
-        foregroundColor: const Color(0xFFF1F1F1),
         title: const FittedBox(
           fit: BoxFit.scaleDown,
           child: Row(
@@ -524,14 +521,14 @@ class _FeedRetry extends StatelessWidget {
                       : 'Không có video nào',
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: error ? const Color(0xFFF1F1F1) : Colors.white60,
+                    color: error ? Theme.of(context).colorScheme.onSurface : Theme.of(context).colorScheme.onSurfaceVariant,
                   ),
                 ),
                 const SizedBox(height: 12),
                 FilledButton(
                   style: FilledButton.styleFrom(
-                    foregroundColor: const Color(0xFF0F0F0F),
-                    backgroundColor: const Color(0xFFF1F1F1),
+                    foregroundColor: Theme.of(context).scaffoldBackgroundColor,
+                    backgroundColor: Theme.of(context).colorScheme.onSurface,
                   ),
                   onPressed: onRetry,
                   child: const Text('Thử lại'),
@@ -580,8 +577,8 @@ class _TopicStrip extends StatelessWidget {
                         ),
                         decoration: BoxDecoration(
                           color: selected == topic
-                              ? const Color(0xFFF1F1F1)
-                              : const Color(0xFF272727),
+                              ? Theme.of(context).colorScheme.onSurface
+                              : Theme.of(context).colorScheme.surfaceContainer,
                           borderRadius: BorderRadius.circular(8),
                         ),
                         child: Text(
@@ -590,8 +587,8 @@ class _TopicStrip extends StatelessWidget {
                             fontWeight: FontWeight.w500,
                             fontSize: 14,
                             color: selected == topic
-                                ? const Color(0xFF0F0F0F)
-                                : const Color(0xFFF1F1F1),
+                                ? Theme.of(context).scaffoldBackgroundColor
+                                : Theme.of(context).colorScheme.onSurface,
                           ),
                         ),
                       ),

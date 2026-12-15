@@ -62,6 +62,8 @@ void main() {
                   return {
                     'textureId': 303,
                     'preDecodedHit': true,
+                    'firstFrameRendered': true,
+                    'playbackState': 3,
                     'videoId': 's_2',
                     'durationMs': 42000,
                     'width': 1080,
@@ -115,6 +117,7 @@ void main() {
         expect(calls.last.arguments, {
           'videoIds': ['v1', 'v2'],
           'precacheFirst': true,
+          'preferVietnameseAudio': true,
         });
 
         // "prepareNextShort"
@@ -150,6 +153,8 @@ void main() {
         expect(activated, isNotNull);
         expect(activated!.textureId, 303);
         expect(activated.preDecodedHit, isTrue);
+        expect(activated.firstFrameRendered, isTrue);
+        expect(activated.playbackState, 3);
         expect(activated.videoId, 's_2');
         expect(activated.durationMs, 42000);
         expect(activated.width, 1080);
@@ -1584,6 +1589,7 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    bool preferVietnameseAudio = true,
   }) async {
     if (throwOnWatchPrefetch) {
       throw StateError('Simulated prefetch failure');
@@ -1595,7 +1601,7 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
   }
 
   @override
-  Future<bool> preloadShorts(List<String> videoIds) async {
+  Future<bool> preloadShorts(List<String> videoIds, {bool preferVietnameseAudio = true}) async {
     preloadedShorts.add(List<String>.from(videoIds));
     return true;
   }
@@ -1639,6 +1645,7 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
       return PlayVideoResult(
         videoId: videoId,
         textureId: activeShortsTextureId,
+        firstFrameRendered: true,
         preDecodedHit: true,
         durationMs: 30000,
         width: 1080,
@@ -1710,7 +1717,10 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
   }) async => true;
 
   @override
-  Future<bool> setEqualizer(String slot, List<double> gainsDb) async => true;
+  Future<bool> setAudioOnlyMode(String slot, bool enabled) async => true;
+
+  @override
+  Future<Map<String, dynamic>> setEqualizer(String slot, List<double> gainsDb, {int bassBoostStrength = 0, int virtualizerStrength = 0}) async => {'applied': true};
 
   @override
   Future<Map<String, dynamic>> getTelemetry(String slot) async => const {};

@@ -76,7 +76,11 @@ class KtuberPlayerService {
   _SlotPlayback? _standbyPlayback;
   int _mainPlayGeneration = 0;
   int _shortsPlayGeneration = 0;
-  List<double>? _pendingEqualizerGains;
+  List<double>? _equalizerGains;
+  int _bass = 0;
+  int _virtualizer = 0;
+  final _effects = StreamController<Map<String, dynamic>>.broadcast();
+  Stream<Map<String, dynamic>> get effectStatus => _effects.stream;
 
   String? _lastWatchPrefetchKey;
   bool _lastWatchPrefetchPrecacheFirst = false;
@@ -90,7 +94,6 @@ class KtuberPlayerService {
   bool _preparedShortFirstFrameReady = false;
 
   int _shortsActivatingGeneration = 0;
-  bool _shortsReportedBufferingDuringActivate = false;
   bool _receivedShortsFirstFrameDuringActivate = false;
 
   static int? _validTextureId(int? raw) => (raw != null && raw >= 0) ? raw : null;
@@ -212,6 +215,7 @@ class KtuberPlayerService {
             playbackRate: snap.playbackRate,
             isLooping: snap.isLooping,
             isOffline: snap.isOffline,
+            isAudioOnlyMode: snap.isAudioOnly,
             localUri: snap.localUri,
             errorMessage: snap.errorMessage,
             position: Duration(
@@ -233,11 +237,7 @@ class KtuberPlayerService {
       } else if (validTexId != null) {
         _emitMainState(_state.copyWith(textureId: validTexId));
       }
-      if (_pendingEqualizerGains != null) {
-        final gains = _pendingEqualizerGains!;
-        _pendingEqualizerGains = null;
-        await _backend.setEqualizer(KtuberPlayerBackend.mainSlot, gains);
-      }
+      await _applyEffects(KtuberPlayerBackend.mainSlot);
     } finally {
       _mainInitFuture = null;
     }
@@ -257,6 +257,8 @@ class KtuberPlayerService {
       final result = await _backend.initialize(KtuberPlayerBackend.shortsSlot);
       if (_disposed) return null;
       _shortsInitialized = true;
+      await _applyEffects(KtuberPlayerBackend.shortsSlot);
+      if (_disposed) return null;
       final validTexId = _validTextureId(result.textureId);
       if (validTexId != null) {
         _emitShortsState(_shortsState.copyWith(textureId: validTexId));
@@ -281,6 +283,7 @@ class KtuberPlayerService {
   Future<void> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    bool preferVietnameseAudio = true,
   }) async {
     if (_disposed) return;
     final limited = videoIds
@@ -291,7 +294,7 @@ class KtuberPlayerService {
         .toList(growable: false);
     if (limited.isEmpty) return;
 
-    final key = limited.join(',');
+    final key = '$preferVietnameseAudio:${limited.join(',')}';
     final now = _now();
     final withinWindow =
         _lastWatchPrefetchAt != null &&
@@ -317,6 +320,7 @@ class KtuberPlayerService {
       final accepted = await _backend.prefetchWatchCandidates(
         limited,
         precacheFirst: precacheFirst,
+        preferVietnameseAudio: preferVietnameseAudio,
       );
       _lastWatchPrefetchAccepted = accepted;
       if (!accepted &&
@@ -337,11 +341,11 @@ class KtuberPlayerService {
     }
   }
 
-  Future<void> preloadShorts(List<String> videoIds) async {
+  Future<void> preloadShorts(List<String> videoIds, {bool preferVietnameseAudio = true}) async {
     if (_disposed) return;
     final cleaned = videoIds.where((id) => id.isNotEmpty).toSet().toList();
     if (cleaned.isEmpty) return;
-    await _backend.preloadShorts(cleaned);
+    await _backend.preloadShorts(cleaned, preferVietnameseAudio: preferVietnameseAudio);
   }
 
   Future<PreparedShortResult?> prepareNextShort({
@@ -441,7 +445,6 @@ class KtuberPlayerService {
     );
 
     _shortsActivatingGeneration = generation;
-    _shortsReportedBufferingDuringActivate = false;
     _receivedShortsFirstFrameDuringActivate = false;
 
     _emitShortsState(
@@ -514,19 +517,10 @@ class KtuberPlayerService {
               : _shortsState.textureId;
       final nextTextureId = validResultTexId ?? fallbackTexId;
 
-      final frameReady = result.preDecodedHit
-          ? (optimisticHit ||
-              _receivedShortsFirstFrameDuringActivate ||
-              !_shortsReportedBufferingDuringActivate)
-          : _receivedShortsFirstFrameDuringActivate;
-
-      final nextStatus = (result.preDecodedHit && frameReady)
+      final frameReady = result.firstFrameRendered || _receivedShortsFirstFrameDuringActivate;
+      final nextStatus = frameReady && result.preDecodedHit
           ? PlaybackStatus.playing
-          : ((optimisticHit &&
-                  !result.preDecodedHit &&
-                  !_receivedShortsFirstFrameDuringActivate)
-              ? PlaybackStatus.loading
-              : _shortsState.status);
+          : !frameReady && optimisticHit ? PlaybackStatus.loading : _shortsState.status;
 
       final nextWidth =
           result.width > 0
@@ -582,7 +576,6 @@ class KtuberPlayerService {
     } finally {
       if (_shortsActivatingGeneration == generation) {
         _shortsActivatingGeneration = 0;
-        _shortsReportedBufferingDuringActivate = false;
         _receivedShortsFirstFrameDuringActivate = false;
       }
     }
@@ -923,15 +916,38 @@ class KtuberPlayerService {
     return true;
   }
 
-  Future<void> setEqualizer(List<double> gainsDb) async {
+  Future<bool> setAudioOnlyMode(bool enabled) async {
+    if (_disposed) return false;
+    final generation = _mainPlayGeneration;
+    final accepted = await _backend.setAudioOnlyMode(KtuberPlayerBackend.mainSlot, enabled);
+    if (_disposed || generation != _mainPlayGeneration || !accepted) return false;
+    _emitMainState(_state.copyWith(isAudioOnlyMode: enabled));
+    return true;
+  }
+
+  Future<void> setEqualizer(List<double> gainsDb, {int bassBoostStrength = 0, int virtualizerStrength = 0}) async {
     if (_disposed) return;
-    final sanitized = gainsDb
+    _equalizerGains = gainsDb
         .map((g) => g.isFinite ? g.clamp(-15.0, 15.0) : 0.0)
         .toList(growable: false);
-    if (!_mainInitialized) {
-      _pendingEqualizerGains = sanitized;
+    _bass = bassBoostStrength.clamp(0, 1000);
+    _virtualizer = virtualizerStrength.clamp(0, 1000);
+    await Future.wait([
+      if (_mainInitialized) _applyEffects(KtuberPlayerBackend.mainSlot),
+      if (_shortsInitialized) _applyEffects(KtuberPlayerBackend.shortsSlot),
+    ]);
+  }
+
+  Future<void> _applyEffects(String slot) async {
+    final gains = _equalizerGains;
+    if (gains == null) return;
+    try {
+      final status = await _backend.setEqualizer(slot, gains,
+        bassBoostStrength: _bass, virtualizerStrength: _virtualizer);
+      if (!_disposed && gains == _equalizerGains) _effects.add(status);
+    } catch (_) {
+      if (!_disposed) _effects.add({'applied': false, 'error': 'Media3'});
     }
-    await _backend.setEqualizer(KtuberPlayerBackend.mainSlot, sanitized);
   }
 
   Future<void> playShort(
@@ -1115,6 +1131,7 @@ class KtuberPlayerService {
       await _backend.dispose();
     } catch (_) {}
     await _mediaActions.close();
+    await _effects.close();
     if (!_stateController.isClosed) {
       await _stateController.close();
     }
@@ -1157,6 +1174,9 @@ class KtuberPlayerService {
     final data = event.data;
 
     switch (event.type) {
+      case 'audioEffects':
+        _effects.add(data);
+        break;
       case 'mediaAction':
         final action = data['action'];
         if (!isShorts && action is String) _mediaActions.add(action);
@@ -1170,15 +1190,7 @@ class KtuberPlayerService {
         if (nextStatus == null) return;
         final errMsg = data['errorMessage'] as String?;
         final eventTextureId = _parseTextureId(data['textureId']);
-        if (isShorts &&
-            _shortsActivatingGeneration > 0 &&
-            _shortsActivatingGeneration == _shortsPlayGeneration) {
-          if (nextStatus == PlaybackStatus.loading) {
-            _shortsReportedBufferingDuringActivate = true;
-          } else if (nextStatus == PlaybackStatus.playing) {
-            _shortsReportedBufferingDuringActivate = false;
-          }
-        }
+
         emit(
           current.copyWith(
             textureId:
@@ -1186,6 +1198,7 @@ class KtuberPlayerService {
                     ? eventTextureId
                     : current.textureId,
             status: nextStatus,
+            isAudioOnlyMode: data['isAudioOnly'] as bool?,
             errorMessage: nextStatus == PlaybackStatus.error ? errMsg : null,
             clearErrorMessage: nextStatus != PlaybackStatus.error,
           ),
@@ -1216,7 +1229,6 @@ class KtuberPlayerService {
             _shortsActivatingGeneration > 0 &&
             _shortsActivatingGeneration == _shortsPlayGeneration) {
           _receivedShortsFirstFrameDuringActivate = true;
-          _shortsReportedBufferingDuringActivate = false;
         }
         final width = (data['width'] as num?)?.toInt() ?? current.videoWidth;
         final height = (data['height'] as num?)?.toInt() ?? current.videoHeight;
@@ -1304,6 +1316,7 @@ class KtuberPlayerService {
         }
         emit(
           current.copyWith(
+            isAudioOnlyMode: data['isAudioOnly'] as bool?,
             selectedQuality: selectedQuality ?? current.selectedQuality,
             availableQualities: availableQualities,
             availableAudioTracks: availableAudioTracks,

@@ -24,6 +24,7 @@ class _Recorder implements KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> ids, {
     bool precacheFirst = true,
+    bool preferVietnameseAudio = true,
   }) async {
     calls.add(List.of(ids));
     return true;

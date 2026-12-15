@@ -40,6 +40,48 @@ abstract final class YtTheme {
     systemNavigationBarDividerColor: Colors.transparent,
   );
 
+  static const lightBars = SystemUiOverlayStyle(
+    statusBarColor: Colors.transparent,
+    statusBarIconBrightness: Brightness.dark,
+    statusBarBrightness: Brightness.light,
+    systemNavigationBarColor: Colors.transparent,
+    systemNavigationBarIconBrightness: Brightness.dark,
+    systemNavigationBarDividerColor: Colors.transparent,
+  );
+
+  static final light = ThemeData(
+    useMaterial3: true,
+    scaffoldBackgroundColor: Colors.white,
+    colorScheme: const ColorScheme.light(
+      primary: accent,
+      secondary: Color(0xff065fd4),
+      surface: Colors.white,
+      surfaceContainer: Color(0xfff2f2f2),
+      surfaceContainerHighest: Color(0xfff2f2f2),
+      onSurface: background,
+      onSurfaceVariant: Color(0xff606060),
+    ),
+    dividerColor: const Color(0x1f000000),
+    splashFactory: InkRipple.splashFactory,
+    appBarTheme: const AppBarThemeData(
+      backgroundColor: Colors.white,
+      foregroundColor: background,
+      systemOverlayStyle: lightBars,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+    ),
+    chipTheme: const ChipThemeData(
+      backgroundColor: Color(0xfff2f2f2),
+      selectedColor: background,
+      side: BorderSide.none,
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
+      shape: RoundedRectangleBorder(borderRadius: sheetRadius),
+    ),
+  );
+
   static final dark = ThemeData(
     useMaterial3: true,
     brightness: Brightness.dark,
@@ -48,6 +90,8 @@ abstract final class YtTheme {
       primary: accent,
       secondary: link,
       surface: elevated,
+      surfaceContainer: pill,
+      surfaceContainerHighest: elevated,
       onSurface: primaryText,
       onSurfaceVariant: secondaryText,
     ),

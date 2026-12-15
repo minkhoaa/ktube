@@ -108,11 +108,10 @@ class LibraryScreen extends ConsumerWidget {
     ListTile route(IconData icon, String label, Widget page, {String? count}) =>
         ListTile(
           minTileHeight: 50,
-          leading: Icon(icon, color: const Color(0xfff1f1f1)),
+          leading: Icon(icon),
           title: Text(
             label,
             style: const TextStyle(
-              color: Color(0xfff1f1f1),
               fontSize: 15,
               fontWeight: FontWeight.w500,
             ),
@@ -124,13 +123,10 @@ class LibraryScreen extends ConsumerWidget {
         );
 
     return Scaffold(
-      backgroundColor: const Color(0xff0f0f0f),
       appBar: AppBar(
-        backgroundColor: const Color(0xff0f0f0f),
         title: const Text(
           'Bạn',
           style: TextStyle(
-            color: Colors.white,
             fontSize: 21,
             fontWeight: FontWeight.bold,
           ),
@@ -272,7 +268,6 @@ class _Profile extends ConsumerWidget {
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     fontSize: 18,
-                    color: Color(0xfff1f1f1),
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -281,11 +276,11 @@ class _Profile extends ConsumerWidget {
                   style: FilledButton.styleFrom(
                     minimumSize: const Size(44, 36),
                     backgroundColor: auth.isLoggedIn
-                        ? const Color(0xff272727)
-                        : const Color(0xfff1f1f1),
+                        ? Theme.of(context).colorScheme.surfaceContainer
+                        : Theme.of(context).colorScheme.onSurface,
                     foregroundColor: auth.isLoggedIn
-                        ? Colors.white
-                        : const Color(0xff0f0f0f),
+                        ? Theme.of(context).colorScheme.onSurface
+                        : Theme.of(context).scaffoldBackgroundColor,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 6,
@@ -348,7 +343,6 @@ class _Section extends StatelessWidget {
                   style: const TextStyle(
                     fontWeight: FontWeight.bold,
                     fontSize: 17,
-                    color: Colors.white,
                   ),
                 ),
               ),
@@ -360,12 +354,12 @@ class _Section extends StatelessWidget {
                     child: OutlinedButton(
                       style: OutlinedButton.styleFrom(
                         minimumSize: const Size(44, 32),
-                        side: const BorderSide(color: Colors.white24),
+                        side: BorderSide(color: Theme.of(context).dividerColor),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
                           vertical: 6,
                         ),
-                        foregroundColor: const Color(0xfff1f1f1),
+                        foregroundColor: Theme.of(context).colorScheme.onSurface,
                       ),
                       onPressed: onAll,
                       child: Text(
@@ -424,7 +418,6 @@ class _Preview extends StatelessWidget {
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
         style: const TextStyle(
-          color: Color(0xfff1f1f1),
           fontSize: 13,
           height: 1.26,
           fontWeight: FontWeight.w500,

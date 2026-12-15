@@ -2,7 +2,6 @@ package com.ktuber.mediaengine.player
 
 import android.content.Context
 import android.hardware.display.DisplayManager
-import android.media.audiofx.Equalizer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -209,12 +208,16 @@ class KtuberMedia3Engine internal constructor(
     val dashBuilder: InMemoryDashBuilder = InMemoryDashBuilder(codecSelector)
     val sabrProvider: SabrStreamSourceProvider = SabrStreamSourceProvider(enabled = false)
 
+    private val unmeteredWifi = isUnmeteredWifiOverride ?: { WatchPreloadController.isUnmeteredWifi(appContext) }
+    fun canPreloadShortsBytes() = unmeteredWifi()
+
     val shortsPreloadController: ShortsPreloadController = ShortsPreloadController(
         extractor = extractor,
         httpEngine = httpEngine,
         poTokenProvider = poTokenProvider,
         simpleCache = simpleCache,
         codecSelector = codecSelector,
+        isUnmeteredWifiProvider = unmeteredWifi,
         shouldSkipBytePrecache = { videoId -> isStandbyShortsHoldingOrPreparing(videoId) },
     )
 
@@ -225,7 +228,7 @@ class KtuberMedia3Engine internal constructor(
         poTokenProvider = poTokenProvider,
         simpleCache = simpleCache,
         codecSelector = codecSelector,
-        isUnmeteredWifiProvider = isUnmeteredWifiOverride ?: { WatchPreloadController.isUnmeteredWifi(appContext) },
+        isUnmeteredWifiProvider = unmeteredWifi,
         isMainBusyProvider = { isMainSlotLoading() },
     )
 
@@ -240,9 +243,8 @@ class KtuberMedia3Engine internal constructor(
     ) {
         var player: ExoPlayer? = null
         var trackSelector: DefaultTrackSelector? = null
-        var equalizer: Equalizer? = null
-        var equalizerSessionId: Int = C.AUDIO_SESSION_ID_UNSET
-        var pendingEqualizerGainsDb: List<Double>? = null
+        var effects = SessionAudioEffects()
+        var isAudioOnly = false
         var attachedSurface: Surface? = null
         var surfaceAttachedToPlayer: Surface? = null
         var textureId: Long? = null
@@ -327,6 +329,41 @@ class KtuberMedia3Engine internal constructor(
         listeners.remove(listener)
     }
 
+    private var wakeMode = C.WAKE_MODE_NETWORK
+    private val releaseIdleStandby = Runnable { releaseStandbyShorts() }
+
+    fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        postOrRunOnMain {
+            wakeMode = if (enabled) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE
+            slots[SLOT_MAIN]?.player?.setWakeMode(wakeMode)
+        }
+    }
+
+    fun getCacheSizeBytes(): Long = simpleCache.cacheSpace
+
+    fun clearCache(): Boolean {
+        shortsPreloadController.cancelActivePreloads()
+        watchPreloadController.cancelActivePreloads()
+        extractor.clearCache()
+        // Keep the live SimpleCache and its database open for existing readers.
+        simpleCache.keys.toList().forEach(simpleCache::removeResource)
+        return true
+    }
+
+    fun setAudioOnlyMode(slot: String, enabled: Boolean): Boolean {
+        val key = normalizeSlot(slot)
+        runOnMainBlocking {
+            val player = getOrCreatePlayerOnMain(key)
+            val holder = slots.getValue(key)
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, enabled).build()
+            holder.isAudioOnly = enabled
+            if (key == SLOT_MAIN && enabled) watchPreloadController.cancelActivePreloads()
+            emitTracksChanged(holder, player.currentTracks)
+        }
+        return true
+    }
+
     fun getCodecProfile(): HardwareCodecProfile = codecSelector.getProfile()
 
     /**
@@ -402,6 +439,7 @@ class KtuberMedia3Engine internal constructor(
                 "availableQualities" to availableQualities,
                 "availableAudioTracks" to availableAudioTracks,
                 "isFirstFrameRendered" to holder.isFirstFrameRendered,
+                "isAudioOnly" to holder.isAudioOnly,
             )
         }
         return snapshot
@@ -548,7 +586,7 @@ class KtuberMedia3Engine internal constructor(
         }
         return watchPreloadController.prefetchWatch(
             videoIds = videoIds,
-            precacheFirst = precacheFirst,
+            precacheFirst = precacheFirst && slots[SLOT_MAIN]?.isAudioOnly != true,
             preferVietnameseAudio = preferVietnameseAudio,
         )
     }
@@ -570,8 +608,10 @@ class KtuberMedia3Engine internal constructor(
 
         val fastPathOrStart = withContext(Dispatchers.Main.immediate) {
             val holder = slots.getOrPut(SLOT_SHORTS_NEXT) { SlotHolder(SLOT_SHORTS_NEXT) }
+            mainHandler.removeCallbacks(releaseIdleStandby)
             val existingPlayer = holder.player
             if (!holder.isPreparingNewSource &&
+                holder.preferVietnameseAudio == request.preferVietnameseAudio &&
                 holder.preparedVideoId == videoId &&
                 holder.currentVideoId == videoId &&
                 existingPlayer != null &&
@@ -813,11 +853,13 @@ class KtuberMedia3Engine internal constructor(
         require(videoId.isNotEmpty()) { "videoId must not be blank" }
 
         val hitPayload = withContext(Dispatchers.Main.immediate) {
+            mainHandler.removeCallbacks(releaseIdleStandby)
             val standbyHolder = slots[SLOT_SHORTS_NEXT]
             val standbyPlayer = standbyHolder?.player
             val canActivateStandby = standbyHolder != null &&
                 standbyPlayer != null &&
                 !standbyHolder.isPreparingNewSource &&
+                standbyHolder.preferVietnameseAudio == request.preferVietnameseAudio &&
                 standbyHolder.preparedVideoId == videoId &&
                 standbyHolder.currentVideoId == videoId &&
                 standbyPlayer.playerError == null &&
@@ -865,6 +907,9 @@ class KtuberMedia3Engine internal constructor(
             val oldActiveHolder = slots.getOrPut(SLOT_SHORTS) { SlotHolder(SLOT_SHORTS) }
             standbyHolder.beginGeneration()
             oldActiveHolder.beginGeneration()
+            oldActiveHolder.effects.release()
+            standbyHolder.effects = oldActiveHolder.effects
+            oldActiveHolder.effects = SessionAudioEffects()
             oldActiveHolder.slot = SLOT_SHORTS_NEXT
             standbyHolder.slot = SLOT_SHORTS
             slots[SLOT_SHORTS] = standbyHolder
@@ -945,6 +990,7 @@ class KtuberMedia3Engine internal constructor(
             attachSurfaceIfNeededOnMain(standbyHolder, standbyPlayer)
             standbyPlayer.repeatMode = if (request.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             standbyPlayer.volume = 1f
+            rebindEffects(standbyHolder, standbyPlayer.audioSessionId)
             standbyPlayer.play()
             startProgressTickerOnMain(standbyHolder)
 
@@ -1000,6 +1046,8 @@ class KtuberMedia3Engine internal constructor(
             linkedMapOf<String, Any?>(
                 "textureId" to (standbyHolder.textureId ?: -1L),
                 "preDecodedHit" to true,
+                "firstFrameRendered" to standbyHolder.isFirstFrameRendered,
+                "playbackState" to standbyPlayer.playbackState,
                 "playGeneration" to standbyHolder.playGeneration,
                 "videoId" to (manifest?.videoId ?: videoId),
                 "durationMs" to durationMs,
@@ -1034,12 +1082,16 @@ class KtuberMedia3Engine internal constructor(
                 loop = request.loop,
             ),
         )
+        var firstFrameRendered = false
+        var playbackState = Player.STATE_IDLE
         var activeTextureId = -1L
         var activeWidth = 0
         var activeHeight = 0
         withContext(Dispatchers.Main.immediate) {
             val activeHolder = slots[SLOT_SHORTS]
             activeTextureId = activeHolder?.textureId ?: -1L
+            firstFrameRendered = activeHolder?.isFirstFrameRendered == true
+            playbackState = activeHolder?.player?.playbackState ?: Player.STATE_IDLE
             activeWidth = activeHolder?.lastVideoWidth?.takeIf { it > 0 }
                 ?: activeHolder?.player?.videoSize?.width?.coerceAtLeast(0)
                 ?: 0
@@ -1050,6 +1102,8 @@ class KtuberMedia3Engine internal constructor(
         return base + mapOf(
             "textureId" to activeTextureId,
             "preDecodedHit" to false,
+            "firstFrameRendered" to firstFrameRendered,
+            "playbackState" to playbackState,
             "width" to activeWidth,
             "height" to activeHeight,
         )
@@ -1083,6 +1137,7 @@ class KtuberMedia3Engine internal constructor(
         // BEFORE starting the telemetry session so stale audio, progress ticks, decoder init,
         // or firstFrame callbacks from the previous video can NEVER leak into the new video!
         val (holder, generation) = withContext(Dispatchers.Main.immediate) {
+            if (slot == SLOT_SHORTS) mainHandler.removeCallbacks(releaseIdleStandby)
             val holder = slots.getOrPut(slot) { SlotHolder(slot) }
             val generation = holder.beginGeneration()
             holder.recoveryJob?.cancel()
@@ -1218,9 +1273,7 @@ class KtuberMedia3Engine internal constructor(
                     player.playWhenReady = effectiveAutoPlay
                     player.prepare()
 
-                    holder.pendingEqualizerGainsDb?.let { gains ->
-                        applyEqualizerOnMain(holder, player, gains)
-                    }
+                    rebindEffects(holder, player.audioSessionId)
                     startProgressTickerOnMain(holder)
                 }
 
@@ -1384,9 +1437,7 @@ class KtuberMedia3Engine internal constructor(
                 player.playWhenReady = effectiveAutoPlay
                 player.prepare()
 
-                holder.pendingEqualizerGainsDb?.let { gains ->
-                    applyEqualizerOnMain(holder, player, gains)
-                }
+                rebindEffects(holder, player.audioSessionId)
                 startProgressTickerOnMain(holder)
             }
 
@@ -1440,6 +1491,9 @@ class KtuberMedia3Engine internal constructor(
         postOrRunOnMain {
             pauseSingleSlotOnMain(normalized, muteStandby = normalized == SLOT_SHORTS_NEXT)
             if (normalized == SLOT_SHORTS) {
+                shortsPreloadController.cancelActivePreloads()
+                mainHandler.removeCallbacks(releaseIdleStandby)
+                mainHandler.postDelayed(releaseIdleStandby, 15_000L)
                 pauseSingleSlotOnMain(SLOT_SHORTS_NEXT, muteStandby = true)
             }
         }
@@ -1465,6 +1519,7 @@ class KtuberMedia3Engine internal constructor(
     fun resume(slot: String): Boolean {
         val normalized = normalizeSlot(slot)
         postOrRunOnMain {
+            if (normalized == SLOT_SHORTS) mainHandler.removeCallbacks(releaseIdleStandby)
             val holder = slots[normalized] ?: return@postOrRunOnMain
             holder.pausedWhilePreparing = false
             holder.isRefreshingPausedFrame = false
@@ -1527,6 +1582,8 @@ class KtuberMedia3Engine internal constructor(
             holder.standbyFirstByteReceived = false
             holder.lastVideoWidth = 0
             holder.lastVideoHeight = 0
+            if (holder.isAudioOnly) setAudioOnlyMode(normalized, false)
+            holder.effects.release()
             holder.player?.stop()
             holder.player?.clearMediaItems()
             stopProgressTickerOnMain(holder)
@@ -1650,30 +1707,27 @@ class KtuberMedia3Engine internal constructor(
         return accepted
     }
 
-    fun setEqualizer(slot: String, gainsDb: List<Double>): Boolean {
-        val normalized = normalizeSlot(slot)
-        postOrRunOnMain {
-            val sanitized = gainsDb.map { if (it.isFinite()) it else 0.0 }
-            val allZero = sanitized.isEmpty() || sanitized.all { kotlin.math.abs(it) < 0.01 }
-            if (allZero) {
-                val existing = slots[normalized] ?: return@postOrRunOnMain
-                existing.pendingEqualizerGainsDb = null
-                releaseEqualizer(existing)
-                return@postOrRunOnMain
-            }
-            val holder = slots.getOrPut(normalized) { SlotHolder(normalized) }
-            holder.pendingEqualizerGainsDb = sanitized
-            val player = holder.player ?: return@postOrRunOnMain
-            applyEqualizerOnMain(holder, player, sanitized)
+    fun setEqualizer(
+        slot: String,
+        gainsDb: List<Double>,
+        bassBoostStrength: Int = 0,
+        virtualizerStrength: Int = 0,
+    ): Map<String, Any?> {
+        val key = normalizeSlot(slot)
+        lateinit var status: Map<String, Any?>
+        runOnMainBlocking {
+            val holder = slots.getOrPut(key) { SlotHolder(key) }
+            holder.effects.configure(gainsDb, bassBoostStrength, virtualizerStrength)
+            status = holder.effects.bind(holder.player?.audioSessionId ?: 0)
         }
-        return true
+        return status
     }
 
     internal fun hasActiveEqualizer(slot: String): Boolean {
         val normalized = normalizeSlot(slot)
         var active = false
         runOnMainBlocking {
-            active = slots[normalized]?.equalizer != null
+            active = slots[normalized]?.effects?.hasEqualizer == true
         }
         return active
     }
@@ -1682,7 +1736,7 @@ class KtuberMedia3Engine internal constructor(
         val normalized = normalizeSlot(slot)
         var pending = false
         runOnMainBlocking {
-            pending = slots[normalized]?.pendingEqualizerGainsDb != null
+            pending = slots[normalized]?.effects?.hasGains == true
         }
         return pending
     }
@@ -1745,7 +1799,7 @@ class KtuberMedia3Engine internal constructor(
         standby.lastVideoHeight = 0
         standby.lastEmittedStatus = STATUS_IDLE
         stopProgressTickerOnMain(standby)
-        releaseEqualizer(standby)
+        standby.effects.release()
         if (standby.player != null) {
             listeners.forEach { listener ->
                 runCatching { listener.onSlotPlayerDisposed(SLOT_SHORTS_NEXT) }
@@ -1779,7 +1833,7 @@ class KtuberMedia3Engine internal constructor(
         holder.standbyPoTokenPresent = false
         holder.standbyFirstByteReceived = false
         stopProgressTickerOnMain(holder)
-        releaseEqualizer(holder)
+        holder.effects.release()
         // Notify lifecycle listeners (e.g. KtuberMediaSessionService) BEFORE releasing ExoPlayer
         // so MediaSession never holds a dangling reference to a released player.
         listeners.forEach { listener ->
@@ -1796,6 +1850,7 @@ class KtuberMedia3Engine internal constructor(
     }
 
     fun releaseAll() {
+        mainHandler.removeCallbacks(releaseIdleStandby)
         engineScope.cancel()
         shortsPreloadController.release()
         watchPreloadController.release()
@@ -1853,6 +1908,7 @@ class KtuberMedia3Engine internal constructor(
             .setLooper(Looper.getMainLooper())
             .build()
 
+        if (slot == SLOT_MAIN) player.setWakeMode(wakeMode)
         player.addListener(createPlayerListener(holder, player))
         player.addAnalyticsListener(createAnalyticsListener(holder, player))
 
@@ -1887,7 +1943,7 @@ class KtuberMedia3Engine internal constructor(
                 if (playbackState == Player.STATE_READY) {
                     emitTracksChanged(holder, player.currentTracks)
                     emitProgress(holder, player)
-                    holder.pendingEqualizerGainsDb?.let { applyEqualizerOnMain(holder, player, it) }
+                    rebindEffects(holder, player.audioSessionId)
                 }
             }
 
@@ -2001,10 +2057,7 @@ class KtuberMedia3Engine internal constructor(
             }
 
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
-                if (holder.slot == SLOT_SHORTS_NEXT) return
-                holder.pendingEqualizerGainsDb?.let { gains ->
-                    applyEqualizerOnMain(holder, player, gains)
-                }
+                if (holder.slot != SLOT_SHORTS_NEXT) rebindEffects(holder, audioSessionId)
             }
         }
     }
@@ -2356,55 +2409,10 @@ class KtuberMedia3Engine internal constructor(
                 matchingAudioIndices(group, trackId).any(group::isTrackSelected)
         }
 
-    private fun applyEqualizerOnMain(
-        holder: SlotHolder,
-        player: ExoPlayer,
-        gainsDb: List<Double>,
-    ) {
-        val sanitized = gainsDb.map { if (it.isFinite()) it else 0.0 }
-        val allZero = sanitized.isEmpty() || sanitized.all { kotlin.math.abs(it) < 0.01 }
-        if (allZero) {
-            holder.pendingEqualizerGainsDb = null
-            releaseEqualizer(holder)
-            return
-        }
-
-        val sessionId = player.audioSessionId
-        if (sessionId == C.AUDIO_SESSION_ID_UNSET || sessionId == 0) return
-
-        runCatching {
-            if (holder.equalizer != null && holder.equalizerSessionId != sessionId) {
-                releaseEqualizer(holder)
-            }
-            val eq = holder.equalizer ?: Equalizer(0, sessionId).also {
-                holder.equalizer = it
-                holder.equalizerSessionId = sessionId
-            }
-            val numBands = eq.numberOfBands.toInt()
-            if (numBands <= 0) return
-            val range = eq.bandLevelRange
-            val minMb = range[0].toInt()
-            val maxMb = range[1].toInt()
-            eq.enabled = true
-            for (band in 0 until numBands) {
-                val mappedIdx = if (sanitized.size == numBands) {
-                    band
-                } else {
-                    ((band.toDouble() / numBands) * sanitized.size).toInt().coerceIn(0, sanitized.lastIndex)
-                }
-                val millibels = (sanitized[mappedIdx] * 100.0).toInt().coerceIn(minMb, maxMb).toShort()
-                eq.setBandLevel(band.toShort(), millibels)
-            }
-        }.onFailure { err ->
-            Log.w(TAG, "Equalizer configuration unavailable on slot=${holder.slot}: ${err.message}")
-        }
-    }
-
-    private fun releaseEqualizer(holder: SlotHolder) {
-        runCatching { holder.equalizer?.enabled = false }
-        runCatching { holder.equalizer?.release() }
-        holder.equalizer = null
-        holder.equalizerSessionId = C.AUDIO_SESSION_ID_UNSET
+    private fun rebindEffects(holder: SlotHolder, sessionId: Int) {
+        if (!holder.effects.requested) return
+        val status = holder.effects.bind(sessionId)
+        emitEvent(holder, status + ("type" to "audioEffects"))
     }
 
     private fun pauseOtherSlotsOnMain(activeSlot: String) {
@@ -2567,11 +2575,15 @@ class KtuberMedia3Engine internal constructor(
     }
 
     private fun emitState(holder: SlotHolder, status: String, errorMessage: String?) {
-        if (status == STATUS_ERROR) holder.terminalErrorMessage = errorMessage ?: "Playback error"
+        if (status == STATUS_ERROR) {
+            holder.effects.release()
+            holder.terminalErrorMessage = errorMessage ?: "Playback error"
+        }
         if (holder.lastEmittedStatus == status && errorMessage == null) return
         holder.lastEmittedStatus = status
         val event = linkedMapOf<String, Any?>(
             "type" to "state",
+            "isAudioOnly" to holder.isAudioOnly,
             "status" to status,
             "errorMessage" to errorMessage,
         )
@@ -2620,6 +2632,7 @@ class KtuberMedia3Engine internal constructor(
             holder,
             linkedMapOf(
                 "type" to "tracksChanged",
+                "isAudioOnly" to holder.isAudioOnly,
                 "selectedQuality" to selectedQuality,
                 "selectedAudioTrackId" to holder.selectedAudioTrackId,
                 "availableQualities" to availableQualities,

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/theme/yt_theme.dart';
+import 'features/settings/providers/settings_provider.dart';
+import 'features/sound_effects/providers/equalizer_provider.dart';
 import 'features/player/presentation/persistent_shell.dart';
 import 'features/feed/presentation/feed_screen.dart';
 import 'features/shorts/presentation/shorts_screen.dart';
@@ -14,17 +16,21 @@ void main() {
   runApp(const ProviderScope(child: KTuberApp()));
 }
 
-class KTuberApp extends StatelessWidget {
+class KTuberApp extends ConsumerWidget {
   const KTuberApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(equalizerProvider.notifier);
+    final mode = ref.watch(settingsProvider.select((s) => s.themeMode));
     return MaterialApp(
       title: 'KTuber',
       debugShowCheckedModeBanner: false,
-      theme: YtTheme.dark,
+      theme: YtTheme.light,
+      darkTheme: YtTheme.dark,
+      themeMode: mode,
       builder: (context, child) => AnnotatedRegion<SystemUiOverlayStyle>(
-        value: YtTheme.systemBars,
+        value: Theme.of(context).appBarTheme.systemOverlayStyle!,
         child: child!,
       ),
       home: const PersistentShell(

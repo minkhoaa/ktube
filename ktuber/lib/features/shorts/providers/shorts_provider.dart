@@ -7,6 +7,7 @@ import '../../../core/player/player_state.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../history/providers/history_provider.dart';
 import '../../player/providers/player_provider.dart';
+import '../../settings/providers/settings_provider.dart';
 
 class ShortsState {
   final List<ShortsItem> items;
@@ -79,6 +80,8 @@ class ShortsState {
 class ShortsNotifier extends StateNotifier<ShortsState> {
   final InnertubeClient _client;
   final KtuberPlayerService _playerService;
+  final bool Function()? preferVietnamese;
+  Future<void>? _settingsReady;
 
   StreamSubscription<KtuberPlayerState>? _shortsSub;
   StreamSubscription<KtuberPlayerState>? _watchSub;
@@ -134,9 +137,12 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   /// eliminate Ghost Background Shorts on Home Feed startup.
   ShortsNotifier({
     this.onWatched,
+    this.preferVietnamese,
+    Future<void>? settingsReady,
     required InnertubeClient client,
     required KtuberPlayerService playerService,
-  }) : _client = client,
+  }) : _settingsReady = settingsReady,
+       _client = client,
        _playerService = playerService,
        super(ShortsState(shortsTextureId: playerService.shortsTextureId)) {
     _shortsSub = _playerService.shortsStateStream.listen(_syncFromService);
@@ -282,8 +288,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         isCurrentError
             ? false
             : (matchesCurrent
-                ? (state.isFirstFrameRendered ||
-                    serviceState.isFirstFrameRendered)
+                ? serviceState.isFirstFrameRendered
                 : state.isFirstFrameRendered);
     final nextVideoWidth = serviceState.videoWidth > 0
         ? serviceState.videoWidth
@@ -561,6 +566,10 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         _validTextureId(state.shortsTextureId) ??
         _validTextureId(_playerService.shortsTextureId) ??
         await _initializeTexture();
+    if (_settingsReady != null) {
+      await _settingsReady;
+      _settingsReady = null;
+    }
     if (!mounted ||
         generation != _playGeneration ||
         !state.isActive ||
@@ -585,7 +594,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         title: item.title,
         author: item.channelTitle,
         thumbnailUrl: item.thumbnailUrl,
-        preferVietnameseAudio: true,
+        preferVietnameseAudio: preferVietnamese?.call() ?? true,
         loop: true,
       );
       if (_activatingGeneration == generation) {
@@ -773,7 +782,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
                 title: nextItem.title,
                 author: nextItem.channelTitle,
                 thumbnailUrl: nextItem.thumbnailUrl,
-                preferVietnameseAudio: true,
+                preferVietnameseAudio: preferVietnamese?.call() ?? true,
               )
               .catchError((_) => null),
         );
@@ -796,7 +805,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
       }
     }
     if (upcomingIds.isNotEmpty) {
-      unawaited(_playerService.preloadShorts(upcomingIds).catchError((_) {}));
+      unawaited(_playerService.preloadShorts(upcomingIds, preferVietnameseAudio: preferVietnamese?.call() ?? true).catchError((_) {}));
     }
   }
 
@@ -804,6 +813,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     if (state.isPlaying) {
       _userPaused = true;
       _playGeneration++;
+      _clearPreparedTracking();
       state = state.copyWith(isPlaying: false);
       unawaited(_playerService.pauseShorts().catchError((_) {}));
     } else {
@@ -860,5 +870,7 @@ final shortsProvider = StateNotifierProvider<ShortsNotifier, ShortsState>((
   final client = ref.watch(innertubeClientProvider);
   final playerService = ref.watch(playerServiceProvider);
   return ShortsNotifier(client: client, playerService: playerService,
+    settingsReady: ref.read(settingsProvider.notifier).ready,
+    preferVietnamese: () => ref.read(settingsProvider).prioritizeVietnameseDub,
     onWatched: (video) => ref.read(historyProvider.notifier).recordHistory(video));
 });

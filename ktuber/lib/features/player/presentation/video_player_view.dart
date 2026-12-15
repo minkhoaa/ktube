@@ -822,14 +822,18 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                                 ),
                               );
                         },
-                        onBackgroundPlay: () {
-                          _handleCollapse();
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text('Đang phát âm thanh dưới nền'),
-                              duration: Duration(seconds: 2),
-                            ),
-                          );
+                        onBackgroundPlay: () async {
+                          final player = ref.read(playerProvider.notifier);
+                          final enabled = await player.setAudioOnlyMode(true);
+                          if (!context.mounted) return;
+                          if (!enabled) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('Không thể bật chế độ chỉ âm thanh')),
+                            );
+                            return;
+                          }
+                          if (!ref.read(playerProvider).isPlaying) await player.resume();
+                          if (mounted) _handleCollapse();
                         },
                         onPiP: () => _enterPip(context, ref),
                         onSetSleepTimer: () => _showSleepTimerPicker(context),

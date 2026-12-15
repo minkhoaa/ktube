@@ -11,6 +11,7 @@ class SettingsState {
   final int doubleTapSeekSeconds;
   final bool autoplayEnabled;
   final bool autoPipEnabled;
+  final String backgroundPlayMode;
 
   const SettingsState({
     this.themeMode = ThemeMode.dark,
@@ -20,6 +21,7 @@ class SettingsState {
     this.doubleTapSeekSeconds = 10,
     this.autoplayEnabled = true,
     this.autoPipEnabled = true,
+    this.backgroundPlayMode = 'always',
   });
 
   SettingsState copyWith({
@@ -30,6 +32,7 @@ class SettingsState {
     int? doubleTapSeekSeconds,
     bool? autoplayEnabled,
     bool? autoPipEnabled,
+    String? backgroundPlayMode,
   }) {
     return SettingsState(
       themeMode: themeMode ?? this.themeMode,
@@ -41,6 +44,7 @@ class SettingsState {
       doubleTapSeekSeconds: doubleTapSeekSeconds ?? this.doubleTapSeekSeconds,
       autoplayEnabled: autoplayEnabled ?? this.autoplayEnabled,
       autoPipEnabled: autoPipEnabled ?? this.autoPipEnabled,
+      backgroundPlayMode: backgroundPlayMode ?? this.backgroundPlayMode,
     );
   }
 
@@ -52,6 +56,7 @@ class SettingsState {
     doubleTapSeekSeconds: map['doubleTapSeekSeconds'] as int,
     autoplayEnabled: map['autoplayEnabled'] as bool? ?? true,
     autoPipEnabled: map['autoPipEnabled'] as bool? ?? true,
+    backgroundPlayMode: map['backgroundPlayMode'] as String? ?? 'always',
   );
 }
 
@@ -59,10 +64,11 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
   SettingsNotifier([SettingsStore? store])
     : _store = store ?? SettingsStore(),
       super(const SettingsState()) {
-    _sync(_store.load());
+    ready = _sync(_store.load());
   }
 
   final SettingsStore _store;
+  late final Future<void> ready;
   int _revision = 0;
 
   Future<void> _sync(Future<Map<String, Object?>> operation) async {
@@ -104,6 +110,11 @@ class SettingsNotifier extends StateNotifier<SettingsState> {
   void setAutoPipEnabled(bool value) {
     state = state.copyWith(autoPipEnabled: value);
     _sync(_store.save({'autoPipEnabled': value}));
+  }
+
+  void setBackgroundPlayMode(String mode) {
+    state = state.copyWith(backgroundPlayMode: mode);
+    _sync(_store.save({'backgroundPlayMode': mode}));
   }
 
   void setDoubleTapSeekSeconds(int seconds) {

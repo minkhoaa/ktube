@@ -154,7 +154,6 @@ class LibraryMediaRow extends StatelessWidget {
                     fontWeight: FontWeight.w500,
                     fontSize: 14,
                     height: 1.28,
-                    color: Color(0xfff1f1f1),
                   ),
                 ),
                 if (author.isNotEmpty)
@@ -164,7 +163,7 @@ class LibraryMediaRow extends StatelessWidget {
                       author,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(color: libraryMuted, fontSize: 12),
+                      style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant, fontSize: 12),
                     ),
                   ),
                 if (detail != null)

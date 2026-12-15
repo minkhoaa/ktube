@@ -7,6 +7,9 @@ import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
+import 'package:ktuber/features/player/presentation/video_player_view.dart';
+import 'package:ktuber/features/settings/providers/settings_provider.dart';
+import '../../core/player/queue_fixture.dart';
 
 const sampleVideo = VideoItem(
   id: 'test_id',
@@ -52,6 +55,51 @@ bool _expanded(WidgetTester tester) => ProviderScope.containerOf(
 ).read(playerExpandedProvider);
 
 void main() {
+  testWidgets('background action resumes audio, keeps screen off, and expansion restores video', (t) async {
+    final screen = <bool>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.ktuber/system_player'),
+      (call) async {
+        if (call.method == 'setKeepScreenOn') screen.add(call.arguments['enabled'] as bool);
+        return false;
+      },
+    );
+    final f = QueueFixture();
+    f.scope.read(playerExpandedProvider.notifier).state = true;
+    await f.player.playVideo(clip('audio'));
+    f.status('playing');
+    await t.pump();
+    expect(screen.last, isTrue);
+    await f.player.pause();
+    await t.pumpWidget(UncontrolledProviderScope(
+      container: f.scope,
+      child: MaterialApp(home: Scaffold(body: Consumer(builder: (_, ref, _) =>
+        ref.watch(playerExpandedProvider)
+          ? VideoPlayerView(onCollapse: () => f.scope.read(playerExpandedProvider.notifier).state = false)
+          : const MiniplayerView()))),
+    ));
+    await t.pump();
+    await t.ensureVisible(find.text('Phát nền'));
+    await t.tap(find.text('Phát nền'));
+    await t.pump();
+    await t.pump();
+    expect(f.scope.read(playerProvider).isPlaying, isTrue);
+    expect(f.scope.read(playerProvider).isAudioOnlyMode, isTrue);
+    expect(find.text('Đang nghe nền (chỉ âm thanh)'), findsOneWidget);
+    expect(screen.last, isFalse);
+    await t.tap(find.byIcon(Icons.headphones));
+    await t.pump();
+    expect(f.scope.read(playerProvider).isAudioOnlyMode, isFalse);
+    expect(screen.last, isTrue);
+    expect(f.backend.calls.where((c) => c.method == 'setAudioOnlyMode').map((c) => c.args['enabled']), [true, false]);
+    f.scope.read(settingsProvider.notifier).setBackgroundPlayMode('off');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pump();
+    expect(f.scope.read(playerProvider).isPlaying, isFalse);
+    expect(screen.last, isFalse);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  });
+
   testWidgets(
     'Next is disabled without related videos and plays in place at 320dp',
     (tester) async {

@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.view.WindowManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
@@ -136,6 +140,35 @@ class MainActivity : FlutterActivity() {
                         deepLinkReady = true
                         result.success(pendingDeepLink)
                         pendingDeepLink = null
+                    }
+                    "isMeteredNetwork" -> result.success(
+                        getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered,
+                    )
+                    "isInPipMode" -> result.success(
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode,
+                    )
+                    "hasExternalAudio" -> result.success(
+                        getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+                            .any { device ->
+                                when (device.type) {
+                                    AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                                    AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+                                    AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE,
+                                    AudioDeviceInfo.TYPE_HDMI, AudioDeviceInfo.TYPE_HDMI_ARC,
+                                    AudioDeviceInfo.TYPE_BLE_HEADSET, AudioDeviceInfo.TYPE_BLE_SPEAKER,
+                                    AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_HEARING_AID -> true
+                                    else -> false
+                                }
+                            },
+                    )
+                    "setKeepScreenOn" -> {
+                        val flag = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                        if (call.argument<Boolean>("enabled") == true) window.addFlags(flag) else window.clearFlags(flag)
+                        result.success(true)
+                    }
+                    "setBackgroundPlaybackEnabled" -> {
+                        KtuberEngineHolder.getOrCreate(this).setBackgroundPlaybackEnabled(call.argument<Boolean>("enabled") == true)
+                        result.success(true)
                     }
                     "isPipSupported" -> {
                         val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&

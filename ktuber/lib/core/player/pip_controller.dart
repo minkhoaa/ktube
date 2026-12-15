@@ -74,6 +74,25 @@ class PipController {
     }
   }
 
+  Future<bool> _systemFlag(String method, [bool? enabled]) async {
+    try {
+      return await _channel.invokeMethod<bool>(
+        method, enabled == null ? null : {'enabled': enabled},
+      ) ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<bool> isMeteredNetwork() => _systemFlag('isMeteredNetwork');
+  Future<bool> hasExternalAudio() => _systemFlag('hasExternalAudio');
+  Future<bool> inNativePip() => _systemFlag('isInPipMode');
+  Future<bool> setKeepScreenOn(bool enabled) => _systemFlag('setKeepScreenOn', enabled);
+  Future<bool> setBackgroundPlaybackEnabled(bool enabled) =>
+      _systemFlag('setBackgroundPlaybackEnabled', enabled);
+
   Future<bool> isPipSupported() async {
     try {
       final bool? result = await _channel.invokeMethod<bool>('isPipSupported');

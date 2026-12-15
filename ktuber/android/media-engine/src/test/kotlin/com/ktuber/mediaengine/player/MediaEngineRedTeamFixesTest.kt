@@ -346,25 +346,49 @@ class MediaEngineRedTeamFixesTest {
             val snapAudios = snapshot["availableAudioTracks"] as List<Map<String, Any?>>
             assertEquals(true, snapAudios.first { it["id"] == "en.4" }["isDefault"])
 
+            val pendingEffects = engine.setEqualizer("shorts", emptyList(), 420, 750)
+            assertEquals(false, pendingEffects["applied"])
+            assertNull(pendingEffects["error"])
+            assertTrue(pendingEffects.containsKey("bassBoostSupported"))
+            assertTrue(pendingEffects.containsKey("virtualizerSupported"))
+            assertEquals(true, engine.setEqualizer("shorts", emptyList())["applied"])
+
+            engine.setAudioOnlyMode("main", true)
+            assertTrue(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+            assertEquals(true, engine.getSlotSnapshot("main")!!["isAudioOnly"])
+            engine.setAudioOnlyMode("main", false)
+            assertFalse(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
+
             // [P2] Flat Equalizer gains must cleanly release/avoid allocating DSP and clear pending state.
-            assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, listOf(3.0, 1.5, 0.0, -1.0, 2.0)))
+            assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, listOf(3.0, 1.5, 0.0, -1.0, 2.0)).containsKey("applied"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertTrue("Non-zero EQ gains should be tracked as pending", engine.hasPendingEqualizer(KtuberMedia3Engine.SLOT_MAIN))
 
-            assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, listOf(0.0, 0.0, 0.0, 0.0, 0.0)))
+            assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, listOf(0.0, 0.0, 0.0, 0.0, 0.0)).containsKey("applied"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse("Flat 0.0 EQ must clear pending gains", engine.hasPendingEqualizer(KtuberMedia3Engine.SLOT_MAIN))
             assertFalse("Flat 0.0 EQ must not retain active Equalizer DSP", engine.hasActiveEqualizer(KtuberMedia3Engine.SLOT_MAIN))
 
-            assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, listOf(Double.NaN, 0.0, Double.POSITIVE_INFINITY)))
+            assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, listOf(Double.NaN, 0.0, Double.POSITIVE_INFINITY)).containsKey("applied"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse("Non-finite flat EQ must clear pending gains", engine.hasPendingEqualizer(KtuberMedia3Engine.SLOT_MAIN))
             assertFalse("Non-finite flat EQ must not allocate Equalizer DSP", engine.hasActiveEqualizer(KtuberMedia3Engine.SLOT_MAIN))
 
-            assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, emptyList()))
+            assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, emptyList()).containsKey("applied"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertFalse(engine.hasPendingEqualizer(KtuberMedia3Engine.SLOT_MAIN))
             assertFalse(engine.hasActiveEqualizer(KtuberMedia3Engine.SLOT_MAIN))
+
+            val cache = engine.simpleCache
+            val hole = cache.startReadWrite("step3b", 0, 4)
+            val file = cache.startFile("step3b", 0, 4)
+            file.writeBytes(byteArrayOf(1, 2, 3, 4))
+            cache.commitFile(file, 4)
+            cache.releaseHoleSpan(hole)
+            assertTrue(engine.getCacheSizeBytes() > 0)
+            engine.clearCache()
+            verify(mockExtractor).clearCache()
+            assertEquals(0L, engine.getCacheSizeBytes())
 
             // After stop(), getSlotSnapshot returns null.
             engine.stop(KtuberMedia3Engine.SLOT_MAIN)

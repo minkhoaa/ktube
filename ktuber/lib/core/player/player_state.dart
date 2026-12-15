@@ -13,6 +13,7 @@ class KtuberPlayerState {
   final Duration bufferPosition;
   final double playbackRate;
   final bool isLooping;
+  final bool isAudioOnlyMode;
   final bool isOffline;
   final String? localUri;
   final String? errorMessage;
@@ -38,6 +39,7 @@ class KtuberPlayerState {
     this.bufferPosition = Duration.zero,
     this.playbackRate = 1.0,
     this.isLooping = false,
+    this.isAudioOnlyMode = false,
     this.isOffline = false,
     this.localUri,
     this.errorMessage,
@@ -74,6 +76,7 @@ class KtuberPlayerState {
     Duration? bufferPosition,
     double? playbackRate,
     bool? isLooping,
+    bool? isAudioOnlyMode,
     bool? isOffline,
     String? localUri,
     String? errorMessage,
@@ -108,6 +111,7 @@ class KtuberPlayerState {
       bufferPosition: bufferPosition ?? this.bufferPosition,
       playbackRate: playbackRate ?? this.playbackRate,
       isLooping: isLooping ?? this.isLooping,
+      isAudioOnlyMode: isAudioOnlyMode ?? this.isAudioOnlyMode,
       isOffline: isOffline ?? this.isOffline,
       localUri: isOffline == false ? null : (localUri ?? this.localUri),
       errorMessage:

@@ -14,6 +14,7 @@ import 'package:ktuber/core/player/ktuber_player_backend.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/shorts/providers/shorts_provider.dart';
+import 'package:ktuber/features/settings/providers/settings_provider.dart';
 
 import '../../core/player/player_service_test.dart'
     show FakeKtuberPlayerBackend;
@@ -187,6 +188,7 @@ void main() {
             videoId: 'b',
             textureId: 303,
             preDecodedHit: true,
+            firstFrameRendered: true,
           ),
         );
         await Future<void>.delayed(Duration.zero);
@@ -253,6 +255,33 @@ void main() {
     await t.pump();
     await t.pump();
   }
+
+  testWidgets('background pauses Shorts and resume keeps the poster until a real frame', (t) async {
+    init();
+    feed.pending.complete(_items);
+    container.read(settingsProvider.notifier).toggleVietnameseDub(false);
+    backend.onActivatePreparedShort = (id) async => PlayVideoResult(
+      videoId: id, textureId: 303, preDecodedHit: true, playbackState: 3,
+    );
+    await mountShorts(t);
+    expect(container.read(shortsProvider).isFirstFrameRendered, isFalse);
+    expect(backend.calls.lastWhere((c) => c.method == 'activatePreparedShort').args['preferVietnameseAudio'], isFalse);
+    expect(service.shortsState.isFirstFrameRendered, isFalse);
+    backend.frame('a', 303);
+    await t.pump();
+    expect(container.read(shortsProvider).isFirstFrameRendered, isTrue);
+    expect(backend.calls.lastWhere((c) => c.method == 'prepareNextShort').args['preferVietnameseAudio'], isFalse);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await t.pump();
+    expect(container.read(isShortsActiveProvider), isFalse);
+    expect(backend.calls.last.method, 'pause');
+    expect(backend.calls.last.args['slot'], 'shorts');
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(container.read(isShortsActiveProvider), isTrue);
+    expect(backend.calls.any((c) => c.method == 'resume' && c.args['slot'] == 'shorts'), isTrue);
+  });
 
   testWidgets('a delayed pause cannot push Search after leaving Shorts', (
     t,
