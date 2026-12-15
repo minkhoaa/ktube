@@ -38,6 +38,7 @@ import com.ktuber.mediaengine.transport.UnifiedHttpEngine
 import com.ktuber.mediaengine.upstream.YouTubeRangeDataSourceFactory
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -468,29 +469,36 @@ class MediaEngineCacheAndTrackSelectionTest {
             // Before caching, findPrecachedVideoStream returns null.
             assertNull(controller.findPrecachedVideoStream(manifest))
 
-            // Populate SimpleCache with head bytes of itag 247 via CacheWriter (same path as ShortsPreloadController).
-            val headBytes = ByteArray(2048) { it.toByte() }
-            val cacheKey = InMemoryDashBuilder.buildCacheKey("vertShort01", short720)
-            val byteArrayFactory = androidx.media3.datasource.DataSource.Factory {
-                androidx.media3.datasource.ByteArrayDataSource(headBytes)
+            fun cacheHead(videoId: String, bytes: Int) {
+                val cacheDs = CacheDataSource.Factory()
+                    .setCache(simpleCache)
+                    .setUpstreamDataSourceFactory { androidx.media3.datasource.ByteArrayDataSource(ByteArray(bytes)) }
+                    .createDataSourceForDownloading()
+                CacheWriter(
+                    cacheDs,
+                    DataSpec.Builder()
+                        .setUri(short720.url)
+                        .setLength(bytes.toLong())
+                        .setKey(InMemoryDashBuilder.buildCacheKey(videoId, short720))
+                        .build(),
+                    null,
+                    null,
+                ).cache()
             }
-            val cacheDs = CacheDataSource.Factory()
-                .setCache(simpleCache)
-                .setUpstreamDataSourceFactory(byteArrayFactory)
-                .createDataSourceForDownloading()
-            CacheWriter(
-                cacheDs,
-                DataSpec.Builder()
-                    .setUri(short720.url)
-                    .setPosition(0)
-                    .setLength(headBytes.size.toLong())
-                    .setKey(cacheKey)
-                    .build(),
-                null,
-                null,
-            ).cache()
-
+            val headerBytes = (short720.indexRange!!.end + 1).toInt()
+            cacheHead(manifest.videoId, headerBytes)
+            assertNull("A cached index is not a cached media head", controller.findPrecachedVideoStream(manifest))
+            cacheHead(manifest.videoId, headerBytes + 64 * 1024 - 1)
+            assertNull(controller.findPrecachedVideoStream(manifest))
+            cacheHead(manifest.videoId, headerBytes + 64 * 1024)
             assertEquals(247, controller.findPrecachedVideoStream(manifest)?.itag)
+
+            val smallLength = headerBytes + 300
+            val smallStream = short720.copy(contentLength = smallLength.toLong())
+            cacheHead("shortFixture", smallLength - 1)
+            assertFalse(ShortsPreloadController.hasCachedHeadBytes(simpleCache, "shortFixture", smallStream))
+            cacheHead("shortFixture", smallLength)
+            assertTrue(ShortsPreloadController.hasCachedHeadBytes(simpleCache, "shortFixture", smallStream))
             controller.release()
         } finally {
             simpleCache.release()

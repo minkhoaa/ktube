@@ -26,6 +26,7 @@ class YouTubeRangeDataSourceFactory(
     private val subsequentChunkBytes: Long = 2L * 1024L * 1024L,
     private val usePostBody: Boolean = false,
     private val expectedVisitorData: String? = null,
+    private val redirectCache: RedirectUrlCache = RedirectUrlCache(),
 ) : DataSource.Factory {
     private val requestCounter = AtomicLong(0L)
 
@@ -38,6 +39,7 @@ class YouTubeRangeDataSourceFactory(
             subsequentChunkBytes = subsequentChunkBytes,
             usePostBody = usePostBody,
             expectedVisitorData = expectedVisitorData,
+            redirectCache = redirectCache,
         )
     }
 }
@@ -51,6 +53,7 @@ internal class YouTubeRangeDataSource(
     subsequentChunkBytes: Long,
     usePostBody: Boolean,
     expectedVisitorData: String? = null,
+    redirectCache: RedirectUrlCache? = null,
 ) : DataSource {
     private var baseDataSpec: DataSpec? = null
 
@@ -113,6 +116,7 @@ internal class YouTubeRangeDataSource(
         usePostBody = usePostBody,
         poTokenBundleSupplier = { poTokenProvider.getCachedToken() },
         expectedVisitorData = expectedVisitorData,
+        redirectCache = redirectCache,
     )
 
     override fun addTransferListener(transferListener: TransferListener) {

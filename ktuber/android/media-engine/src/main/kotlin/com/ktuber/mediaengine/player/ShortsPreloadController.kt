@@ -18,6 +18,7 @@ import com.ktuber.mediaengine.extractor.InnerTubeExtractor
 import com.ktuber.mediaengine.extractor.PlaybackRole
 import com.ktuber.mediaengine.potoken.PoTokenProvider
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
+import com.ktuber.mediaengine.upstream.RedirectUrlCache
 import com.ktuber.mediaengine.upstream.YouTubeRangeDataSourceFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +57,7 @@ class ShortsPreloadController(
     private val preloadBytes: Long = DEFAULT_PRELOAD_BYTES,
     private val isUnmeteredWifiProvider: () -> Boolean = { false },
     private val shouldSkipBytePrecache: (String) -> Boolean = { false },
+    private val redirectCache: RedirectUrlCache = RedirectUrlCache(),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val preloadGeneration = AtomicLong(0L)
@@ -149,6 +151,7 @@ class ShortsPreloadController(
             poTokenProvider = poTokenProvider,
             initialChunkBytes = maxBudget,
             expectedVisitorData = manifest.visitorDataUsed,
+            redirectCache = redirectCache,
         )
         val stableUpstreamFactory = StableUriDataSourceFactory(rangeFactory)
         val cacheDataSourceFactory = CacheDataSource.Factory()
@@ -316,13 +319,8 @@ class ShortsPreloadController(
         private const val SEG0_ESTIMATE_SECONDS = 5L
         private val HIGH_FPS_LABEL_REGEX = Regex("""p(?:48|50|60|120)\b""", RegexOption.IGNORE_CASE)
 
-        internal fun hasValidDashRanges(stream: EngineStreamFormat): Boolean {
-            if (stream.url.isBlank()) return false
-            val init = stream.initRange ?: return false
-            val index = stream.indexRange ?: return false
-            return init.start >= 0L && init.end >= init.start && init.end > 0L &&
-                index.start >= 0L && index.end >= index.start && index.end > 0L
-        }
+        internal fun hasValidDashRanges(stream: EngineStreamFormat): Boolean =
+            InMemoryDashBuilder.hasValidDashRanges(stream)
 
         internal fun isLowFpsStream(stream: EngineStreamFormat): Boolean {
             val fps = stream.fps?.takeIf { it > 0 }
@@ -368,11 +366,14 @@ class ShortsPreloadController(
             val cacheKey = InMemoryDashBuilder.buildCacheKey(videoId, stream)
             val initEndBytes = stream.initRange?.let { it.end + 1L } ?: 0L
             val indexEndBytes = stream.indexRange?.let { it.end + 1L } ?: 0L
-            val minHeaderBytes = maxOf(initEndBytes, indexEndBytes, 1L)
-            val cached = runCatching {
-                simpleCache.getCachedBytes(cacheKey, 0L, minHeaderBytes)
-            }.getOrDefault(0L)
-            return cached >= minHeaderBytes
+            val headerBytes = maxOf(initEndBytes, indexEndBytes, 0L)
+            val minMediaBytes = 64L * 1024L
+            val requiredBytes = stream.contentLength?.takeIf { it > 0L }
+                ?.let { minOf(it, headerBytes + minMediaBytes) }
+                ?: (headerBytes + minMediaBytes)
+            return runCatching {
+                simpleCache.getCachedBytes(cacheKey, 0L, requiredBytes) >= requiredBytes
+            }.getOrDefault(false)
         }
 
         /**

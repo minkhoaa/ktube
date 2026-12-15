@@ -65,8 +65,8 @@ internal interface ChunkUpstream {
  *   single `&range=` request without splitting at 256 KiB (saving +1-2 RTTs per DASH segment!).
  * - Open-ended (`LENGTH_UNSET`) or `> 4 MiB` requests ramp up: `initialChunkBytes` (default 256 KiB),
  *   then `subsequentChunkBytes` (default 2 MiB).
- * - Reuses HTTP 302 redirect target URLs across subsequent chunks within the same `open()` session
- *   (falling back to `originalSpec.url` on error), avoiding repeated 302 RTTs per 2 MiB chunk.
+ * - Reuses 302 targets within a session and, when supplied a factory cache, across `open()` calls.
+ *   Fails back to the signed origin URL if a redirect target cannot serve the requested range.
  * - Rewrites range into `&range=start-end&rn=N` and injects `&pot=<poToken>` ONLY when valid and
  *   consistent with URL/session `visitorData`.
  * - Optional `usePostBody = true` sends `POST` with `byteArrayOf(120, 0)` (`x\0`) and `Content-Type: application/octet-stream`.
@@ -81,6 +81,7 @@ internal class RangeChunkEngine(
     private val poTokenBundleSupplier: (() -> PoTokenBundle?)? = null,
     private val expectedVisitorData: String? = null,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val redirectCache: RedirectUrlCache? = null,
 ) {
     val effectiveInitialChunkBytes: Long = initialChunkBytes.coerceIn(MIN_CHUNK_BYTES, MAX_SAFE_CHUNK_BYTES)
     val effectiveSubsequentChunkBytes: Long = subsequentChunkBytes.coerceIn(MIN_CHUNK_BYTES, MAX_SAFE_CHUNK_BYTES)
@@ -91,6 +92,7 @@ internal class RangeChunkEngine(
     private var originalUrlHasPot = false
     private var singleBoundedRequest = false
     private var sessionRedirectedBaseUrl: String? = null
+    private var redirectCacheKey: String? = null
     private var sessionVisitorData: String? = null
     private var currentPosition = 0L
     private var callerEndExclusive = LENGTH_UNSET
@@ -136,7 +138,9 @@ internal class RangeChunkEngine(
         originalSpec = spec
         originalUrlHasPot = YouTubeUrlRewriter.hasNonEmptyQueryParam(spec.url, "pot")
         singleBoundedRequest = spec.length != LENGTH_UNSET && spec.length <= SINGLE_REQUEST_MAX_BYTES
-        sessionRedirectedBaseUrl = null
+        // Scope reuse to the signed origin, so a refreshed manifest cannot inherit an old edge.
+        redirectCacheKey = redirectCache?.let { redirectBaseUrl(spec.url) }
+        sessionRedirectedBaseUrl = redirectCacheKey?.let { redirectCache?.get(it) }
         sessionVisitorData = null
         currentPosition = spec.position
         chunkIndex = 0
@@ -215,7 +219,12 @@ internal class RangeChunkEngine(
             }
 
             val toRead = minOf(length.toLong(), remainingInChunk).toInt()
-            val bytesRead = upstream.read(buffer, offset, toRead)
+            val bytesRead = try {
+                upstream.read(buffer, offset, toRead)
+            } catch (e: IOException) {
+                discardRedirect()
+                throw e
+            }
 
             if (bytesRead > 0) {
                 currentPosition += bytesRead.toLong()
@@ -236,7 +245,9 @@ internal class RangeChunkEngine(
             val bytesReadThisChunk = currentChunkBytesRead
             val requestedThisChunk = currentChunkRequestedBytes
             closeCurrentChunkOnly()
+            if (bytesReadThisChunk == 0L) discardRedirect()
             if (expectedUpstreamLen != LENGTH_UNSET && bytesReadThisChunk < expectedUpstreamLen) {
+                discardRedirect()
                 // Server promised Content-Length = expectedUpstreamLen but stream truncated mid-chunk.
                 // Surface EOFException instead of silently caching a corrupted/partial stream.
                 throw EOFException(
@@ -279,6 +290,7 @@ internal class RangeChunkEngine(
             originalUrlHasPot = false
             singleBoundedRequest = false
             sessionRedirectedBaseUrl = null
+            redirectCacheKey = null
             sessionVisitorData = null
             currentPosition = 0L
             callerEndExclusive = LENGTH_UNSET
@@ -348,8 +360,8 @@ internal class RangeChunkEngine(
             upstreamLen = upstream.open(initialUpstreamSpec)
             if (upstreamLen == 0L) {
                 safeCloseUpstreamQuietly()
-                if (initialUsingRedirect && callerEndExclusive != LENGTH_UNSET) {
-                    // Cached 302 edge returned 0 bytes even though known bytes remain -> fall back to origin.
+                if (initialUsingRedirect) {
+                    // Let the origin confirm EOF rather than trusting an empty cached edge response.
                     shouldFallbackToOrigin = true
                 } else {
                     reachedEof = true
@@ -358,8 +370,8 @@ internal class RangeChunkEngine(
             }
         } catch (rse: RangeSatisfiabilityException) {
             safeCloseUpstreamQuietly()
-            if (initialUsingRedirect && callerEndExclusive != LENGTH_UNSET) {
-                // Cached 302 edge returned unexpected HTTP 416 while known bytes remain -> fall back to origin.
+            if (initialUsingRedirect) {
+                // A cached edge can reject a new range even while the origin can still serve it.
                 shouldFallbackToOrigin = true
             } else if (chunkIndex > 0 && callerEndExclusive == LENGTH_UNSET) {
                 // Continuation past unknown-length EOF (HTTP 416 / POSITION_OUT_OF_RANGE).
@@ -378,7 +390,7 @@ internal class RangeChunkEngine(
 
         if (shouldFallbackToOrigin) {
             // Cached 302 redirect target failed -> drop it and fall back cleanly to originalSpec.url.
-            sessionRedirectedBaseUrl = null
+            discardRedirect()
             effectiveRewrittenUrl = buildRewrittenChunkUrl(
                 baseUrl = spec.url,
                 originalSpec = spec,
@@ -406,19 +418,16 @@ internal class RangeChunkEngine(
             }
         }
 
-        // Reuse HTTP 302 redirect target URL for subsequent chunks within this open() session.
         val resolvedUpstreamUrl = upstream.currentUrl
         if (!resolvedUpstreamUrl.isNullOrBlank() &&
             resolvedUpstreamUrl != effectiveRewrittenUrl &&
             YouTubeUrlRewriter.isGoogleVideoPlaybackUrl(resolvedUpstreamUrl) &&
             !YouTubeUrlRewriter.isSabrPlaybackUrl(resolvedUpstreamUrl)
         ) {
-            // If originalSpec.url did NOT carry a server-provided pot=, strip our echoed pot= so
-            // subsequent chunks re-validate token expiry / rotation / fresh token updates cleanly.
-            sessionRedirectedBaseUrl = if (originalUrlHasPot) {
-                resolvedUpstreamUrl
-            } else {
-                YouTubeUrlRewriter.stripQueryParam(resolvedUpstreamUrl, "pot")
+            val redirectedBase = redirectBaseUrl(resolvedUpstreamUrl)
+            if (redirectedBase != redirectBaseUrl(effectiveRewrittenUrl)) {
+                sessionRedirectedBaseUrl = redirectedBase
+                redirectCacheKey?.let { redirectCache?.put(it, redirectedBase) }
             }
         }
 
@@ -444,6 +453,18 @@ internal class RangeChunkEngine(
         currentChunkUpstreamOpened = true
         chunkIndex++
         return ChunkOpenOutcome(opened = true, upstreamLength = upstreamLen)
+    }
+
+    private fun redirectBaseUrl(url: String): String {
+        val base = YouTubeUrlRewriter.stripQueryParam(YouTubeUrlRewriter.stripQueryParam(url, "range"), "rn")
+        // Strip echoed client tokens; keep server-provided ones scoped to their signed origin.
+        return if (originalUrlHasPot) base else YouTubeUrlRewriter.stripQueryParam(base, "pot")
+    }
+
+    private fun discardRedirect() {
+        val target = sessionRedirectedBaseUrl ?: return
+        redirectCacheKey?.let { redirectCache?.remove(it, target) }
+        sessionRedirectedBaseUrl = null
     }
 
     private fun buildUpstreamSpec(spec: ChunkRequestSpec, rewrittenUrl: String): ChunkRequestSpec {

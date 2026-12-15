@@ -1031,8 +1031,8 @@ class MediaEngineRedTeamFixesTest {
         )
 
         try {
-            // Pre-populate SimpleCache with head bytes for short720 so playVideo pins to 720x1280.
-            val headBytes = ByteArray(2048) { it.toByte() }
+            // Include the header and enough media for playVideo to pin to 720x1280.
+            val headBytes = ByteArray(70 * 1024) { it.toByte() }
             val cacheKey = InMemoryDashBuilder.buildCacheKey("shortUnpin1", short720)
             val cacheDs = CacheDataSource.Factory()
                 .setCache(engine.simpleCache)

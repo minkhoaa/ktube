@@ -32,16 +32,7 @@ class InMemoryDashBuilder(
     /**
      * Quick eligibility check before building a full in-memory [DashManifest].
      */
-    fun canBuild(manifest: EngineStreamManifest): Boolean {
-        if (manifest.isLive) return false
-        val validVideos = manifest.videoStreams.filter(::hasValidDashRanges)
-        val validAudios = manifest.audioStreams.filter(::hasValidDashRanges)
-        if (validVideos.isEmpty()) return false
-        // If manifest declared adaptive audio tracks but none have valid DASH ranges,
-        // bail out so waterfall can try HLS / MergingMediaSource / Progressive with audio.
-        if (manifest.audioStreams.isNotEmpty() && validAudios.isEmpty()) return false
-        return true
-    }
+    fun canBuild(manifest: EngineStreamManifest): Boolean = hasDashCandidates(manifest)
 
     /**
      * Builds an in-memory static [DashManifest] or returns `null` if the manifest lacks
@@ -339,17 +330,17 @@ class InMemoryDashBuilder(
         return maxApprox ?: C.TIME_UNSET
     }
 
-    private fun hasValidDashRanges(stream: EngineStreamFormat): Boolean {
-        if (stream.url.isBlank()) return false
-        return isValidRange(stream.initRange) && isValidRange(stream.indexRange)
-    }
-
-    private fun isValidRange(range: ByteRange?): Boolean {
-        if (range == null) return false
-        return range.start >= 0L && range.end >= range.start && range.end > 0L
-    }
-
     companion object {
+        internal fun hasDashCandidates(manifest: EngineStreamManifest): Boolean =
+            !manifest.isLive && manifest.videoStreams.any(::hasValidDashRanges) &&
+                (manifest.audioStreams.isEmpty() || manifest.audioStreams.any(::hasValidDashRanges))
+
+        internal fun hasValidDashRanges(stream: EngineStreamFormat): Boolean =
+            stream.url.isNotBlank() && isValidRange(stream.initRange) && isValidRange(stream.indexRange)
+
+        private fun isValidRange(range: ByteRange?): Boolean =
+            range != null && range.start >= 0L && range.end >= range.start && range.end > 0L
+
         private const val DEFAULT_MIN_BUFFER_TIME_MS = 1_500L
         private val HDR_CODEC_TOKEN_REGEX = Regex(
             """(?:^|[,\s])(?:vp09\.0[23](?:\.|$|[,\s])|av01\.\d+\.\d+[mh]\.(?:10|12)(?:\.|$|[,\s])|(?:hev1|hvc1)\.2(?:\.|$|[,\s]))""",

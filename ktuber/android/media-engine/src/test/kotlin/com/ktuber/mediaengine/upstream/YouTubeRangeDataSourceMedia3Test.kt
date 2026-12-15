@@ -12,10 +12,12 @@ import androidx.test.core.app.ApplicationProvider
 import com.ktuber.mediaengine.potoken.PoTokenProvider
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -45,6 +47,8 @@ class YouTubeRangeDataSourceMedia3Test {
 
     private class FakeMedia3HttpDataSource(
         private val backing: ByteArray,
+        private val resolveUri: (DataSpec) -> Uri = { it.uri },
+        private val returnEmpty: (DataSpec) -> Boolean = { false },
     ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
         val openedSpecs = ArrayList<DataSpec>()
         private var currentSlice: ByteArray? = null
@@ -53,7 +57,8 @@ class YouTubeRangeDataSourceMedia3Test {
 
         override fun open(dataSpec: DataSpec): Long {
             openedSpecs.add(dataSpec)
-            currentUri = dataSpec.uri
+            currentUri = resolveUri(dataSpec)
+            if (returnEmpty(dataSpec)) return 0L
             val url = dataSpec.uri.toString()
             val match = Regex("""(?:[?&])range=(\d+)-(\d+)""").find(url)
             if (match == null) {
@@ -101,6 +106,85 @@ class YouTubeRangeDataSourceMedia3Test {
             cursor = 0
             currentUri = null
         }
+    }
+
+    @Test
+    fun `factory shares redirect between init and media and evicts an edge after fallback`() {
+        val origin = "rr1-origin.googlevideo.com"
+        val edge = "rr5-edge.googlevideo.com"
+        val baseUrl = "https://$origin/videoplayback?id=clip&itag=247&mime=video%2Fwebm&clen=4096"
+        val payload = ByteArray(4096) { it.toByte() }
+        for (failure in listOf("io", "416", "empty")) {
+            val requests = ArrayList<Uri>()
+            val distinctUpstreams = ArrayList<HttpDataSource>()
+            val upstream = object : HttpDataSource.Factory {
+                override fun createDataSource(): HttpDataSource = FakeMedia3HttpDataSource(
+                    backing = payload,
+                    resolveUri = { spec ->
+                        requests.add(spec.uri)
+                        if (requests.size == 1) {
+                            Uri.parse(spec.uri.toString().replace(origin, edge) + "&pot=echoed&cms_redirect=yes")
+                        } else {
+                            if (spec.uri.host == edge && spec.uri.getQueryParameter("range") == "2048-3071") {
+                                when (failure) {
+                                    "io" -> throw IOException("Stale edge")
+                                    "416" -> throw HttpDataSource.InvalidResponseCodeException(
+                                        416, "Stale edge", null, emptyMap(), spec, ByteArray(0),
+                                    )
+                                }
+                            }
+                            spec.uri
+                        }
+                    },
+                    returnEmpty = { spec ->
+                        failure == "empty" && spec.uri.host == edge && spec.uri.getQueryParameter("range") == "2048-3071"
+                    },
+                ).also(distinctUpstreams::add)
+
+                override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory = this
+            }
+            val factory = YouTubeRangeDataSourceFactory(upstream, poTokenProvider)
+            val segmentSource = factory.createDataSource()
+            fun load(source: androidx.media3.datasource.DataSource, position: Long, url: String = baseUrl) {
+                val length = 1024
+                val spec = DataSpec.Builder().setUri(url).setPosition(position).setLength(length.toLong()).build()
+                try {
+                    assertEquals(length.toLong(), source.open(spec))
+                    val out = ByteArray(length)
+                    assertEquals(length, source.read(out, 0, out.size))
+                    assertArrayEquals(payload.copyOfRange(position.toInt(), position.toInt() + length), out)
+                } finally {
+                    source.close()
+                }
+            }
+
+            load(factory.createDataSource(), 0, "$baseUrl&range=8-9&rn=99") // init/index on a different source
+            load(segmentSource, 1024) // media reuses the target and builds a fresh range/rn
+            load(segmentSource, 2048) // stale target fails, origin serves the same requested bytes
+            load(segmentSource, 3072) // evicted: starts at the origin again
+
+            assertEquals(2, distinctUpstreams.size)
+            assertEquals(listOf(origin, edge, edge, origin, origin), requests.map { it.host })
+            assertEquals(listOf("1024-2047"), requests[1].getQueryParameters("range"))
+            assertEquals(listOf("2"), requests[1].getQueryParameters("rn"))
+            assertEquals("yes", requests[1].getQueryParameter("cms_redirect"))
+            assertNull(requests[1].getQueryParameter("pot"))
+            assertEquals("2048-3071", requests[3].getQueryParameter("range"))
+        }
+    }
+
+    @Test
+    fun `redirect cache is bounded and hits do not extend TTL`() {
+        var now = 0L
+        val cache = RedirectUrlCache { now }
+        repeat(64) { cache.put("$it", "edge$it") }
+        assertEquals("edge0", cache.get("0"))
+        cache.put("64", "edge64")
+        assertNull(cache.get("1"))
+        now = 59_999L
+        assertEquals("edge0", cache.get("0"))
+        now++
+        assertNull(cache.get("0"))
     }
 
     @Test

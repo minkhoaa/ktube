@@ -35,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -85,6 +86,7 @@ class KtuberPlayerPlugin(
     private var engine: KtuberMedia3Engine? = null
     private val slotSurfaces = ConcurrentHashMap<String, SlotSurfaceEntry>()
     private val activePlayJobs = ConcurrentHashMap<String, Job>()
+    private var activeStandbyPreparation: Pair<String, Job>? = null
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
 
     private val deferredPoTokenWarmupRunnable = Runnable {
@@ -140,6 +142,7 @@ class KtuberPlayerPlugin(
         // Never pause "main" so real Background Play continues seamlessly via KtuberMediaSessionService.
         activePlayJobs.values.forEach { it.cancel() }
         activePlayJobs.clear()
+        activeStandbyPreparation = null
         engine?.pause(KtuberMedia3Engine.SLOT_SHORTS)
         engine?.releaseStandbyShorts()
 
@@ -658,10 +661,12 @@ class KtuberPlayerPlugin(
                 val job = currentJob
                 if (job != null) {
                     activePlayJobs.remove(standbySlot, job)
+                    if (activeStandbyPreparation?.second === job) activeStandbyPreparation = null
                 }
             }
         }
         if (currentJob.isActive) {
+            activeStandbyPreparation = videoId to currentJob
             activePlayJobs[standbySlot] = currentJob
         }
     }
@@ -708,10 +713,19 @@ class KtuberPlayerPlugin(
         )
 
         activePlayJobs.remove(activeSlot)?.cancel()
-        activePlayJobs.remove(standbySlot)?.cancel()
+        val matchingStandbyJob = activeStandbyPreparation?.let { (preparingId, job) ->
+            job.takeIf { preparingId == videoId && activePlayJobs[standbySlot] === job }
+        }
+        if (matchingStandbyJob == null) activePlayJobs.remove(standbySlot)?.cancel()
         var currentJob: Job? = null
         currentJob = pluginScope.launch {
             try {
+                if (matchingStandbyJob != null) {
+                    withTimeoutOrNull(STANDBY_HANDOFF_TIMEOUT_MS) { matchingStandbyJob.join() }
+                    // Clear a timed-out match or a superseding preparation before the engine
+                    // swaps the slots. A completed match has already removed itself.
+                    activePlayJobs.remove(standbySlot)?.cancel()
+                }
                 val payload = currentEngine.activatePreparedShort(
                     request = request,
                     onShortsSlotsSwappedOnMain = {
@@ -950,6 +964,7 @@ class KtuberPlayerPlugin(
     companion object {
         private const val TAG = "KtuberPlayerPlugin"
         private const val PO_TOKEN_WARMUP_DELAY_MS = 1_200L
+        private const val STANDBY_HANDOFF_TIMEOUT_MS = 450L
         const val METHOD_CHANNEL = "com.ktuber.ktuber/media_engine"
         const val EVENT_CHANNEL = "com.ktuber.ktuber/media_engine_events"
     }

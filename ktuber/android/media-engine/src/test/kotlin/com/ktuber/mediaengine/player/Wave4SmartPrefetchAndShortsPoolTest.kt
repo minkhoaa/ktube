@@ -115,6 +115,8 @@ class Wave4SmartPrefetchAndShortsPoolTest {
     private class FakeRangeHttpDataSource(
         private val mediaBytesByItag: Map<Int, ByteArray>,
         private val recordedUris: MutableList<String>,
+        private val onOpen: (String) -> Unit = {},
+        private val resolveUri: (Uri) -> Uri = { it },
     ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
         private var openedUri: Uri? = null
         private var activeBytes: ByteArray = ByteArray(0)
@@ -124,6 +126,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         override fun open(dataSpec: DataSpec): Long {
             val uriStr = dataSpec.uri.toString()
             recordedUris.add(uriStr)
+            onOpen(uriStr)
             val itag = Regex("[?&]itag=(\\d+)").find(uriStr)?.groupValues?.get(1)?.toIntOrNull()
                 ?: throw IOException("Missing itag in $uriStr")
             val payload = mediaBytesByItag[itag]
@@ -134,7 +137,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             activeBytes = payload
             readPos = start.coerceAtMost(payload.size)
             endExclusive = minOf(endInc + 1, payload.size)
-            openedUri = dataSpec.uri
+            openedUri = resolveUri(dataSpec.uri)
             transferStarted(dataSpec)
             return (endExclusive - readPos).toLong()
         }
@@ -208,23 +211,33 @@ class Wave4SmartPrefetchAndShortsPoolTest {
     }
 
     @Test
-    fun `prefetchWatch caps at 2 videos, precaches 512KiB SDR 720p30 + 128KiB audio on unmetered Wi-Fi with exact cache key and zero exo_redir, and skips bytes on metered network`(): Unit = runBlocking {
+    fun `Watch viewport warms two Wi-Fi heads and pointer-down preserves the primary or warms a tiny metered head`(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cacheDir = tempFolder.newFolder("cache_watch_prefetch")
-        val simpleCache = SimpleCache(
-            cacheDir,
-            LeastRecentlyUsedCacheEvictor(16L * 1024L * 1024L),
-            StandaloneDatabaseProvider(context),
-        )
 
         val video247Bytes = ByteArray(1024 * 1024) { i -> ((i * 17 + 3) and 0xFF).toByte() }
         val audio140Bytes = ByteArray(512 * 1024) { i -> ((i * 29 + 5) and 0xFF).toByte() }
         val recordedUris = CopyOnWriteArrayList<String>()
 
+        val primaryOpenStarted = CountDownLatch(1)
+        val releasePrimaryOpen = CountDownLatch(1)
         val httpFactory = object : HttpDataSource.Factory {
             override fun createDataSource(): HttpDataSource = FakeRangeHttpDataSource(
-                mediaBytesByItag = mapOf(247 to video247Bytes, 248 to video247Bytes, 140 to audio140Bytes),
+                mediaBytesByItag = mapOf(244 to video247Bytes, 247 to video247Bytes, 248 to video247Bytes, 140 to audio140Bytes),
                 recordedUris = recordedUris,
+                onOpen = { url ->
+                    if (url.contains("itag=247")) {
+                        primaryOpenStarted.countDown()
+                        check(releasePrimaryOpen.await(5, TimeUnit.SECONDS))
+                    }
+                },
+                resolveUri = { uri ->
+                    if (uri.getQueryParameter("itag") == "247" && uri.host == "rr2---sn.googlevideo.com") {
+                        uri.buildUpon().authority("rr5-edge.googlevideo.com").build()
+                    } else {
+                        uri
+                    }
+                },
             )
 
             override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory = this
@@ -279,16 +292,21 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             manifest2.copy(videoId = "liveVid001", isLive = true)
         }
 
+        val sdr480 = makeVideoFormat(244, 854, 480, "video/webm", "vp9", 600_000)
+        val meteredManifest = manifest1.copy(videoId = "meteredCard", videoStreams = listOf(sdr720p30, sdr480))
+        whenever(mockExtractor.getManifest("meteredCard", PlaybackRole.WATCH, false)).thenReturn(meteredManifest)
         val isUnmeteredWifi = AtomicBoolean(false)
-        val controller = WatchPreloadController(
+        val engine = KtuberMedia3Engine(
             context = context,
-            extractor = mockExtractor,
-            httpEngine = mockHttpEngine,
-            poTokenProvider = mockPoToken,
-            simpleCache = simpleCache,
-            codecSelector = flagshipSelector,
-            isUnmeteredWifiProvider = { isUnmeteredWifi.get() },
+            cacheDir = cacheDir,
+            extractorOverride = mockExtractor,
+            httpEngineOverride = mockHttpEngine,
+            poTokenProviderOverride = mockPoToken,
+            codecSelectorOverride = flagshipSelector,
+            isUnmeteredWifiOverride = { isUnmeteredWifi.get() },
         )
+        val controller = engine.watchPreloadController
+        val simpleCache = engine.simpleCache
 
         try {
             val videoCacheKey = InMemoryDashBuilder.buildCacheKey("watchVid001", sdr720p30)
@@ -312,6 +330,21 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue("Metered network MUST NOT download media bytes, saw=$recordedUris", recordedUris.isEmpty())
             assertEquals(0L, simpleCache.getCachedBytes(videoCacheKey, 0L, WatchPreloadController.DEFAULT_WATCH_VIDEO_PRECACHE_BYTES))
 
+            // Metered pointer-down warms only the 480p video and preferred audio, with tiny budgets.
+            assertTrue(engine.prefetchPointerDown(meteredManifest.videoId))
+            val meteredVideoKey = InMemoryDashBuilder.buildCacheKey(meteredManifest.videoId, sdr480)
+            val meteredAudioKey = InMemoryDashBuilder.buildCacheKey(meteredManifest.videoId, viAudio)
+            val fullWindow = 1024L * 1024L
+            awaitCondition(5_000L) {
+                simpleCache.getCachedBytes(meteredVideoKey, 0L, fullWindow) == 128L * 1024L &&
+                    simpleCache.getCachedBytes(meteredAudioKey, 0L, fullWindow) == 32L * 1024L
+            }
+            assertEquals(128L * 1024L, simpleCache.getCachedBytes(meteredVideoKey, 0L, fullWindow))
+            assertEquals(32L * 1024L, simpleCache.getCachedBytes(meteredAudioKey, 0L, fullWindow))
+            assertEquals(2, recordedUris.size)
+            assertTrue(recordedUris.any { it.contains("itag=244") && it.contains("range=0-131071") })
+            recordedUris.clear()
+
             // 2. Unmetered Wi-Fi with precacheFirst = false -> manifests only, ZERO media bytes!
             isUnmeteredWifi.set(true)
             fetchedManifestIds.clear()
@@ -320,20 +353,33 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             Thread.sleep(150L)
             assertTrue("precacheFirst=false MUST NOT download media bytes, saw=$recordedUris", recordedUris.isEmpty())
 
-            // 3. Unmetered Wi-Fi with precacheFirst = true -> caches EXACT 512 KiB video (itag 247) + 128 KiB audio (vi.4)!
+            // 3. A tap on the in-flight primary leaves its writer and secondary work intact.
             fetchedManifestIds.clear()
             assertTrue(controller.prefetchWatch(listOf("watchVid001", "watchVid002", "watchVid003"), precacheFirst = true))
+            assertTrue(primaryOpenStarted.await(5, TimeUnit.SECONDS))
+            val generation = controller.currentGeneration()
+            assertTrue(engine.prefetchPointerDown("watchVid001"))
+            assertEquals(generation, controller.currentGeneration())
+            releasePrimaryOpen.countDown()
+            val secondVideoKey = InMemoryDashBuilder.buildCacheKey("watchVid002", sdr720p30)
+            val secondAudioKey = InMemoryDashBuilder.buildCacheKey("watchVid002", enAudio)
             awaitCondition(timeoutMs = 5_000L) {
+                simpleCache.getCachedBytes(secondVideoKey, 0L, fullWindow) == 384L * 1024L &&
+                    simpleCache.getCachedBytes(secondAudioKey, 0L, fullWindow) == 96L * 1024L &&
                 simpleCache.getCachedBytes(videoCacheKey, 0L, WatchPreloadController.DEFAULT_WATCH_VIDEO_PRECACHE_BYTES) ==
                     WatchPreloadController.DEFAULT_WATCH_VIDEO_PRECACHE_BYTES &&
                     simpleCache.getCachedBytes(audioCacheKey, 0L, WatchPreloadController.DEFAULT_WATCH_AUDIO_PRECACHE_BYTES) ==
                     WatchPreloadController.DEFAULT_WATCH_AUDIO_PRECACHE_BYTES
             }
 
-            assertEquals(
-                WatchPreloadController.DEFAULT_WATCH_VIDEO_PRECACHE_BYTES,
-                simpleCache.getCachedBytes(videoCacheKey, 0L, WatchPreloadController.DEFAULT_WATCH_VIDEO_PRECACHE_BYTES),
-            )
+            val primaryVideoBytes = 1500L + 1_200_000L * 5L / 8L
+            assertEquals(primaryVideoBytes, simpleCache.getCachedBytes(videoCacheKey, 0L, fullWindow))
+            assertEquals(384L * 1024L, simpleCache.getCachedBytes(secondVideoKey, 0L, fullWindow))
+            assertEquals(96L * 1024L, simpleCache.getCachedBytes(secondAudioKey, 0L, fullWindow))
+            assertEquals(2, recordedUris.count { it.contains("itag=247") })
+            assertEquals(512L * 1024L, WatchPreloadController.computeVideoPrecacheBytes(sdr480))
+            assertEquals(896L * 1024L, WatchPreloadController.computeVideoPrecacheBytes(sdr1080))
+            assertEquals(2048L, WatchPreloadController.computeVideoPrecacheBytes(sdr1080.copy(contentLength = 2048L)))
             assertEquals(
                 WatchPreloadController.DEFAULT_WATCH_AUDIO_PRECACHE_BYTES,
                 simpleCache.getCachedBytes(audioCacheKey, 0L, WatchPreloadController.DEFAULT_WATCH_AUDIO_PRECACHE_BYTES),
@@ -347,6 +393,21 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 recordedUris.any { it.contains("itag=247") && it.contains("pot=") },
             )
             assertEquals(247, controller.findPrecachedVideoStream(manifest1)?.itag)
+
+            // Foreground playback on a new range factory starts at the edge learned by precache.
+            val playbackSource = engine.buildMediaDataSourceFactory(
+                KtuberMedia3Engine.SLOT_MAIN, manifest1.videoId, manifest1.userAgent,
+                expectedVisitorData = manifest1.visitorDataUsed,
+            ).createDataSource()
+            try {
+                playbackSource.open(DataSpec.Builder().setUri(sdr720p30.url).setKey(videoCacheKey)
+                    .setPosition(primaryVideoBytes).setLength(1L).build())
+                assertEquals(1, playbackSource.read(ByteArray(1), 0, 1))
+            } finally {
+                playbackSource.close()
+            }
+            assertEquals("rr5-edge.googlevideo.com", Uri.parse(recordedUris.last()).host)
+            assertNull(ContentMetadata.getRedirectedUri(simpleCache.getContentMetadata(videoCacheKey)))
             // Verify watchVid003 was never touched (strict max 2 cap).
             verify(mockExtractor, never()).getManifest("watchVid003", PlaybackRole.WATCH, false)
 
@@ -383,9 +444,11 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(1080, pinned.minVideoHeight)
             assertEquals(1080, pinned.maxVideoHeight)
             assertEquals(31, pinned.maxVideoFrameRate)
+            assertEquals(0L, simpleCache.getCachedBytes(InMemoryDashBuilder.buildCacheKey("liveVid001", sdr720p30), 0L, fullWindow))
         } finally {
-            controller.release()
-            simpleCache.release()
+            releasePrimaryOpen.countDown()
+            engine.releaseAll()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }
 
@@ -517,6 +580,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             poTokenProviderOverride = poTokenProvider,
             extractorOverride = mockExtractor,
             codecSelectorOverride = flagshipSelector,
+            isUnmeteredWifiOverride = { true },
         )
 
         try {
@@ -525,7 +589,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             verify(mockExtractor, never()).getManifest("recentClip", PlaybackRole.WATCH, false)
             verify(mockExtractor, never()).getManifest("cacheMiss", PlaybackRole.WATCH, false)
             // Populate SimpleCache for itag 247 (720p30) using InMemoryDashBuilder.buildCacheKey.
-            val headBytes = ByteArray(4096) { it.toByte() }
+            val headBytes = ByteArray((v720p30.indexRange!!.end + 1 + 64 * 1024).toInt()) { it.toByte() }
             val cacheKey = InMemoryDashBuilder.buildCacheKey("watchSteer1", v720p30)
             val cacheDs = CacheDataSource.Factory()
                 .setCache(engine.simpleCache)
@@ -612,11 +676,54 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertEquals(0, player.trackSelectionParameters.minVideoWidth)
             assertEquals(0, player.trackSelectionParameters.minVideoHeight)
+            assertEquals(720, player.trackSelectionParameters.maxVideoHeight)
+            assertEquals(35, player.trackSelectionParameters.maxVideoFrameRate)
+            player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoHeight)
             assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoFrameRate)
         } finally {
             engine.releaseAll()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
+    }
+
+    @Test
+    fun `cold Auto prefers low fps within the network cap and leaves high-only ladders alone`() {
+        val p480 = makeVideoFormat(244, 854, 480, "video/webm", "vp9", 650_000)
+        val p720 = makeVideoFormat(302, 1280, 720, "video/webm", "vp9", 2_200_000, fps = 60)
+        val p1080 = makeVideoFormat(248, 1920, 1080, "video/webm", "vp9", 3_000_000)
+        val manifest = makeManifest("coldAuto", listOf(p480, p720, p1080))
+        fun cap(source: EngineStreamManifest, wifi: Boolean) =
+            KtuberMedia3Engine.resolveColdFastStartCapHeight(source, wifi, flagshipProfile)
+        fun parameters(source: EngineStreamManifest, startupCap: Int) = KtuberMedia3Engine.buildVideoParametersBuilder(
+            currentParams = TrackSelectionParameters.DEFAULT_WITHOUT_CONTEXT,
+            manifest = source,
+            maxHeight = 0,
+            precachedShortsVideo = null,
+            codecSelector = flagshipSelector,
+            coldFastStartMaxHeight = startupCap,
+        ).build()
+
+        val wifi = parameters(manifest, cap(manifest, true))
+        assertEquals(720, wifi.maxVideoHeight)
+        assertEquals(Int.MAX_VALUE, wifi.maxVideoWidth)
+        assertEquals(35, wifi.maxVideoFrameRate)
+        assertFalse(wifi.forceHighestSupportedBitrate)
+        assertEquals(480, parameters(manifest, cap(manifest, false)).maxVideoHeight)
+
+        val portrait60 = manifest.copy(videoStreams = listOf(p720.copy(width = 720, height = 1280)))
+        val portrait = parameters(portrait60, cap(portrait60, true))
+        assertEquals(720, portrait.maxVideoWidth)
+        assertEquals(Int.MAX_VALUE, portrait.maxVideoHeight)
+        assertEquals(Int.MAX_VALUE, portrait.maxVideoFrameRate)
+        assertEquals(0, cap(portrait60, false))
+
+        val highOnlyDash = manifest.copy(videoStreams = listOf(p480.copy(indexRange = null), p1080))
+        assertEquals(0, cap(highOnlyDash, true))
+        assertEquals(Int.MAX_VALUE, parameters(highOnlyDash, 720).maxVideoHeight)
+        assertEquals(0, cap(manifest.copy(isLive = true), true))
+        assertEquals(0, cap(manifest.copy(videoStreams = emptyList()), true))
     }
 
     // =========================================================================
@@ -1491,6 +1598,61 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals("Stale standby player must be stopped to IDLE on miss", Player.STATE_IDLE, standbyAfterMiss!!.playbackState)
             assertNull("Stale standby player must clearMediaItems on miss", standbyAfterMiss.currentMediaItem)
         } finally {
+            engine.releaseAll()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun `active Shorts resuming after its first frame does not abort in-flight standby preparation`() = runBlocking {
+        val video = makeVideoFormat(247, 720, 1280, "video/webm", "vp9", 1_200_000)
+        val active = makeManifest("activeShort", listOf(video))
+        val standby = makeManifest("standbyShort", listOf(video))
+        val standbyStarted = CountDownLatch(1)
+        val releaseStandby = CompletableDeferred<Unit>()
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest(active.videoId, PlaybackRole.SHORTS, false)).thenReturn(active)
+        whenever(extractor.getManifest(standby.videoId, PlaybackRole.SHORTS, false)).thenAnswer {
+            standbyStarted.countDown()
+            runBlocking { releaseStandby.await() }
+            standby
+        }
+        val httpEngine = mock<UnifiedHttpEngine> {
+            on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
+            on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+        }
+        val engine = KtuberMedia3Engine(
+            context = ApplicationProvider.getApplicationContext<Context>(),
+            cacheDir = tempFolder.newFolder("shorts_resume_race"),
+            httpEngineOverride = httpEngine,
+            poTokenProviderOverride = mock(),
+            extractorOverride = extractor,
+            codecSelectorOverride = flagshipSelector,
+            isUnmeteredWifiOverride = { true },
+        )
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        try {
+            engine.playVideo(PlayVideoRequest("shorts", active.videoId, role = PlaybackRole.SHORTS, autoPlay = false))
+            val player = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS)!!
+            player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            val prepared = CompletableDeferred<Result<Map<String, Any?>>>()
+            scope.launch {
+                prepared.complete(runCatching { engine.prepareNextShort(PrepareNextShortRequest(standby.videoId)) })
+            }
+            assertTrue(standbyStarted.await(3, TimeUnit.SECONDS))
+            engine.resume(KtuberMedia3Engine.SLOT_SHORTS)
+            releaseStandby.complete(Unit)
+            awaitMainCondition(3_000L) { prepared.isCompleted }
+            assertTrue("Standby preparation must finish", prepared.isCompleted)
+            assertEquals(standby.videoId, prepared.await().getOrThrow()["videoId"])
+            val standbyPlayer = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT)!!
+            assertEquals(0f, standbyPlayer.volume, 0f)
+            assertFalse(standbyPlayer.playWhenReady)
+        } finally {
+            releaseStandby.complete(Unit)
+            scope.cancel()
             engine.releaseAll()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
