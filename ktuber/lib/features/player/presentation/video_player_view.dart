@@ -980,7 +980,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                           onVideoPointerDown: (rel) {
                             ref
                                 .read(playerProvider.notifier)
-                                .prefetchPointerDown(rel.id);
+                                .prefetchPointerDown(rel);
                           },
                           onVideoTap: (rel) {
                             ref.read(playerProvider.notifier).playVideo(rel);
@@ -1168,8 +1168,10 @@ class _VideoTextureSurface extends ConsumerWidget {
     final isFirstFrameRendered = ref.watch(
       playerProvider.select((s) => s.isFirstFrameRendered),
     );
-    final thumbnailUrl = ref.watch(
-      playerProvider.select((s) => s.currentVideo?.thumbnailUrl ?? ''),
+    final (videoId, thumbnailUrl) = ref.watch(
+      playerProvider.select(
+        (s) => (s.currentVideo?.id, s.currentVideo?.thumbnailUrl ?? ''),
+      ),
     );
     final showTexture = isVisible && textureId != null;
     final ready = textureId != null && isFirstFrameRendered;
@@ -1189,29 +1191,62 @@ class _VideoTextureSurface extends ConsumerWidget {
                 child: Texture(textureId: textureId),
               ),
             ),
-          IgnorePointer(
-            child: AnimatedOpacity(
-              key: const ValueKey('video_poster_overlay'),
-              // The texture is reused across videos. Cover it immediately,
-              // even while the thumbnail is loading; only fade on reveal.
-              opacity: ready ? 0.0 : 1.0,
-              duration: ready
-                  ? const Duration(milliseconds: 100)
-                  : Duration.zero,
-              child: ColoredBox(
-                color: Colors.black,
-                child: thumbnailUrl.isNotEmpty
-                    ? CachedNetworkImage(
-                        imageUrl: thumbnailUrl,
-                        fit: BoxFit.cover,
-                        errorWidget: (context, url, error) =>
-                            const SizedBox.shrink(),
-                      )
-                    : null,
-              ),
-            ),
-          ),
+          _VideoPoster(key: ValueKey(videoId), ready: ready, url: thumbnailUrl),
         ],
+      ),
+    );
+  }
+}
+
+class _VideoPoster extends StatefulWidget {
+  const _VideoPoster({super.key, required this.ready, required this.url});
+
+  final bool ready;
+  final String url;
+
+  @override
+  State<_VideoPoster> createState() => _VideoPosterState();
+}
+
+class _VideoPosterState extends State<_VideoPoster> {
+  late bool _fadedOut = widget.ready;
+
+  @override
+  void didUpdateWidget(covariant _VideoPoster oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.ready) _fadedOut = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_fadedOut) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: AnimatedOpacity(
+        key: const ValueKey('video_poster_overlay'),
+        // The texture is reused; cover it immediately and only fade on reveal.
+        opacity: widget.ready ? 0 : 1,
+        duration: widget.ready
+            ? const Duration(milliseconds: 100)
+            : Duration.zero,
+        onEnd: () {
+          if (widget.ready) setState(() => _fadedOut = true);
+        },
+        child: ColoredBox(
+          color: Colors.black,
+          child: widget.url.isEmpty
+              ? null
+              : LayoutBuilder(
+                  builder: (context, bounds) => CachedNetworkImage(
+                    imageUrl: widget.url,
+                    memCacheWidth: (bounds.maxWidth *
+                            MediaQuery.devicePixelRatioOf(context))
+                        .round()
+                        .clamp(160, 1280),
+                    fit: BoxFit.cover,
+                    errorWidget: (_, _, _) => const SizedBox.shrink(),
+                  ),
+                ),
+        ),
       ),
     );
   }
@@ -1232,7 +1267,7 @@ class _AudioArtwork extends ConsumerWidget {
         ? File('${uri!.toFilePath()}.artwork')
         : null;
     final saved = local?.existsSync() == true ? local : null;
-    Widget artwork({required bool backdrop}) {
+    Widget artwork({required bool backdrop, required double width}) {
       final fallback = backdrop
           ? const SizedBox.expand()
           : const Center(
@@ -1253,6 +1288,9 @@ class _AudioArtwork extends ConsumerWidget {
           ? fallback
           : CachedNetworkImage(
               imageUrl: url,
+              memCacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                  .round()
+                  .clamp(160, 1280),
               fit: BoxFit.cover,
               errorWidget: (_, _, _) => fallback,
               placeholder: (_, _) => fallback,
@@ -1276,7 +1314,7 @@ class _AudioArtwork extends ConsumerWidget {
             ),
             ImageFiltered(
               imageFilter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-              child: artwork(backdrop: true),
+              child: artwork(backdrop: true, width: bounds.maxWidth),
             ),
             const ColoredBox(color: Color(0x880d1021)),
             Align(
@@ -1293,7 +1331,7 @@ class _AudioArtwork extends ConsumerWidget {
                       borderRadius: BorderRadius.circular(12),
                       child: ColoredBox(
                         color: const Color(0xff37354b),
-                        child: artwork(backdrop: false),
+                        child: artwork(backdrop: false, width: bounds.maxWidth * .46),
                       ),
                     ),
                   ),
@@ -1370,7 +1408,7 @@ class _LiveCaptionOverlay extends ConsumerWidget {
 }
 
 /// Isolates high-frequency position / bufferPosition updates exclusively to
-/// [PlayerSeekBar], and suspends subscriptions when offstage.
+/// [PlayerSeekBar]. The overlay unmounts it once the controls fade out.
 class _LivePlayerSeekBar extends ConsumerWidget {
   final bool isVisible;
   final ValueChanged<Duration> onSeek;

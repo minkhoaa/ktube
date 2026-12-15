@@ -143,8 +143,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   AudioTrack? _staleSelectedAudioTrack;
   String? _staleSelectedQuality;
 
-  String? _lastPrefetchedVideoId;
-  bool _lastPrefetchedIsShort = false;
+  (String, String, bool, int?)? _lastPointerPrefetch;
   DateTime? _lastPrefetchAt;
 
   String? _autoNextPrefetchedForVideoId;
@@ -640,29 +639,53 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     return parsed > 0 ? parsed : null;
   }
 
-  /// Warms manifest + GGC connection on pointer down (saves ~80-150 ms).
-  /// Deduplicates repeated pointer-down events for the same videoId.
-  Future<void> prefetchPointerDown(
-    String videoId, {
-    bool isShort = false,
-  }) async {
-    if (videoId.isEmpty) return;
-    if (!isShort && state.currentVideo?.id == videoId) return;
+  Future<({bool preferVietnameseAudio, int? preferredQualityHeight})?>
+  _resolvePlaybackDefaults({bool offline = false}) async {
+    await _ref.read(settingsProvider.notifier).ready;
+    if (!mounted) return null;
+    final metered = !offline && await _pipController.isMeteredNetwork();
+    if (!mounted) return null;
+    final settings = _ref.read(settingsProvider);
+    return (
+      preferVietnameseAudio: settings.prioritizeVietnameseDub,
+      preferredQualityHeight: offline
+          ? null
+          : _parseQualityHeight(
+              metered
+                  ? settings.defaultCellularQuality
+                  : settings.defaultWifiQuality,
+            ),
+    );
+  }
 
-    final now = DateTime.now();
-    if (_lastPrefetchedVideoId == videoId &&
-        _lastPrefetchedIsShort == isShort &&
-        _lastPrefetchAt != null &&
-        now.difference(_lastPrefetchAt!) < _prefetchDedupeWindow) {
-      return;
-    }
-
-    _lastPrefetchedVideoId = videoId;
-    _lastPrefetchedIsShort = isShort;
-    _lastPrefetchAt = now;
+  /// Warms the manifest and media connection on pointer down.
+  Future<void> prefetchPointerDown(VideoItem video) async {
+    final id = video.id.trim();
+    if (id.isEmpty || state.currentVideo?.id == id) return;
 
     try {
-      await _playerService.prefetchPointerDown(videoId, isShort: isShort);
+      final defaults = await _resolvePlaybackDefaults();
+      if (defaults == null) return;
+      final role = KtuberPlayerService.resolvePlaybackRole(video);
+      final key = (
+        id,
+        role,
+        defaults.preferVietnameseAudio,
+        defaults.preferredQualityHeight,
+      );
+      final now = DateTime.now();
+      if (_lastPointerPrefetch == key &&
+          now.difference(_lastPrefetchAt!) < _prefetchDedupeWindow) {
+        return;
+      }
+      _lastPointerPrefetch = key;
+      _lastPrefetchAt = now;
+      await _playerService.prefetchPointerDown(
+        id,
+        role: role,
+        preferVietnameseAudio: defaults.preferVietnameseAudio,
+        preferredQualityHeight: defaults.preferredQualityHeight,
+      );
     } catch (_) {
       // Prefetch failures are non-fatal and must never disrupt UI gestures.
     }
@@ -670,23 +693,26 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
   /// Prefetches top 1-2 watch candidates (viewport-idle or auto-next preload).
   Future<void> prefetchWatchCandidates(
-    List<String> videoIds, {
+    List<VideoItem> videos, {
     bool precacheFirst = true,
   }) async {
-    final cleaned = videoIds
-        .map((id) => id.trim())
-        .where((id) => id.isNotEmpty)
-        .toSet()
-        .take(2)
-        .toList(growable: false);
-    if (cleaned.isEmpty) return;
+    final roles = <String, String>{};
+    for (final video in videos) {
+      final id = video.id.trim();
+      if (id.isEmpty) continue;
+      roles.putIfAbsent(id, () => KtuberPlayerService.resolvePlaybackRole(video));
+      if (roles.length == 2) break;
+    }
+    if (roles.isEmpty) return;
 
     try {
-      await _ref.read(settingsProvider.notifier).ready;
-      if (!mounted) return;
+      final defaults = await _resolvePlaybackDefaults();
+      if (defaults == null) return;
       await _playerService.prefetchWatchCandidates(
-        cleaned,
-        preferVietnameseAudio: _ref.read(settingsProvider).prioritizeVietnameseDub,
+        roles.keys.toList(),
+        roles: roles,
+        preferVietnameseAudio: defaults.preferVietnameseAudio,
+        preferredQualityHeight: defaults.preferredQualityHeight,
         precacheFirst: precacheFirst,
       );
     } catch (_) {
@@ -710,22 +736,18 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     final related = state.watchNextData?.relatedVideos;
     if (related == null || related.isEmpty) return;
 
-    String? firstRelatedId;
-    for (final item in related) {
+    final firstRelated = related.where((item) {
       final id = item.id.trim();
-      if (id.isNotEmpty && id != currentId) {
-        firstRelatedId = id;
-        break;
-      }
-    }
-    if (firstRelatedId == null) return;
+      return id.isNotEmpty && id != currentId;
+    }).firstOrNull;
+    if (firstRelated == null) return;
 
     _autoNextPrefetchedForVideoId = currentId;
     _autoNextPrefetchedGeneration = _playGeneration;
     unawaited(
       _dispatchAutoNextPrefetch(
         videoId: currentId,
-        relatedVideoId: firstRelatedId,
+        relatedVideo: firstRelated,
         generation: _playGeneration,
         statusAtDispatch: state.status,
       ),
@@ -734,11 +756,11 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
   Future<void> _dispatchAutoNextPrefetch({
     required String videoId,
-    required String relatedVideoId,
+    required VideoItem relatedVideo,
     required int generation,
     required PlaybackStatus statusAtDispatch,
   }) async {
-    await prefetchWatchCandidates([relatedVideoId], precacheFirst: true);
+    await prefetchWatchCandidates([relatedVideo], precacheFirst: true);
     if (!mounted || generation != _playGeneration) return;
     if (!_playerService.lastWatchPrefetchAccepted &&
         statusAtDispatch == PlaybackStatus.loading &&
@@ -901,23 +923,17 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     }
     if (!offline) _pendingWatchNextGeneration = generation;
     try {
-      await _ref.read(settingsProvider.notifier).ready;
-      if (!mounted || generation != _playGeneration) return;
-      final metered = !offline && await _pipController.isMeteredNetwork();
-      if (!mounted || generation != _playGeneration) return;
-      final settings = _ref.read(settingsProvider);
-      final preferredHeight = _parseQualityHeight(
-        metered ? settings.defaultCellularQuality : settings.defaultWifiQuality,
-      );
+      final defaults = await _resolvePlaybackDefaults(offline: offline);
+      if (defaults == null || generation != _playGeneration) return;
 
       await _playerService.playVideoById(
         video,
-        preferredQualityHeight: offline ? null : preferredHeight,
+        preferredQualityHeight: defaults.preferredQualityHeight,
         localUri: resolvedLocalUri,
         isAudioOnly: entry.isAudioOnly,
         forceRefresh: forceRefresh,
         startPositionMs: live ? 0 : startPositionMs ?? 0,
-        preferVietnameseAudio: settings.prioritizeVietnameseDub,
+        preferVietnameseAudio: defaults.preferVietnameseAudio,
       );
 
       if (!mounted || generation != _playGeneration) return;

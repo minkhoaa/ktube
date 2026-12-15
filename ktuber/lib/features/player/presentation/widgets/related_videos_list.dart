@@ -87,7 +87,7 @@ class RelatedVideoTile extends StatelessWidget {
                         width: thumbnailWidth,
                         child: AspectRatio(
                           aspectRatio: 16 / 9,
-                          child: _thumbnail(),
+                          child: _thumbnail(context, thumbnailWidth),
                         ),
                       ),
                       Expanded(
@@ -172,7 +172,7 @@ class RelatedVideoTile extends StatelessWidget {
     );
   }
 
-  Widget _thumbnail() {
+  Widget _thumbnail(BuildContext context, double width) {
     const placeholder = Icon(
       Icons.video_library_rounded,
       color: Colors.white24,
@@ -187,6 +187,9 @@ class RelatedVideoTile extends StatelessWidget {
             if (item.thumbnailUrl.isNotEmpty)
               CachedNetworkImage(
                 imageUrl: item.thumbnailUrl,
+                memCacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                    .round()
+                    .clamp(160, 1280),
                 fit: BoxFit.cover,
                 errorWidget: (_, _, _) => placeholder,
               )

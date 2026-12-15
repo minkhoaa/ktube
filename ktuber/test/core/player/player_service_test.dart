@@ -59,8 +59,18 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
   }
 
   @override
-  Future<bool> prefetchPointerDown(String videoId, {String role = 'watch'}) async {
-    calls.add(BackendCall('prefetchPointerDown', {'videoId': videoId, 'role': role}));
+  Future<bool> prefetchPointerDown(
+    String videoId, {
+    String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
+  }) async {
+    calls.add(BackendCall('prefetchPointerDown', {
+      'videoId': videoId,
+      'role': role,
+      'preferVietnameseAudio': preferVietnameseAudio,
+      'preferredQualityHeight': preferredQualityHeight,
+    }));
     return true;
   }
 
@@ -68,13 +78,17 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async {
     calls.add(
       BackendCall('prefetchWatch', {
         'videoIds': List<String>.from(videoIds),
         'precacheFirst': precacheFirst,
+        'roles': roles,
         'preferVietnameseAudio': preferVietnameseAudio,
+        'preferredQualityHeight': preferredQualityHeight,
       }),
     );
     return true;
@@ -769,7 +783,7 @@ void main() {
     expect(shortsTex, equals(202));
     expect(service.shortsTextureId, equals(202));
 
-    await service.prefetchPointerDown('short_1', isShort: true);
+    await service.prefetchPointerDown('short_1', role: 'shorts');
     expect(backend.calls.last.method, equals('prefetchPointerDown'));
     expect(backend.calls.last.args['role'], equals('shorts'));
 
@@ -907,7 +921,13 @@ void main() {
     expect(playRes.availableAudioTracks.single.id, equals('vi.3'));
     expect(playRes.captionTracks.single.languageCode, equals('vi'));
 
-    await backend.prefetchPointerDown('abc123', role: 'watch');
+    await backend.prefetchPointerDown('abc123', role: 'live', preferVietnameseAudio: false, preferredQualityHeight: 360);
+    expect(recorded.last.arguments, {
+      'videoId': 'abc123',
+      'role': 'live',
+      'preferVietnameseAudio': false,
+      'preferredQualityHeight': 360,
+    });
     await backend.preloadShorts(['s1', 's2']);
     await backend.pause('main');
     await backend.resume('main');

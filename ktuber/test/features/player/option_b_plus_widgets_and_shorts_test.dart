@@ -973,14 +973,21 @@ class _ShortsRealBackend implements KtuberPlayerBackend {
       BackendInitResult(textureId: slot == 'shorts' ? 22 : 11);
 
   @override
-  Future<bool> prefetchPointerDown(String videoId, {String role = 'watch'}) async =>
+  Future<bool> prefetchPointerDown(
+    String videoId, {
+    String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
+  }) async =>
       true;
 
   @override
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async => true;
 
   @override
@@ -1233,7 +1240,9 @@ class _ShellFakePlayerService extends KtuberPlayerService {
   Future<void> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async {}
 
   @override

@@ -181,7 +181,7 @@ class TrendingScreen extends ConsumerWidget {
                                 onTap: () => _openVideo(context, ref, item),
                                 onPointerDown: () => ref
                                     .read(playerProvider.notifier)
-                                    .prefetchPointerDown(item.id),
+                                    .prefetchPointerDown(item),
                               ),
                               Positioned(
                                 top: 4,

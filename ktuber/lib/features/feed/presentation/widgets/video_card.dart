@@ -189,7 +189,9 @@ class VideoCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                warm(_Thumbnail(video: video)),
+                warm(
+                  _Thumbnail(video: video, width: constraints.maxWidth),
+                ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 12, 16, 12),
                   child: Row(
@@ -265,9 +267,10 @@ class VideoCard extends StatelessWidget {
 }
 
 class _Thumbnail extends ConsumerWidget {
-  const _Thumbnail({required this.video});
+  const _Thumbnail({required this.video, required this.width});
 
   final VideoItem video;
+  final double width;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -300,6 +303,9 @@ class _Thumbnail extends ConsumerWidget {
             if (video.thumbnailUrl.isNotEmpty)
               CachedNetworkImage(
                 imageUrl: video.thumbnailUrl,
+                memCacheWidth: (width * MediaQuery.devicePixelRatioOf(context))
+                    .round()
+                    .clamp(160, 1280),
                 fit: BoxFit.cover,
                 fadeInDuration: MediaQuery.disableAnimationsOf(context)
                     ? Duration.zero

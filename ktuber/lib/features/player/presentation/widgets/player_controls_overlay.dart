@@ -85,7 +85,15 @@ class PlayerControlsOverlay extends StatefulWidget {
 class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
   static const _fade = Duration(milliseconds: 180);
   static const _burst = Duration(milliseconds: 650);
-  bool _isVisible = true;
+  bool _controlsVisible = true;
+  bool _chromeFadedOut = false;
+
+  bool get _isVisible => _controlsVisible;
+  set _isVisible(bool visible) {
+    _controlsVisible = visible;
+    if (visible) _chromeFadedOut = false;
+  }
+
   bool _locked = false;
   double? _previousSpeed;
   Timer? _hudTimer;
@@ -471,6 +479,9 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
       child: AnimatedOpacity(
         duration: _fade,
         opacity: _isVisible ? 1 : 0,
+        onEnd: () {
+          if (!_isVisible) setState(() => _chromeFadedOut = true);
+        },
         child: IgnorePointer(
           ignoring: !_isVisible,
           child: Listener(
@@ -510,14 +521,15 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
                       child: Row(
                         children: [
                           Expanded(
-                            child:
-                                widget.seekBar ??
-                                PlayerSeekBar(
-                                  position: widget.position,
-                                  duration: widget.duration,
-                                  bufferPosition: widget.bufferPosition,
-                                  onSeek: widget.onSeek,
-                                ),
+                            child: _chromeFadedOut
+                                ? const SizedBox.shrink()
+                                : widget.seekBar ??
+                                    PlayerSeekBar(
+                                      position: widget.position,
+                                      duration: widget.duration,
+                                      bufferPosition: widget.bufferPosition,
+                                      onSeek: widget.onSeek,
+                                    ),
                           ),
                           if (widget.isFullscreen) ...[
                             IconButton(

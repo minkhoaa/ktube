@@ -12,6 +12,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.BaseDataSource
@@ -222,7 +223,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
 
         val httpFactory = object : HttpDataSource.Factory {
             override fun createDataSource(): HttpDataSource = FakeRangeHttpDataSource(
-                mediaBytesByItag = mapOf(247 to video247Bytes, 140 to audio140Bytes),
+                mediaBytesByItag = mapOf(247 to video247Bytes, 248 to video247Bytes, 140 to audio140Bytes),
                 recordedUris = recordedUris,
             )
 
@@ -271,6 +272,11 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         whenever(mockExtractor.getManifest("watchVid002", PlaybackRole.WATCH, false)).thenAnswer {
             fetchedManifestIds.add("watchVid002")
             manifest2
+        }
+
+        whenever(mockExtractor.getManifest("liveVid001", PlaybackRole.LIVE, false)).thenAnswer {
+            fetchedManifestIds.add("liveVid001")
+            manifest2.copy(videoId = "liveVid001", isLive = true)
         }
 
         val isUnmeteredWifi = AtomicBoolean(false)
@@ -343,6 +349,40 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(247, controller.findPrecachedVideoStream(manifest1)?.itag)
             // Verify watchVid003 was never touched (strict max 2 cap).
             verify(mockExtractor, never()).getManifest("watchVid003", PlaybackRole.WATCH, false)
+
+            // An explicit default warms its representation and original audio, while the
+            // second (live) candidate uses the same manifest key as live playback.
+            assertTrue(controller.prefetchWatch(
+                videoIds = listOf("watchVid001", "liveVid001"),
+                roles = mapOf("liveVid001" to PlaybackRole.LIVE),
+                preferredQualityHeight = 1080,
+                preferVietnameseAudio = false,
+            ))
+            val explicitKey = InMemoryDashBuilder.buildCacheKey("watchVid001", sdr1080)
+            val originalAudioKey = InMemoryDashBuilder.buildCacheKey("watchVid001", enAudio)
+            awaitCondition(timeoutMs = 5_000L) {
+                "liveVid001" in fetchedManifestIds &&
+                    simpleCache.getCachedBytes(explicitKey, 0L, WatchPreloadController.DEFAULT_WATCH_VIDEO_PRECACHE_BYTES) ==
+                    WatchPreloadController.DEFAULT_WATCH_VIDEO_PRECACHE_BYTES &&
+                    simpleCache.getCachedBytes(originalAudioKey, 0L, WatchPreloadController.DEFAULT_WATCH_AUDIO_PRECACHE_BYTES) ==
+                    WatchPreloadController.DEFAULT_WATCH_AUDIO_PRECACHE_BYTES
+            }
+            verify(mockExtractor).getManifest("liveVid001", PlaybackRole.LIVE, false)
+            verify(mockExtractor, never()).getManifest("liveVid001", PlaybackRole.WATCH, false)
+            val explicitStartup = controller.findPrecachedVideoStream(manifest1, preferredQualityHeight = 1080)
+            assertEquals(248, explicitStartup?.itag)
+            assertNull(controller.findPrecachedVideoStream(manifest1, preferredQualityHeight = 360))
+            val pinned = KtuberMedia3Engine.buildVideoParametersBuilder(
+                currentParams = TrackSelectionParameters.DEFAULT_WITHOUT_CONTEXT,
+                manifest = manifest1,
+                maxHeight = 1080,
+                precachedShortsVideo = explicitStartup,
+                codecSelector = flagshipSelector,
+                forceHighestBitrate = false,
+            ).build()
+            assertEquals(1080, pinned.minVideoHeight)
+            assertEquals(1080, pinned.maxVideoHeight)
+            assertEquals(31, pinned.maxVideoFrameRate)
         } finally {
             controller.release()
             simpleCache.release()

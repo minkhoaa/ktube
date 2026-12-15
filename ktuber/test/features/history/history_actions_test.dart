@@ -16,11 +16,8 @@ class _Player extends StateNotifier<KtuberPlayerState>
   final played = <String>[];
 
   @override
-  Future<void> prefetchPointerDown(
-    String videoId, {
-    bool isShort = false,
-  }) async {
-    warmed.add(videoId);
+  Future<void> prefetchPointerDown(VideoItem video) async {
+    warmed.add(video.id);
   }
 
   @override

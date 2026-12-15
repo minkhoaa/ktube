@@ -336,14 +336,24 @@ class KtuberPlayerPlugin(
                 "prefetchPointerDown" -> {
                     val videoId = call.argument<String>("videoId").orEmpty()
                     val role = parseRole(call.argument<String>("role"))
-                    result.success(currentEngine.prefetchPointerDown(videoId, role))
+                    result.success(currentEngine.prefetchPointerDown(
+                        videoId = videoId,
+                        role = role,
+                        preferVietnameseAudio = call.argument<Boolean>("preferVietnameseAudio") ?: true,
+                        preferredQualityHeight = call.argument<Number>("preferredQualityHeight")?.toInt() ?: 0,
+                    ))
                 }
                 "prefetchWatch" -> {
                     val rawList = call.argument<List<*>>("videoIds").orEmpty()
                     val ids = rawList.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
-                    val precacheFirst = call.argument<Boolean>("precacheFirst") ?: true
-                    val preferVietnameseAudio = call.argument<Boolean>("preferVietnameseAudio") ?: true
-                    result.success(currentEngine.prefetchWatch(ids, precacheFirst, preferVietnameseAudio))
+                    val roles = call.argument<Map<*, *>>("roles").orEmpty()
+                    result.success(currentEngine.prefetchWatch(
+                        videoIds = ids,
+                        precacheFirst = call.argument<Boolean>("precacheFirst") ?: true,
+                        preferVietnameseAudio = call.argument<Boolean>("preferVietnameseAudio") ?: true,
+                        roles = ids.associate { it to parseRole(roles[it] as? String) },
+                        preferredQualityHeight = call.argument<Number>("preferredQualityHeight")?.toInt() ?: 0,
+                    ))
                 }
                 "preloadShorts" -> {
                     val rawList = call.argument<List<*>>("videoIds").orEmpty()

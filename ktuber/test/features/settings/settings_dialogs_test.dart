@@ -1,4 +1,5 @@
 import 'package:ktuber/core/innertube/models/paged_result.dart';
+import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:ktuber/core/player/android_media3_backend.dart';
@@ -41,13 +42,32 @@ void main() {
     settings.setDefaultCellularQuality('360p');
     settings.setDefaultWifiQuality('1080p');
     settings.toggleVietnameseDub(false);
-    await f.player.playVideo(clip('a'));
-    expect(f.lastPlay['preferredQualityHeight'], 360);
-    expect(f.lastPlay['preferVietnameseAudio'], isFalse);
-    await f.player.prefetchWatchCandidates(['b']);
-    expect(f.backend.calls.last.args['preferVietnameseAudio'], isFalse);
+    const live = VideoItem(id: 'live', title: 'Live', author: '', duration: 'LIVE', thumbnailUrl: '');
+    const short = VideoItem(id: 'short', title: 'Short', author: '', duration: '0:30', thumbnailUrl: '', isShort: true);
+    await f.player.prefetchWatchCandidates([live, short]);
+    expect(f.backend.calls.last.args, {
+      'videoIds': ['live', 'short'],
+      'precacheFirst': true,
+      'roles': {'live': 'live', 'short': 'shorts'},
+      'preferVietnameseAudio': false,
+      'preferredQualityHeight': 360,
+    });
+    await f.player.prefetchPointerDown(live);
+    expect(f.backend.calls.last.args, {
+      'videoId': 'live',
+      'role': 'live',
+      'preferVietnameseAudio': false,
+      'preferredQualityHeight': 360,
+    });
+    // Changing network must bypass the dedupe for the same candidates.
     metered = false;
-    await f.player.playVideo(clip('b'));
+    await f.player.prefetchWatchCandidates([live, short]);
+    expect(f.backend.calls.last.args['preferredQualityHeight'], 1080);
+    await f.player.prefetchPointerDown(live);
+    expect(f.backend.calls.last.args['preferredQualityHeight'], 1080);
+    await f.player.playVideo(live);
+    expect(f.lastPlay['role'], 'live');
+    expect(f.lastPlay['preferVietnameseAudio'], isFalse);
     expect(f.lastPlay['preferredQualityHeight'], 1080);
   });
 

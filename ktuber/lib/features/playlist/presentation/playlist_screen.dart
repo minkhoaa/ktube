@@ -391,7 +391,7 @@ class PlaylistScreen extends ConsumerWidget {
                   onPointerDown: () {
                     ref
                         .read(playerProvider.notifier)
-                        .prefetchPointerDown(video.id);
+                        .prefetchPointerDown(video);
                   },
                   onTap: () {
                     play(ref, effectivePlaylist, index: index);

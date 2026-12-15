@@ -177,7 +177,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     // Read only already-laid-out children at idle, not the entire feed or
     // every scroll tick. Cache-extent rows are mounted but not visible.
     final center = height / 2;
-    final rows = <({String id, double distance})>[];
+    final rows = <({VideoItem video, double distance})>[];
     for (
       var row = sliver.firstChild;
       row != null;
@@ -193,10 +193,10 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         if (index > _shelfIndex!) index--;
       }
       if (index >= _currentVideos.length) continue;
-      final id = _currentVideos[index].id.trim();
-      if (id.isNotEmpty) {
+      final video = _currentVideos[index];
+      if (video.id.trim().isNotEmpty) {
         rows.add((
-          id: id,
+          video: video,
           distance: (top + row.size.height / 2 - center).abs(),
         ));
       }
@@ -206,10 +206,16 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     if (position.extentBefore > 0) {
       rows.sort((a, b) => a.distance.compareTo(b.distance));
     }
-    final top2Ids = rows.map((row) => row.id).toSet().take(2).toList();
-    if (top2Ids.isEmpty) return;
+    final candidates = <String, VideoItem>{};
+    for (final row in rows) {
+      candidates.putIfAbsent(row.video.id.trim(), () => row.video);
+      if (candidates.length == 2) break;
+    }
+    if (candidates.isEmpty) return;
     unawaited(
-      ref.read(playerProvider.notifier).prefetchWatchCandidates(top2Ids),
+      ref.read(playerProvider.notifier).prefetchWatchCandidates(
+        candidates.values.toList(),
+      ),
     );
   }
 
@@ -363,7 +369,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                     if (!_canInteractWithFeed) return;
                     ref
                         .read(playerProvider.notifier)
-                        .prefetchPointerDown(video.id);
+                        .prefetchPointerDown(video);
                   },
                   onTap: () {
                     if (!_canInteractWithFeed) return;

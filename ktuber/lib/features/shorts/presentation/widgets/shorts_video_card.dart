@@ -185,14 +185,20 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                 fit: StackFit.expand,
                 children: [
                   if (hasThumbnail)
-                    CachedNetworkImage(
-                      imageUrl: widget.item.thumbnailUrl!,
-                      fit: BoxFit.cover,
-                      errorWidget: (context, url, error) => const Center(
-                        child: Icon(
-                          Icons.videocam_rounded,
-                          color: Colors.white24,
-                          size: 64,
+                    LayoutBuilder(
+                      builder: (context, bounds) => CachedNetworkImage(
+                        imageUrl: widget.item.thumbnailUrl!,
+                        memCacheWidth: (bounds.maxWidth *
+                                MediaQuery.devicePixelRatioOf(context))
+                            .round()
+                            .clamp(160, 1280),
+                        fit: BoxFit.cover,
+                        errorWidget: (context, url, error) => const Center(
+                          child: Icon(
+                            Icons.videocam_rounded,
+                            color: Colors.white24,
+                            size: 64,
+                          ),
                         ),
                       ),
                     )

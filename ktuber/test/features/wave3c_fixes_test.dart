@@ -1041,13 +1041,20 @@ class _Wave3CFakeBackend implements KtuberPlayerBackend {
       );
 
   @override
-  Future<bool> prefetchPointerDown(String videoId, {String role = 'watch'}) async => true;
+  Future<bool> prefetchPointerDown(
+    String videoId, {
+    String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
+  }) async => true;
 
   @override
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async => true;
 
   @override
@@ -1221,7 +1228,7 @@ class _SpyPlayNotifier extends StateNotifier<KtuberPlayerState>
   }
 
   @override
-  Future<void> prefetchPointerDown(String videoId, {bool isShort = false}) async {}
+  Future<void> prefetchPointerDown(VideoItem video) async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

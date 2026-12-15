@@ -468,11 +468,19 @@ void main() {
 
       final notifier = container.read(playerProvider.notifier);
 
-      await notifier.prefetchPointerDown('');
-      await notifier.prefetchPointerDown('vid_1');
-      await notifier.prefetchPointerDown('vid_1'); // duplicate within window
-      await notifier.prefetchPointerDown('vid_2');
-      await notifier.prefetchPointerDown('short_1', isShort: true);
+      VideoItem candidate(String id, {bool isShort = false}) => VideoItem(
+        id: id,
+        title: id,
+        author: '',
+        duration: '',
+        thumbnailUrl: '',
+        isShort: isShort,
+      );
+      await notifier.prefetchPointerDown(candidate(''));
+      await notifier.prefetchPointerDown(candidate('vid_1'));
+      await notifier.prefetchPointerDown(candidate('vid_1')); // duplicate within window
+      await notifier.prefetchPointerDown(candidate('vid_2'));
+      await notifier.prefetchPointerDown(candidate('short_1', isShort: true));
 
       expect(service.prefetchedCalls, [
         ('vid_1', false),
@@ -482,7 +490,7 @@ void main() {
 
       // Once vid_A is active, prefetching vid_A is skipped
       await notifier.playVideo(videoA);
-      await notifier.prefetchPointerDown('vid_A');
+      await notifier.prefetchPointerDown(videoA);
       expect(
         service.prefetchedCalls.where((c) => c.$1 == 'vid_A'),
         isEmpty,
@@ -1237,14 +1245,21 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
       );
 
   @override
-  Future<bool> prefetchPointerDown(String videoId, {String role = 'watch'}) async =>
+  Future<bool> prefetchPointerDown(
+    String videoId, {
+    String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
+  }) async =>
       true;
 
   @override
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async => true;
 
   @override
@@ -1402,8 +1417,8 @@ class _ControllablePlayerService extends KtuberPlayerService {
   }
 
   @override
-  Future<void> prefetchPointerDown(String videoId, {bool isShort = false}) async {
-    prefetchedCalls.add((videoId, isShort));
+  Future<void> prefetchPointerDown(String videoId, {String role = 'watch', bool preferVietnameseAudio = true, int? preferredQualityHeight}) async {
+    prefetchedCalls.add((videoId, role == 'shorts'));
   }
 
   @override

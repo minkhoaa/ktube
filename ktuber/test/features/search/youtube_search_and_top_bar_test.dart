@@ -252,6 +252,8 @@ class _FakeBackend implements KtuberPlayerBackend {
   Future<bool> prefetchPointerDown(
     String videoId, {
     String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async {
     prefetchPointerDownIds.add(videoId);
     return true;
@@ -261,7 +263,9 @@ class _FakeBackend implements KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async {
     watchPrefetchCalls.add(List<String>.from(videoIds));
     return true;
@@ -621,7 +625,7 @@ void main() {
           'videoId': backend.playedMainIds.single,
         });
         await tester.pumpAndSettle();
-        expect(tester.widget<AnimatedOpacity>(poster).opacity, 0);
+        expect(poster, findsNothing);
         await tester.ensureVisible(find.text('Related #0'));
         await tester.tap(find.text('Related #0'));
         await tester.pumpAndSettle();

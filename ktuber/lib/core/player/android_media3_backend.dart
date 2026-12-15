@@ -184,10 +184,17 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
   }
 
   @override
-  Future<bool> prefetchPointerDown(String videoId, {String role = 'watch'}) {
+  Future<bool> prefetchPointerDown(
+    String videoId, {
+    String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
+  }) {
     return _invokeBool('prefetchPointerDown', {
       'videoId': videoId,
       'role': role,
+      'preferVietnameseAudio': preferVietnameseAudio,
+      'preferredQualityHeight': preferredQualityHeight,
     });
   }
 
@@ -195,7 +202,9 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) {
     final limited = videoIds
         .map((id) => id.trim())
@@ -209,7 +218,9 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
     return _invokeBool('prefetchWatch', {
       'videoIds': limited,
       'precacheFirst': precacheFirst,
+      'roles': {for (final id in limited) id: roles[id] ?? 'watch'},
       'preferVietnameseAudio': preferVietnameseAudio,
+      'preferredQualityHeight': preferredQualityHeight,
     });
   }
 

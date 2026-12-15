@@ -43,11 +43,11 @@ import kotlin.coroutines.coroutineContext
  *   user scrolls to a new viewport or begins playing a video on `"main"`.
  * - Skips completely when `"main"` is currently preparing/loading (`isMainBusyProvider() == true`)
  *   so prefetching NEVER competes with active video startup.
- * - Prefetches InnerTube `PlaybackRole.WATCH` manifests for up to 2 videos on any network
+ * - Prefetches InnerTube manifests under each candidate's playback role on any network
  *   (automatically triggering dual-socket `/generate_204` prewarm on the GGC host).
  * - For video #1 ONLY, when `precacheFirst == true` AND the active network is unmetered Wi-Fi
  *   (`TRANSPORT_WIFI` + `NET_CAPABILITY_NOT_METERED`), precaches the first **512 KiB** of the
- *   preferred 8-bit SDR 720p/480p VP9/AV1 video stream plus **128 KiB** of the preferred audio
+ *   preferred video stream at the requested quality (720p/480p in Auto) plus **128 KiB** of the preferred audio
  *   stream (`vi.*` / default) into [SimpleCache] using [StableUriDataSourceFactory],
  *   `expectedVisitorData = manifest.visitorDataUsed`, and [InMemoryDashBuilder.buildCacheKey].
  */
@@ -75,6 +75,8 @@ class WatchPreloadController(
         videoIds: List<String>,
         precacheFirst: Boolean = true,
         preferVietnameseAudio: Boolean = true,
+        roles: Map<String, PlaybackRole> = emptyMap(),
+        preferredQualityHeight: Int = 0,
     ): Boolean {
         val cleaned = videoIds
             .map { it.trim() }
@@ -87,6 +89,7 @@ class WatchPreloadController(
         }
 
         val firstId = cleaned[0]
+        val firstRole = roles[firstId] ?: PlaybackRole.WATCH
         val secondId = cleaned.getOrNull(1)
 
         val job = scope.launch(start = CoroutineStart.LAZY) {
@@ -97,7 +100,7 @@ class WatchPreloadController(
                         async(Dispatchers.IO) {
                             if (preloadGeneration.get() != generation || isMainBusyProvider()) return@async
                             try {
-                                val secondManifest = extractor.getManifest(secondId, PlaybackRole.WATCH)
+                                val secondManifest = extractor.getManifest(secondId, roles[secondId] ?: PlaybackRole.WATCH)
                                 if (preloadGeneration.get() == generation && !isMainBusyProvider()) {
                                     prewarmMediaHost(secondManifest)
                                 }
@@ -115,7 +118,7 @@ class WatchPreloadController(
                         if (preloadGeneration.get() != generation || isMainBusyProvider()) {
                             null
                         } else {
-                            extractor.getManifest(firstId, PlaybackRole.WATCH)
+                            extractor.getManifest(firstId, firstRole)
                         }
                     } catch (ce: CancellationException) {
                         throw ce
@@ -129,10 +132,11 @@ class WatchPreloadController(
                         !isMainBusyProvider()
                     ) {
                         prewarmMediaHost(firstManifest)
-                        if (precacheFirst && !firstManifest.isLive && isUnmeteredWifiProvider()) {
+                        if (precacheFirst && firstRole != PlaybackRole.LIVE && !firstManifest.isLive && isUnmeteredWifiProvider()) {
                             precacheInitialBytes(
                                 manifest = firstManifest,
                                 preferVietnameseAudio = preferVietnameseAudio,
+                                preferredQualityHeight = preferredQualityHeight,
                                 generation = generation,
                             )
                         }
@@ -177,13 +181,14 @@ class WatchPreloadController(
     private suspend fun precacheInitialBytes(
         manifest: EngineStreamManifest,
         preferVietnameseAudio: Boolean,
+        preferredQualityHeight: Int,
         generation: Long,
     ) = coroutineScope {
         if (manifest.isLive || generation != preloadGeneration.get() || isMainBusyProvider()) {
             return@coroutineScope
         }
 
-        val videoStream = selectPreferredWatchVideo(manifest)
+        val videoStream = selectPreferredWatchVideo(manifest, preferredQualityHeight)
         val audioStream = selectPreferredWatchAudio(manifest, preferVietnameseAudio)
         val targets = listOfNotNull(
             videoStream?.let { it to videoPrecacheBytes },
@@ -284,19 +289,20 @@ class WatchPreloadController(
 
     /**
      * Checks whether any adaptive video stream of [manifest] already has initial header bytes cached
-     * in [simpleCache] (preferring the canonical Watch precache stream first) so `"main"` in Auto
-     * mode can steer Segment 0 onto disk (`< 10 ms`) and unpin after `onRenderedFirstFrame`.
+     * in [simpleCache] so `"main"` can steer Segment 0 onto disk and unpin after the first frame.
+     * With a requested quality, only steer to the representation picked for that quality.
      */
-    fun findPrecachedVideoStream(manifest: EngineStreamManifest): EngineStreamFormat? {
+    fun findPrecachedVideoStream(manifest: EngineStreamManifest, preferredQualityHeight: Int = 0): EngineStreamFormat? {
         if (manifest.isLive || manifest.videoStreams.isEmpty()) return null
         val dashVideos = manifest.videoStreams.filter(ShortsPreloadController::hasValidDashRanges)
         if (dashVideos.isEmpty()) return null
-        val preferred = selectPreferredWatchVideo(manifest)
+        val preferred = selectPreferredWatchVideo(manifest, preferredQualityHeight)
         if (preferred != null && ShortsPreloadController.hasValidDashRanges(preferred) &&
             ShortsPreloadController.hasCachedHeadBytes(simpleCache, manifest.videoId, preferred)
         ) {
             return preferred
         }
+        if (preferredQualityHeight > 0) return null
         val profile = codecSelector.getProfile()
         val eligible = InMemoryDashBuilder.filterEligibleVideoStreams(dashVideos, profile)
         val sdrFirst = eligible.filterNot(InMemoryDashBuilder::isHdrOrTenBitStream).ifEmpty { eligible }
@@ -310,7 +316,25 @@ class WatchPreloadController(
         }
     }
 
-    internal fun selectPreferredWatchVideo(manifest: EngineStreamManifest): EngineStreamFormat? {
+    internal fun selectPreferredWatchVideo(
+        manifest: EngineStreamManifest,
+        preferredQualityHeight: Int = 0,
+    ): EngineStreamFormat? {
+        if (preferredQualityHeight > 0) {
+            val profile = codecSelector.getProfile()
+            val eligible = InMemoryDashBuilder.filterEligibleVideoStreams(
+                manifest.videoStreams.filter(ShortsPreloadController::hasValidDashRanges),
+                profile,
+            ).filter { HardwareCodecSelector.effectiveResolutionTier(it) in 1..preferredQualityHeight }
+            val target = eligible.maxOfOrNull(HardwareCodecSelector::effectiveResolutionTier) ?: return null
+            val atTarget = eligible.filter { HardwareCodecSelector.effectiveResolutionTier(it) == target }
+            val sdrFirst = atTarget.filterNot(InMemoryDashBuilder::isHdrOrTenBitStream).ifEmpty { atTarget }
+            return codecSelector.selectAndRankVideoStreams(
+                sdrFirst,
+                preferredQualityHeight,
+                profile,
+            ).firstOrNull()
+        }
         return ShortsPreloadController.selectPreferredPrecacheVideo(
             manifest = manifest,
             codecSelector = codecSelector,

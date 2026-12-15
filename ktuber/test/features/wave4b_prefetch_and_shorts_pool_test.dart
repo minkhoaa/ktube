@@ -112,13 +112,18 @@ void main() {
         final prefetched = await backend.prefetchWatchCandidates(
           [' v1 ', 'v1', 'v2', 'v3'],
           precacheFirst: true,
+          roles: {'v1': 'live'},
+          preferVietnameseAudio: false,
+          preferredQualityHeight: 1080,
         );
         expect(prefetched, isTrue);
         expect(calls.last.method, 'prefetchWatch');
         expect(calls.last.arguments, {
           'videoIds': ['v1', 'v2'],
           'precacheFirst': true,
-          'preferVietnameseAudio': true,
+          'roles': {'v1': 'live', 'v2': 'watch'},
+          'preferVietnameseAudio': false,
+          'preferredQualityHeight': 1080,
         });
 
         // "prepareNextShort"
@@ -1584,13 +1589,17 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
   Future<bool> prefetchPointerDown(
     String videoId, {
     String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async => true;
 
   @override
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async {
     if (throwOnWatchPrefetch) {
       throw StateError('Simulated prefetch failure');

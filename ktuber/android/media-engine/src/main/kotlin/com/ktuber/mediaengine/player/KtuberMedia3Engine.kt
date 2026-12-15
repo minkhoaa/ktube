@@ -578,12 +578,26 @@ class KtuberMedia3Engine internal constructor(
         return standby.isPreparingNewSource || standby.preparedVideoId == videoId
     }
 
-    fun prefetchPointerDown(videoId: String, role: PlaybackRole = PlaybackRole.WATCH): Boolean {
+    fun prefetchPointerDown(
+        videoId: String,
+        role: PlaybackRole = PlaybackRole.WATCH,
+        preferVietnameseAudio: Boolean = true,
+        preferredQualityHeight: Int = 0,
+    ): Boolean {
         val cleaned = videoId.trim()
         if (cleaned.isEmpty()) return false
         telemetry.markPointerDown(cleaned)
         runCatching { httpEngine.prewarmHost("www.youtube.com") }
-        runCatching { extractor.prefetchManifest(cleaned, role) }
+        if (role == PlaybackRole.LIVE || !prefetchWatch(
+                videoIds = listOf(cleaned),
+                preferVietnameseAudio = preferVietnameseAudio,
+                roles = mapOf(cleaned to role),
+                preferredQualityHeight = preferredQualityHeight,
+            )
+        ) {
+            // Live and busy-player pointer-down only need a manifest warmup.
+            runCatching { extractor.prefetchManifest(cleaned, role) }
+        }
         return true
     }
 
@@ -591,6 +605,8 @@ class KtuberMedia3Engine internal constructor(
         videoIds: List<String>,
         precacheFirst: Boolean = true,
         preferVietnameseAudio: Boolean = true,
+        roles: Map<String, PlaybackRole> = emptyMap(),
+        preferredQualityHeight: Int = 0,
     ): Boolean {
         if (isMainSlotLoading()) {
             watchPreloadController.cancelActivePreloads()
@@ -600,6 +616,8 @@ class KtuberMedia3Engine internal constructor(
             videoIds = videoIds,
             precacheFirst = precacheFirst && slots[SLOT_MAIN]?.isAudioOnly != true,
             preferVietnameseAudio = preferVietnameseAudio,
+            roles = roles,
+            preferredQualityHeight = preferredQualityHeight,
         )
     }
 
@@ -1352,10 +1370,14 @@ class KtuberMedia3Engine internal constructor(
                 )
                 val resolvedSource = resolver.resolve(manifest, dataSourceFactory)
                     ?: throw IllegalStateException("No playable stream found for videoId=$videoId")
-                val precached = if (preferredHeight == 0 && !manifest.isLive) {
+                val precached = if (!manifest.isLive && !request.isAudioOnly) {
                     when (request.role) {
-                        PlaybackRole.SHORTS -> shortsPreloadController.findPrecachedVideoStream(manifest)
-                        PlaybackRole.WATCH -> watchPreloadController.findPrecachedVideoStream(manifest)
+                        PlaybackRole.SHORTS -> if (preferredHeight == 0) {
+                            shortsPreloadController.findPrecachedVideoStream(manifest)
+                        } else {
+                            watchPreloadController.findPrecachedVideoStream(manifest, preferredHeight)
+                        }
+                        PlaybackRole.WATCH -> watchPreloadController.findPrecachedVideoStream(manifest, preferredHeight)
                         PlaybackRole.LIVE -> null
                     }
                 } else {
@@ -1430,8 +1452,8 @@ class KtuberMedia3Engine internal constructor(
                 // Re-attach surface if it arrived before ExoPlayer was created.
                 attachSurfaceIfNeededOnMain(holder, player)
 
-                // True ABR by default on playVideo: preferredQualityHeight only acts as a resolution
-                // cap (setMaxVideoSize) without locking bitrate via setForceHighestSupportedBitrate.
+                // Steer the first frame to a cached representation when available, then let ABR
+                // adapt within the requested cap without forcing the highest bitrate.
                 applyTrackPreferencesOnMain(
                     holder = holder,
                     player = player,
@@ -2120,17 +2142,13 @@ class KtuberMedia3Engine internal constructor(
                 if (holder.isPreparingNewSource || !matchesPreparedVideo(holder, player)) return
                 holder.isFirstFrameRendered = true
                 // Release precache-pinned minVideoSize/maxVideoSize/maxVideoFrameRate on Shorts
-                // and Watch after Frame 1 renders so ABR adapts freely (e.g. upgrades to 1080p/4K
-                // on Segment 1) across network fluctuations for the remainder of playback.
-                if (holder.precachedStartupVideo != null &&
-                    !holder.isExplicitQualitySelection &&
-                    holder.preferredQualityHeight == 0
-                ) {
+                // and Watch after Frame 1 renders so ABR can adapt within the requested cap.
+                if (holder.precachedStartupVideo != null && !holder.isExplicitQualitySelection) {
                     holder.precachedStartupVideo = null
                     applyVideoQualityPreferencesOnMain(
                         holder = holder,
                         player = player,
-                        maxHeight = 0,
+                        maxHeight = holder.preferredQualityHeight,
                         precachedShortsVideo = null,
                         forceHighestBitrate = false,
                     )
@@ -3116,7 +3134,7 @@ class KtuberMedia3Engine internal constructor(
                 .orEmpty()
             val isPortraitVideo = eligibleVideos.isNotEmpty() && eligibleVideos.any(HardwareCodecSelector::isPortrait)
 
-            if (maxHeight > 0) {
+            if (maxHeight > 0 && precachedShortsVideo == null) {
                 val mimes = codecSelector.preferredVideoMimeTypesForStreams(eligibleVideos, maxHeight, profile)
                 builder.setPreferredVideoMimeTypes(*mimes)
                 if (isPortraitVideo) {

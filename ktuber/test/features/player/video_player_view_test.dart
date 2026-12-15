@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../core/player/queue_fixture.dart';
@@ -19,6 +20,7 @@ import 'package:ktuber/features/comments/presentation/comments_bottom_sheet.dart
 import 'package:ktuber/features/player/presentation/video_player_view.dart';
 import 'package:ktuber/features/player/presentation/widgets/live_chat_overlay.dart';
 import 'package:ktuber/features/player/presentation/widgets/player_controls_overlay.dart';
+import 'package:ktuber/features/player/presentation/widgets/player_seek_bar.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/settings/presentation/settings_screen.dart';
 import 'package:ktuber/features/playlist/providers/user_playlists_provider.dart';
@@ -149,7 +151,10 @@ class _Player extends StateNotifier<KtuberPlayerState>
   void moveTo(int seconds) =>
       state = state.copyWith(position: Duration(seconds: seconds));
 
-  void tick() => state = state.copyWith(position: const Duration(seconds: 1));
+  void tick([int ms = 1000]) => state = state.copyWith(
+    position: Duration(milliseconds: ms),
+    bufferPosition: Duration(milliseconds: ms + 1000),
+  );
   void fail() => state = state.copyWith(
     status: PlaybackStatus.error,
     errorMessage: 'Mất kết nối',
@@ -513,15 +518,21 @@ void main() {
   );
 
   testWidgets(
-    'Watch covers a reused texture immediately then fades only on the new first frame',
+    'Watch unmounts the poster after fading and remounts on video or audio changes',
     (tester) async {
+      const next = VideoItem(
+        id: 'poster', title: 'Poster', author: '', duration: '1:00',
+        thumbnailUrl: 'https://example.invalid/poster.jpg',
+      );
       final player = _Player()..showVideo(_clip);
       await _watch(tester, player);
+      final poster = find.byKey(const ValueKey('video_poster_overlay'));
+      final image = find.descendant(of: poster, matching: find.byType(CachedNetworkImage));
       double opacity() => tester
           .widget<FadeTransition>(
             find
                 .descendant(
-                  of: find.byKey(const ValueKey('video_poster_overlay')),
+                  of: poster,
                   matching: find.byType(FadeTransition),
                 )
                 .first,
@@ -529,21 +540,51 @@ void main() {
           .opacity
           .value;
       final texture = tester.element(find.byType(Texture));
-      expect(opacity(), 0);
-      await tester.tap(find.byTooltip('Video tiếp theo'));
+      expect(poster, findsNothing);
+      player.showVideo(next, ready: false);
       await tester.pump();
+      expect(image, findsOneWidget);
+      expect(tester.widget<CachedNetworkImage>(image).memCacheWidth, 400);
       expect(tester.element(find.byType(Texture)), same(texture));
       final initial = opacity();
       await tester.pump(const Duration(milliseconds: 50));
       expect([initial, opacity()], [1, 1]);
-      player.showVideo(_nextClip);
+      player.showVideo(next);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 50));
+      expect(image, findsOneWidget);
       expect(opacity(), closeTo(.5, .01));
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(opacity(), 0);
+      await tester.pumpAndSettle();
+      expect(poster, findsNothing);
+      expect(image, findsNothing);
+      player.setOffline(audioOnly: true);
+      await tester.pump();
+      expect(find.byKey(const ValueKey('audio_player_artwork')), findsOneWidget);
+      expect(find.byType(CachedNetworkImage), findsWidgets);
     },
   );
+
+  testWidgets('Watch seek bar unsubscribes when fully faded and resumes on tap', (tester) async {
+    final player = _Player();
+    await _watch(tester, player);
+    final seekBar = find.byType(PlayerSeekBar, skipOffstage: false);
+    expect(seekBar, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 3500));
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(seekBar, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.pump();
+    for (var i = 1; i <= 4; i++) {
+      player.tick(i * 250);
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(seekBar, findsNothing);
+    }
+    await tester.tapAt(const Offset(16, 90));
+    await tester.pump(const Duration(milliseconds: 350));
+    final bar = tester.widget<PlayerSeekBar>(seekBar);
+    expect(bar.position, const Duration(seconds: 1));
+    expect(bar.bufferPosition, const Duration(seconds: 2));
+  });
 
   testWidgets(
     'Watch uses the selected double-tap interval for both directions, bursts and edge clamping',

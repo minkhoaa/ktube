@@ -272,19 +272,25 @@ class KtuberPlayerService {
 
   Future<void> prefetchPointerDown(
     String videoId, {
-    bool isShort = false,
+    String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async {
     if (_disposed || videoId.isEmpty) return;
     await _backend.prefetchPointerDown(
       videoId,
-      role: isShort ? 'shorts' : 'watch',
+      role: role,
+      preferVietnameseAudio: preferVietnameseAudio,
+      preferredQualityHeight: preferredQualityHeight,
     );
   }
 
   Future<void> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   }) async {
     if (_disposed) return;
     final limited = videoIds
@@ -295,7 +301,8 @@ class KtuberPlayerService {
         .toList(growable: false);
     if (limited.isEmpty) return;
 
-    final key = '$preferVietnameseAudio:${limited.join(',')}';
+    final targets = limited.map((id) => (id, roles[id] ?? 'watch')).join(',');
+    final key = '$preferVietnameseAudio:$preferredQualityHeight:$targets';
     final now = _now();
     final withinWindow =
         _lastWatchPrefetchAt != null &&
@@ -321,7 +328,9 @@ class KtuberPlayerService {
       final accepted = await _backend.prefetchWatchCandidates(
         limited,
         precacheFirst: precacheFirst,
+        roles: roles,
         preferVietnameseAudio: preferVietnameseAudio,
+        preferredQualityHeight: preferredQualityHeight,
       );
       _lastWatchPrefetchAccepted = accepted;
       if (!accepted &&
@@ -592,7 +601,7 @@ class KtuberPlayerService {
     if (normalizedExplicit != null && normalizedExplicit.isNotEmpty) {
       return normalizedExplicit;
     }
-    return video.isLive ? 'live' : 'watch';
+    return video.isLive ? 'live' : (video.isShort ? 'shorts' : 'watch');
   }
 
   Future<StreamManifest?> getCachedManifestFormats(String videoId) async {

@@ -149,7 +149,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
       );
     }
     void warm(VideoItem v) =>
-        ref.read(playerProvider.notifier).prefetchPointerDown(v.id);
+        ref.read(playerProvider.notifier).prefetchPointerDown(v);
     void play(VideoItem v) => _openVideo(context, v);
     if (tab == ChannelTab.home &&
         (page == null || channel.homeVideos.isEmpty && more == null)) {

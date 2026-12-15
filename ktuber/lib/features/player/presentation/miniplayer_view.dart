@@ -120,6 +120,10 @@ class MiniplayerView extends ConsumerWidget {
                                           video.thumbnailUrl.isNotEmpty)
                                       ? CachedNetworkImage(
                                           imageUrl: video.thumbnailUrl,
+                                          memCacheWidth: (posterWidth *
+                                                  MediaQuery.devicePixelRatioOf(context))
+                                              .round()
+                                              .clamp(160, 1280),
                                           fit: BoxFit.cover,
                                           errorWidget: (context, url, error) =>
                                               const Center(

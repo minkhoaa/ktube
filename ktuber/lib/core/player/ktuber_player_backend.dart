@@ -150,12 +150,19 @@ abstract class KtuberPlayerBackend {
 
   Future<BackendInitResult> initialize(String slot);
 
-  Future<bool> prefetchPointerDown(String videoId, {String role = 'watch'});
+  Future<bool> prefetchPointerDown(
+    String videoId, {
+    String role = 'watch',
+    bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
+  });
 
   Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
+    Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
+    int? preferredQualityHeight,
   });
 
   Future<bool> preloadShorts(List<String> videoIds, {bool preferVietnameseAudio = true});

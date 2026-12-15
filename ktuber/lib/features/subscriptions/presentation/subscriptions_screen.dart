@@ -289,7 +289,7 @@ class _SubscriptionsScreenState extends ConsumerState<SubscriptionsScreen> {
                             onHide: () => notifier.hide(video),
                             onPointerDown: () => ref
                                 .read(playerProvider.notifier)
-                                .prefetchPointerDown(video.id),
+                                .prefetchPointerDown(video),
                             onTap: () {
                               openWatch(context, ref, video);
                             },

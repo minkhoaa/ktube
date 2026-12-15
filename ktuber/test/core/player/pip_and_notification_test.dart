@@ -1,10 +1,12 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:ktuber/core/innertube/models/video_item.dart';
+import 'package:ktuber/core/player/android_media3_backend.dart';
 import 'package:ktuber/core/player/pip_controller.dart';
-import 'package:ktuber/core/player/media_notification_service.dart';
-import 'package:ktuber/core/player/player_state.dart';
+import 'package:ktuber/core/player/playback_queue.dart';
+import 'package:ktuber/features/player/providers/player_provider.dart';
+
+import 'queue_fixture.dart' show clip;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -152,52 +154,64 @@ void main() {
     });
   });
 
-  group('MediaNotificationService Tests', () {
-    test('MediaNotificationService formats track info, syncs state, and stops cleanly', () {
-      final service = MediaNotificationService();
-      expect(service.isActive, isFalse);
-
-      service.updateMetadata(
-        title: 'Song Title',
-        author: 'Artist Name',
-        thumbnailUrl: 'https://thumb.jpg',
-        duration: const Duration(minutes: 3, seconds: 45),
-      );
-      expect(service.isActive, isTrue);
-      expect(service.currentTitle, 'Song Title');
-      expect(service.currentAuthor, 'Artist Name');
-
-      service.updatePlaybackState(
-        isPlaying: true,
-        position: const Duration(seconds: 30),
-      );
-      expect(service.isPlaying, isTrue);
-      expect(service.currentPosition.inSeconds, 30);
-
-      service.syncFromPlayerState(
-        const KtuberPlayerState(
-          status: PlaybackStatus.playing,
-          currentVideo: VideoItem(
-            id: 'v1',
-            title: 'Synced Video',
-            author: 'Synced Channel',
-            duration: '2:00',
-            thumbnailUrl: 'https://thumb2.jpg',
-          ),
-          position: Duration(seconds: 45),
-          duration: Duration(minutes: 2),
-        ),
-      );
-      expect(service.currentTitle, 'Synced Video');
-      expect(service.currentAuthor, 'Synced Channel');
-      expect(service.currentPosition, const Duration(seconds: 45));
-
-      service.syncFromPlayerState(
-        const KtuberPlayerState(status: PlaybackStatus.idle),
-      );
-      expect(service.isActive, isFalse);
-      expect(service.isPlaying, isFalse);
-      expect(service.currentTitle, isNull);
+  testWidgets('MediaSession next advances main playback while in PiP', (tester) async {
+    const methods = MethodChannel(AndroidMedia3Backend.methodChannelName);
+    const events = MethodChannel(AndroidMedia3Backend.eventChannelName);
+    const system = MethodChannel('com.ktuber/system_player');
+    const codec = StandardMethodCodec();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final plays = <Map>[];
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    messenger.setMockMethodCallHandler(system, (call) async => call.method == 'enterPictureInPicture');
+    messenger.setMockMethodCallHandler(methods, (call) async {
+      if (call.method == 'initialize') return {'textureId': 8};
+      if (call.method == 'playVideo') {
+        final args = call.arguments as Map;
+        plays.add(args);
+        return {'videoId': args['videoId'], 'playGeneration': plays.length};
+      }
+      return true;
     });
+    addTearDown(() {
+      for (final channel in [events, system, methods]) {
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final player = container.read(playerProvider.notifier);
+    final pip = container.read(pipControllerProvider);
+    await player.playQueue([
+      QueueEntry(video: clip('one'), localPath: '/one.mp4'),
+      QueueEntry(video: clip('two'), localPath: '/two.mp4'),
+    ], source: QueueSourceType.playlist);
+    expect(await pip.enterPipMode(), isTrue);
+    await messenger.handlePlatformMessage(
+      system.name,
+      codec.encodeMethodCall(const MethodCall('onPipModeChanged', {'isInPip': true})),
+      (_) {},
+    );
+    await tester.pump();
+    expect(container.read(isInPipModeProvider), isTrue);
+    expect(container.read(playerProvider).currentVideo?.id, 'one');
+
+    // Payload emitted by KtuberMediaSessionService's next action via Media3.
+    await messenger.handlePlatformMessage(
+      events.name,
+      codec.encodeSuccessEnvelope({
+        'slot': 'main',
+        'type': 'mediaAction',
+        'action': 'next',
+        'videoId': 'one',
+        'playGeneration': 1,
+      }),
+      (_) {},
+    );
+    await tester.pump();
+    expect(plays.map((args) => args['videoId']), ['one', 'two']);
+    expect(plays.last, containsPair('slot', 'main'));
+    expect(plays.last, containsPair('title', 'Clip two'));
+    expect(container.read(isInPipModeProvider), isTrue);
   });
 }

@@ -43,7 +43,7 @@ class WatchedVideoTap extends ConsumerWidget {
           true) {
         return;
       }
-      ref.read(playerProvider.notifier).prefetchPointerDown(video.id);
+      ref.read(playerProvider.notifier).prefetchPointerDown(video);
     },
     child: InkWell(
       onTap: () => openWatchedVideo(context, ref, video),

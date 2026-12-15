@@ -305,7 +305,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               onHide: () => notifier.hide(result),
               video: video,
               onPointerDown: () {
-                ref.read(playerProvider.notifier).prefetchPointerDown(video.id);
+                ref.read(playerProvider.notifier).prefetchPointerDown(video);
               },
               onTap: () {
                 FocusScope.of(context).unfocus();
