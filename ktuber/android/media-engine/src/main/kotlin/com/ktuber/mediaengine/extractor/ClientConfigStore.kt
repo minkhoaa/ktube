@@ -54,23 +54,19 @@ class ClientConfigStore(
 
     /**
      * Role-split client fallback sequence:
-     * - WATCH: ANDROID 20.10.38 -> IOS 20.10.4 -> ANDROID_VR 1.65.10
-     *   (preserves all 24 multi-audio dubbed tracks such as `vi.3` + supports VOD & Live).
-     * - SHORTS & LIVE: ANDROID_VR 1.65.10 -> ANDROID 20.10.38 -> IOS 20.10.4
-     *   (ultra-light 10-14 KB gzip payload, full HLS/DASH URLs for Live).
+     * ANDROID starts every role without waiting for visitorData. Keep ANDROID_VR
+     * ahead of IOS for LIVE because it can return live HLS.
      */
     fun getProfilesForRole(role: PlaybackRole): List<InnerTubeClientProfile> {
         return when (role) {
-            PlaybackRole.WATCH -> listOf(
+            PlaybackRole.WATCH, PlaybackRole.SHORTS -> listOf(
                 getProfile(CLIENT_ANDROID),
                 getProfile(CLIENT_IOS),
                 getProfile(CLIENT_ANDROID_VR),
             )
-            PlaybackRole.SHORTS,
-            PlaybackRole.LIVE,
-            -> listOf(
-                getProfile(CLIENT_ANDROID_VR),
+            PlaybackRole.LIVE -> listOf(
                 getProfile(CLIENT_ANDROID),
+                getProfile(CLIENT_ANDROID_VR),
                 getProfile(CLIENT_IOS),
             )
         }

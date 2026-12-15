@@ -357,13 +357,10 @@ class InnerTubeParserTest {
         )
 
         val shortsOrder = store.getProfilesForRole(PlaybackRole.SHORTS).map { it.clientUsedLabel }
-        assertEquals(
-            listOf("ANDROID_VR_1_65_10", "ANDROID_20_10_38", "IOS_20_10_4"),
-            shortsOrder,
-        )
+        assertEquals(watchOrder, shortsOrder)
 
         val liveOrder = store.getProfilesForRole(PlaybackRole.LIVE).map { it.clientUsedLabel }
-        assertEquals(shortsOrder, liveOrder)
+        assertEquals(listOf("ANDROID_20_10_38", "ANDROID_VR_1_65_10", "IOS_20_10_4"), liveOrder)
 
         val applied = store.applyRemoteConfigJson(
             """{"IOS":{"clientVersion":"20.12.9"},"ANDROID":{"clientVersion":"20.15.40"}}""",

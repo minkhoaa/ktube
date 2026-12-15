@@ -227,6 +227,59 @@ class PoTokenRedTeamFixesTest {
     }
 
     @Test
+    fun webViewCreationChecksStartupOnMainAndResumesAfterFrame() = runBlocking {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        val starting = AtomicBoolean(true)
+        val checkedOnMain = AtomicBoolean(false)
+        val webViewCreated = AtomicBoolean(false)
+        val provider = PoTokenProvider(base, httpEngine, isPlaybackStarting = {
+            checkedOnMain.set(Looper.myLooper() == Looper.getMainLooper())
+            starting.get()
+        })
+        provider.webViewFactory = {
+            webViewCreated.set(true)
+            throw IllegalStateException("Stop once the WebView factory is reached")
+        }
+        val interpreter = "window.trayride={a:function(){}};"
+        val challenge = BotGuardChallenge(
+            interpreterScript = interpreter,
+            interpreterUrl = null,
+            program = "PROG",
+            globalName = "trayride",
+            interpreterHash = null,
+            challengeToken = null,
+            requestKey = BotGuardChallengeParser.DEFAULT_WAA_REQUEST_KEY,
+        )
+
+        suspend fun attemptMint(): Result<PoTokenProvider.MintOutcome?> {
+            val mint = async(Dispatchers.IO) {
+                runCatching {
+                    provider.mintTokenInEphemeralWebView("visitor", challenge, interpreter)
+                }
+            }
+            return kotlinx.coroutines.withTimeout(3_000L) {
+                while (!mint.isCompleted) {
+                    Shadows.shadowOf(Looper.getMainLooper()).idle()
+                    delay(10L)
+                }
+                mint.await()
+            }
+        }
+
+        try {
+            assertTrue(attemptMint().isFailure)
+            assertTrue(checkedOnMain.get())
+            assertFalse(webViewCreated.get())
+
+            starting.set(false)
+            assertNull(attemptMint().getOrThrow())
+            assertTrue(webViewCreated.get())
+        } finally {
+            provider.release()
+        }
+    }
+
+    @Test
     fun mintTokenInEphemeralWebViewHandlesLmkRenderProcessGoneEndToEndWithoutDoubleDestroy() = runBlocking {
         val base = ApplicationProvider.getApplicationContext<Context>()
         val provider = PoTokenProvider(base, httpEngine)

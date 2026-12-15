@@ -526,16 +526,17 @@ class KtuberPlayerService {
       );
 
       final validResultTexId = _validTextureId(result.textureId);
-      final fallbackTexId = (optimisticHit && !result.preDecodedHit)
+      final standbyHit = result.preDecodedHit || result.standbyBufferingHit;
+      final fallbackTexId = (optimisticHit && !standbyHit)
           ? prevTextureId
           : _shortsState.textureId;
       final nextTextureId = validResultTexId ?? fallbackTexId;
 
       final frameReady =
           result.firstFrameRendered || _receivedShortsFirstFrameDuringActivate;
-      final nextStatus = frameReady && result.preDecodedHit
+      final nextStatus = frameReady && standbyHit
           ? PlaybackStatus.playing
-          : !frameReady && optimisticHit
+          : !frameReady && (optimisticHit || result.standbyBufferingHit)
           ? PlaybackStatus.loading
           : _shortsState.status;
 

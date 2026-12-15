@@ -373,6 +373,7 @@ class AndroidMedia3Backend implements KtuberPlayerBackend {
       protocol: map['protocol'] as String?,
       textureId: _parseTextureId(map['textureId']),
       preDecodedHit: map['preDecodedHit'] == true,
+      standbyBufferingHit: map['standbyBufferingHit'] == true,
       firstFrameRendered: map['firstFrameRendered'] == true,
       playbackState: (map['playbackState'] as num?)?.toInt(),
       width: (map['width'] as num?)?.toInt() ?? 0,

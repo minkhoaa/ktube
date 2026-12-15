@@ -214,7 +214,7 @@ class InnerTubeExtractorColdStartTest {
     }
 
     @Test
-    fun shortsAndroidVrFetchesVisitorDataWhenMissingAndCapsStalledLookupAt1500ms() = runBlocking {
+    fun shortsAndroidVrFallbackFetchesVisitorDataAndCapsStalledLookupAt1500ms() = runBlocking {
         assertEquals(1_500L, InnerTubeExtractor.VISITOR_DATA_LOOKUP_TIMEOUT_MS)
 
         // Case 1: Cold RAM + fast /sw.js_data -> ANDROID_VR receives visitorData and records visitorDataUsed.
@@ -233,7 +233,12 @@ class InnerTubeExtractorColdStartTest {
                     }
                     else -> {
                         playerReqs.add(request)
-                        MockResponse().setResponseCode(200).setBody(validPlayerResponseJson("shortsVid01"))
+                        if (request.getHeader("X-YouTube-Client-Name") == "28") {
+                            MockResponse().setResponseCode(200).setBody(validPlayerResponseJson("shortsVid01"))
+                        } else {
+                            MockResponse().setResponseCode(500).setBody("retry")
+                                .setBodyDelay(60, TimeUnit.MILLISECONDS)
+                        }
                     }
                 }
             }
@@ -242,8 +247,10 @@ class InnerTubeExtractorColdStartTest {
         val manifest = extractor.getManifest("shortsVid01", PlaybackRole.SHORTS)
         assertEquals("ANDROID_VR_1_65_10", manifest.clientUsed)
         assertEquals(fetchedVd, manifest.visitorDataUsed)
-        assertEquals(1, playerReqs.size)
-        assertEquals(fetchedVd, playerReqs[0].getHeader("X-Goog-Visitor-Id"))
+        assertEquals(listOf("3", "5", "28"), playerReqs.map { it.getHeader("X-YouTube-Client-Name") })
+        assertEquals(fetchedVd, playerReqs.last().getHeader("X-Goog-Visitor-Id"))
+        assertEquals(listOf("ANDROID_20_10_38", "IOS_20_10_4", "ANDROID_VR_1_65_10"), manifest.attemptedClients)
+        assertTrue(manifest.extractLatencyMs >= 120L)
 
         // Case 2: Cold RAM + stalled /sw.js_data -> SHORTS caps wait at ~1.5s and still returns manifest!
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -261,9 +268,10 @@ class InnerTubeExtractorColdStartTest {
                         request.path?.startsWith("/sw_slow") == true -> {
                             MockResponse().setResponseCode(200).setBodyDelay(6, TimeUnit.SECONDS).setBody(")]}'\n[]")
                         }
-                        else -> {
+                        request.getHeader("X-YouTube-Client-Name") == "28" -> {
                             MockResponse().setResponseCode(200).setBody(validPlayerResponseJson("shortsSlow02"))
                         }
+                        else -> MockResponse().setResponseCode(500)
                     }
                 }
             }
@@ -274,6 +282,8 @@ class InnerTubeExtractorColdStartTest {
 
             assertEquals("ANDROID_VR_1_65_10", slowManifest.clientUsed)
             assertNull(slowManifest.visitorDataUsed)
+            assertTrue(slowManifest.visitorDataWaitMs in 1_300L..2_000L)
+            assertTrue(slowManifest.extractLatencyMs >= slowManifest.visitorDataWaitMs)
             assertTrue("Expected timeout near 1500ms, got ${elapsedMs}ms", elapsedMs in 1_300L..2_800L)
         } finally {
             freshExtractor.release()
@@ -358,6 +368,8 @@ class InnerTubeExtractorColdStartTest {
         }
 
         val liveManifest = extractor.getManifest("liveWarm01", PlaybackRole.LIVE)
+        assertEquals("ANDROID_20_10_38", liveManifest.clientUsed)
+        assertEquals(0L, liveManifest.visitorDataWaitMs)
         assertTrue(liveManifest.isLive)
         assertEquals(fetchedVd, liveManifest.visitorDataUsed)
         assertEquals("Warm LIVE must NOT re-fetch /sw.js_data", swCountBeforeLive, swCount)

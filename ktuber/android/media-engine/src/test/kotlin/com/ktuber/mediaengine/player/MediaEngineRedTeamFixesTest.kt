@@ -1755,6 +1755,8 @@ class MediaEngineRedTeamFixesTest {
                 listener.onPlaybackStateChanged(Player.STATE_READY)
                 listener.onIsPlayingChanged(true)
                 assertEquals("playing", engine.getSlotSnapshot("main")?.get("status"))
+                assertEquals(index + 1, engine.telemetry.getSnapshot("main")?.retryCount)
+                assertEquals(true, engine.telemetry.getSnapshot("main")?.recovered403)
             }
 
             whenever(player.playbackState).thenReturn(Player.STATE_IDLE)
@@ -1766,6 +1768,7 @@ class MediaEngineRedTeamFixesTest {
             assertTrue(terminal["errorMessage"].toString().contains("refresh timed out"))
             assertEquals(generation, terminal["playGeneration"])
             assertFalse(engine.isMainSlotLoading())
+            assertEquals(3, engine.telemetry.getSnapshot("main")?.retryCount)
 
             val retry = engine.playVideo(request.copy(forceRefresh = true, startPositionMs = 17_500L))
             verify(extractor, times(4)).getManifest("expires", PlaybackRole.WATCH, true)

@@ -23,7 +23,12 @@ class PlaybackTelemetryTest {
 
         // T1: Tap at t=1110 (+110ms)
         now = 1_110L
-        telemetry.startSession(slot = "main", videoId = "dQw4w9WgXcQ", transport = "http_engine_h3")
+        telemetry.startSession(
+            slot = "main",
+            videoId = "dQw4w9WgXcQ",
+            transport = "http_engine_h3",
+            standbyBufferingHit = true,
+        )
 
         // T2: Player JSON at t=1230 (+120ms)
         now = 1_230L
@@ -35,6 +40,8 @@ class PlaybackTelemetryTest {
             poTokenPresent = true,
             manifestCacheHit = false,
             extractLatencyMs = 118L,
+            visitorDataWaitMs = 40L,
+            attemptedClients = listOf("ANDROID_20_10_38", "IOS_20_10_4"),
         )
 
         // T3: Prewarm 204 at t=1235
@@ -48,7 +55,11 @@ class PlaybackTelemetryTest {
 
         // T5: DecoderInit at t=1355 (+45ms after T4)
         now = 1_355L
-        telemetry.markDecoderInit("main", "c2.qti.av1.decoder.low_latency")
+        telemetry.markDecoderInit("main", "c2.qti.av1.decoder.low_latency", 19L)
+        telemetry.markRetry("main")
+        telemetry.markRetry("main")
+        telemetry.markRecovered403("main")
+        telemetry.markInitialVideoFormat("main", itag = 399, height = 1080)
 
         // T6: FirstFrameRendered at t=1390 (+35ms after T5 -> TTFF = 280ms from T1, 390ms from T0)
         now = 1_390L
@@ -85,6 +96,16 @@ class PlaybackTelemetryTest {
         assertEquals("h3", parsed.getString("protocol"))
         assertEquals("ANDROID_20_10_38", parsed.getString("clientUsed"))
         assertTrue(parsed.getBoolean("poTokenPresent"))
+        assertEquals(118L, parsed.getLong("extractLatencyMs"))
+        assertEquals(40L, parsed.getLong("visitorDataWaitMs"))
+        assertEquals("IOS_20_10_4", parsed.getJSONArray("attemptedClients").getString(1))
+        assertEquals(19L, parsed.getLong("decoderInitDurationMs"))
+        assertEquals(false, parsed.getBoolean("preDecodedHit"))
+        assertTrue(parsed.getBoolean("standbyBufferingHit"))
+        assertEquals(2, parsed.getInt("retryCount"))
+        assertTrue(parsed.getBoolean("recovered403"))
+        assertEquals(399, parsed.getInt("initialVideoItag"))
+        assertEquals(1080, parsed.getInt("initialVideoHeight"))
 
         // Second firstFrame callback (e.g., seek or surface re-attach) must be a no-op!
         now = 5_000L

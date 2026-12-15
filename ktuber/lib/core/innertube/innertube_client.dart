@@ -800,9 +800,9 @@ class InnertubeClient {
   }) async {
     final clients = isShort
         ? const [
-            InnertubeClientType.androidVr,
             InnertubeClientType.android,
             InnertubeClientType.ios,
+            InnertubeClientType.androidVr,
           ]
         : const [
             InnertubeClientType.ios,

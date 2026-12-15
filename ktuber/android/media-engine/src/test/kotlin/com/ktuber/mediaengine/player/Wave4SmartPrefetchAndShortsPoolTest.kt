@@ -508,12 +508,13 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         whenever(mockExtractor.getCachedManifest("watchSteer1", PlaybackRole.WATCH)).thenReturn(manifest)
         whenever(mockExtractor.getCachedManifest("recentClip")).thenReturn(manifest.copy(videoId = "recentClip"))
         whenever(mockExtractor.getManifest("watchSteer1", PlaybackRole.WATCH, false)).thenReturn(manifest)
+        val poTokenProvider = mock<PoTokenProvider>()
 
         val engine = KtuberMedia3Engine(
             context = context,
             cacheDir = cacheDir,
             httpEngineOverride = mockHttpEngine,
-            poTokenProviderOverride = mock(),
+            poTokenProviderOverride = poTokenProvider,
             extractorOverride = mockExtractor,
             codecSelectorOverride = flagshipSelector,
         )
@@ -562,6 +563,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(1280, player.trackSelectionParameters.maxVideoWidth)
             assertEquals(720, player.trackSelectionParameters.maxVideoHeight)
             assertEquals(31, player.trackSelectionParameters.maxVideoFrameRate)
+            verify(poTokenProvider, never()).refreshIfNeededAsync()
 
             // Verify real Media3 DefaultTrackSelector actually picks itag 247 (30fps), NOT itag 302 (60fps)!
             val bandwidthMeter = DefaultBandwidthMeter.Builder(context).build()
@@ -597,6 +599,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             // 2. Fire onRenderedFirstFrame -> MUST unpin size AND frameRate immediately so ABR upgrades to 1080p/4K!
             player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            verify(poTokenProvider).refreshIfNeededAsync()
 
             assertEquals(0, player.trackSelectionParameters.minVideoWidth)
             assertEquals(0, player.trackSelectionParameters.minVideoHeight)
@@ -604,6 +607,12 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoHeight)
             assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoFrameRate)
             assertFalse(player.trackSelectionParameters.forceHighestSupportedBitrate)
+
+            engine.playVideo(PlayVideoRequest("main", "watchSteer1", autoPlay = false, startPositionMs = 15_500L))
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0, player.trackSelectionParameters.minVideoWidth)
+            assertEquals(0, player.trackSelectionParameters.minVideoHeight)
+            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoFrameRate)
         } finally {
             engine.releaseAll()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -903,6 +912,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
 
             assertEquals(1, swapHookCalls.get())
             assertEquals(true, activateB["preDecodedHit"])
+            assertEquals(false, activateB["standbyBufferingHit"])
             assertEquals(true, activateB["firstFrameRendered"])
             assertEquals(102L, activateB["textureId"])
             assertEquals("shortPool_B", activateB["videoId"])
@@ -945,6 +955,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals("shorts", parsedB.getString("slot"))
             assertEquals("shortPool_B", parsedB.getString("videoId"))
             assertTrue("KTUBER_TTFF MUST record preDecodedHit = true", parsedB.getBoolean("preDecodedHit"))
+            assertEquals(5L, parsedB.getLong("decoderInitDurationMs"))
 
             // Verify "firstFrame" AND "state" events emitted on "shorts" carry textureId = 102L!
             val activeFirstFrameB = events.lastOrNull {
@@ -968,7 +979,8 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 ActivatePreparedShortRequest(videoId = "shortPool_C", loop = false),
             )
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(true, activateC["preDecodedHit"])
+            assertEquals(false, activateC["preDecodedHit"])
+            assertEquals(true, activateC["standbyBufferingHit"])
             assertEquals(false, activateC["firstFrameRendered"])
             assertTrue(activateC["playbackState"] in listOf(Player.STATE_BUFFERING, Player.STATE_READY))
             assertTrue((activateC["playGeneration"] as Long) > (activateB["playGeneration"] as Long))
@@ -977,12 +989,14 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(Player.REPEAT_MODE_OFF, player1.repeatMode)
             assertEquals(1f, player1.volume, 0.001f)
 
-            // Now Frame 0 arrives on newly active Player 1 -> emits KTUBER_TTFF with preDecodedHit=true + firstFrame with textureId=101L!
+            // Frame 0 arrives on Player 1 and emits TTFF for the buffering hit.
             player1.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             val ttffC = loggedTtff.lastOrNull { it.second.contains("shortPool_C") }
             assertNotNull("Buffering hit must emit KTUBER_TTFF when first frame arrives", ttffC)
-            assertTrue(JSONObject(ttffC!!.second).getBoolean("preDecodedHit"))
+            val bufferingSnapshot = JSONObject(ttffC!!.second)
+            assertFalse(bufferingSnapshot.getBoolean("preDecodedHit"))
+            assertTrue(bufferingSnapshot.getBoolean("standbyBufferingHit"))
             val firstFrameC = events.lastOrNull {
                 it["type"] == "firstFrame" && it["slot"] == KtuberMedia3Engine.SLOT_SHORTS && it["videoId"] == "shortPool_C"
             }

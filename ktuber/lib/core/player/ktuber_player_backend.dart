@@ -94,6 +94,7 @@ class BackendPlayResult {
   final String? protocol;
   final int? textureId;
   final bool preDecodedHit;
+  final bool standbyBufferingHit;
   final bool firstFrameRendered;
   final int? playbackState;
   final int width;
@@ -112,6 +113,7 @@ class BackendPlayResult {
     this.protocol,
     this.textureId,
     this.preDecodedHit = false,
+    this.standbyBufferingHit = false,
     this.firstFrameRendered = false,
     this.playbackState,
     this.width = 0,

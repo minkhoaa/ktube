@@ -55,6 +55,7 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -618,6 +619,68 @@ class OfflinePlaybackAndTelemetryTest {
     }
 
     @Test
+    fun `Media3 pre-prepare seek starts exact and wrapped resume starts at the previous sync frame`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        for (syncResume in listOf(false, true)) {
+            val resetsUs = CopyOnWriteArrayList<Long>()
+            val player = ExoPlayer.Builder(
+                context,
+                RenderersFactory { _, _, _, _, _ -> arrayOf(SpyVideoRenderer(resetsUs)) },
+            )
+                .setLooper(Looper.getMainLooper())
+                .setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                .build()
+            try {
+                val source = SpySeekableMediaSource(
+                    durationUs = 30_000_000L,
+                    recordedSeeksUs = CopyOnWriteArrayList(),
+                    includeVideoTrack = true,
+                    syncResume = syncResume,
+                )
+                if (syncResume) {
+                    player.setMediaSource(source, 15_500L)
+                } else {
+                    player.setMediaSource(source)
+                    player.seekTo(15_500L)
+                }
+                player.prepare()
+                awaitMainCondition(3_000L) { player.playbackState == Player.STATE_READY }
+                val expectedPositionMs = if (syncResume) 14_000L else 15_500L
+                assertEquals(expectedPositionMs, player.currentPosition)
+                assertEquals(expectedPositionMs * 1_000L, resetsUs.first())
+            } finally {
+                player.release()
+            }
+        }
+    }
+
+    @Test
+    fun `resume that waits for a segment index seeks before loading the media chunk`() {
+        val child = mock<MediaPeriod>()
+        val positionUs = 15_500_000L
+        val syncUs = 14_000_000L
+        whenever(child.getAdjustedSeekPositionUs(positionUs, SeekParameters.PREVIOUS_SYNC))
+            .thenReturn(positionUs, positionUs, syncUs)
+        whenever(child.selectTracks(any(), any(), any(), any(), eq(positionUs))).thenReturn(positionUs)
+        whenever(child.bufferedPositionUs).thenReturn(positionUs)
+        whenever(child.seekToUs(syncUs)).thenReturn(syncUs)
+        whenever(child.readDiscontinuity()).thenReturn(C.TIME_UNSET)
+
+        val period = SyncResumeMediaPeriod(child)
+        assertEquals(positionUs, period.selectTracks(emptyArray(), booleanArrayOf(), emptyArray(), booleanArrayOf(), positionUs))
+        val loadingInfo = LoadingInfo.Builder().setPlaybackPositionUs(positionUs).build()
+        period.continueLoading(loadingInfo)
+        period.continueLoading(loadingInfo)
+
+        val ordered = inOrder(child)
+        ordered.verify(child).continueLoading(loadingInfo)
+        ordered.verify(child).seekToUs(syncUs)
+        ordered.verify(child).continueLoading(loadingInfo.buildUpon().setPlaybackPositionUs(syncUs).build())
+        assertEquals(syncUs, period.readDiscontinuity())
+        assertEquals(C.TIME_UNSET, period.readDiscontinuity())
+    }
+
+    @Test
     fun `real Media3 ExoPlayer actually invokes MediaPeriod seekToUs and video renderer reset on refreshPausedFrameOnMain instead of short-circuiting`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val recordedSeeksUs = CopyOnWriteArrayList<Long>()
@@ -829,6 +892,7 @@ class OfflinePlaybackAndTelemetryTest {
         private val durationUs: Long,
         private val recordedSeeksUs: CopyOnWriteArrayList<Long>,
         private val includeVideoTrack: Boolean,
+        private val syncResume: Boolean = false,
     ) : BaseMediaSource() {
         private val item = MediaItem.Builder()
             .setMediaId("spy_vod")
@@ -856,7 +920,10 @@ class OfflinePlaybackAndTelemetryTest {
             id: MediaSource.MediaPeriodId,
             allocator: Allocator,
             startPositionUs: Long,
-        ): MediaPeriod = SpyMediaPeriod(recordedSeeksUs, includeVideoTrack)
+        ): MediaPeriod {
+            val period = SpyMediaPeriod(recordedSeeksUs, includeVideoTrack)
+            return if (syncResume) SyncResumeMediaPeriod(period) else period
+        }
 
         override fun releasePeriod(mediaPeriod: MediaPeriod) = Unit
 

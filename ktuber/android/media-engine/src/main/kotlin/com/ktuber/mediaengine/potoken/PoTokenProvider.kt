@@ -47,6 +47,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class PoTokenProvider(
     context: Context,
     private val httpEngine: UnifiedHttpEngine,
+    private val isPlaybackStarting: () -> Boolean = { false },
 ) {
     private val appContext: Context = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -73,6 +74,8 @@ class PoTokenProvider(
     internal var swJsDataUrl: String = SW_JS_DATA_URL
     internal var webViewFactory: (Context) -> WebView = { ctx -> WebView(ctx) }
 
+    private class PlaybackStarting : CancellationException()
+
     init {
         // Offload SharedPreferences disk read to Dispatchers.IO so constructor never blocks Main Thread.
         triggerPrefsRestoreAsync()
@@ -83,12 +86,13 @@ class PoTokenProvider(
      * Safe to call right after cold start; never blocks caller and immediately destroys the WebView.
      */
     fun warmUpAsync() {
-        if (released.get()) return
+        if (released.get() || isPlaybackStarting()) return
         val now = System.currentTimeMillis()
         if (now < nextAllowedRetryAtMs.get()) return
         if (!warmingUp.compareAndSet(false, true)) return
 
         scope.launch {
+            var deferredForPlayback = false
             try {
                 awaitPrefsRestored()
                 if (released.get()) return@launch
@@ -145,27 +149,24 @@ class PoTokenProvider(
                 } else {
                     recordFailureBackoff("WebView BotGuard returned no valid poToken")
                 }
+            } catch (_: PlaybackStarting) {
+                deferredForPlayback = true
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 recordFailureBackoff("warmUpAsync error: ${t.message}")
             } finally {
                 warmingUp.set(false)
+                // Frame 0 may have arrived while the aborted warmup was still unwinding.
+                if (deferredForPlayback) refreshIfNeededAsync()
             }
         }
     }
 
     /**
      * Non-blocking (0 ms) lock-free read for the playback critical path.
-     * Proactively triggers a background refresh if the token is nearing expiry.
      */
-    fun getCachedToken(): PoTokenBundle? {
-        val valid = cache.getValidToken()
-        if (!released.get() && cache.needsTokenRefresh()) {
-            refreshIfNeededAsync()
-        }
-        return valid
-    }
+    fun getCachedToken(): PoTokenBundle? = cache.getValidToken()
 
     /**
      * Non-blocking (0 ms) lock-free RAM read for `visitorData` on the playback critical path
@@ -458,6 +459,10 @@ class PoTokenProvider(
                     completeToken(null)
                     return@post
                 }
+                if (isPlaybackStarting()) {
+                    snapshotDeferred.completeExceptionally(PlaybackStarting())
+                    return@post
+                }
                 try {
                     val webView = webViewFactory(appContext)
                     localWebView.set(webView)
@@ -565,6 +570,10 @@ class PoTokenProvider(
                 val wv = localWebView.get()
                 if (wv == null || released.get() || tornDown.get()) {
                     completeToken(null)
+                    return@post
+                }
+                if (isPlaybackStarting()) {
+                    tokenDeferred.completeExceptionally(PlaybackStarting())
                     return@post
                 }
                 try {

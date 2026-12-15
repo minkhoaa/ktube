@@ -59,6 +59,8 @@ data class EngineStreamManifest(
     val extractLatencyMs: Long,
     val protocol: String,
     val visitorDataUsed: String? = null,
+    val visitorDataWaitMs: Long = 0L,
+    val attemptedClients: List<String> = emptyList(),
 )
 
 class InnerTubeException(

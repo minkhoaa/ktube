@@ -2,6 +2,7 @@ package com.ktuber.mediaengine.player
 
 import android.os.SystemClock
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -34,6 +35,14 @@ data class TelemetrySnapshot(
     val manifestCacheHit: Boolean,
     val extractLatencyMs: Long?,
     val preDecodedHit: Boolean = false,
+    val visitorDataWaitMs: Long? = null,
+    val attemptedClients: List<String> = emptyList(),
+    val decoderInitDurationMs: Long? = null,
+    val standbyBufferingHit: Boolean = false,
+    val retryCount: Int = 0,
+    val recovered403: Boolean = false,
+    val initialVideoItag: Int? = null,
+    val initialVideoHeight: Int? = null,
 ) {
     fun toMap(): Map<String, Any?> = linkedMapOf(
         "slot" to slot,
@@ -61,12 +70,20 @@ data class TelemetrySnapshot(
         "manifestCacheHit" to manifestCacheHit,
         "extractLatencyMs" to extractLatencyMs,
         "preDecodedHit" to preDecodedHit,
+        "visitorDataWaitMs" to visitorDataWaitMs,
+        "attemptedClients" to attemptedClients,
+        "decoderInitDurationMs" to decoderInitDurationMs,
+        "standbyBufferingHit" to standbyBufferingHit,
+        "retryCount" to retryCount,
+        "recovered403" to recovered403,
+        "initialVideoItag" to initialVideoItag,
+        "initialVideoHeight" to initialVideoHeight,
     )
 
     fun toJsonString(): String {
         val obj = JSONObject()
         for ((key, value) in toMap()) {
-            obj.put(key, value ?: JSONObject.NULL)
+            obj.put(key, if (value is List<*>) JSONArray(value) else value ?: JSONObject.NULL)
         }
         return obj.toString()
     }
@@ -104,6 +121,14 @@ class PlaybackTelemetry(
         var extractLatencyMs: Long? = null,
         var preDecodedHit: Boolean = false,
         var firstFrameEmitted: Boolean = false,
+        var visitorDataWaitMs: Long? = null,
+        var attemptedClients: List<String> = emptyList(),
+        var decoderInitDurationMs: Long? = null,
+        var standbyBufferingHit: Boolean = false,
+        var retryCount: Int = 0,
+        var recovered403: Boolean = false,
+        var initialVideoItag: Int? = null,
+        var initialVideoHeight: Int? = null,
     ) {
         fun snapshot(): TelemetrySnapshot {
             val ttff = delta(t1TapMs, t6FirstFrameRenderedMs)
@@ -134,6 +159,14 @@ class PlaybackTelemetry(
                 manifestCacheHit = manifestCacheHit,
                 extractLatencyMs = extractLatencyMs,
                 preDecodedHit = preDecodedHit,
+                visitorDataWaitMs = visitorDataWaitMs,
+                attemptedClients = attemptedClients,
+                decoderInitDurationMs = decoderInitDurationMs,
+                standbyBufferingHit = standbyBufferingHit,
+                retryCount = retryCount,
+                recovered403 = recovered403,
+                initialVideoItag = initialVideoItag,
+                initialVideoHeight = initialVideoHeight,
             )
         }
 
@@ -168,6 +201,8 @@ class PlaybackTelemetry(
         videoId: String,
         transport: String? = null,
         preDecodedHit: Boolean = false,
+        standbyBufferingHit: Boolean = false,
+        retryCount: Int = 0,
     ) {
         val now = clockMs()
         val recentT0 = pointerDownTimestamps.remove(videoId)
@@ -179,6 +214,8 @@ class PlaybackTelemetry(
             t1TapMs = now,
             transport = transport,
             preDecodedHit = preDecodedHit,
+            standbyBufferingHit = standbyBufferingHit,
+            retryCount = retryCount,
         )
     }
 
@@ -193,6 +230,8 @@ class PlaybackTelemetry(
         poTokenPresent: Boolean,
         manifestCacheHit: Boolean,
         extractLatencyMs: Long,
+        visitorDataWaitMs: Long? = null,
+        attemptedClients: List<String> = emptyList(),
     ) {
         updateSession(slot, videoId) { session ->
             if (session.t2PlayerJsonMs == null) {
@@ -203,6 +242,8 @@ class PlaybackTelemetry(
             session.poTokenPresent = poTokenPresent
             session.manifestCacheHit = manifestCacheHit
             session.extractLatencyMs = extractLatencyMs
+            session.visitorDataWaitMs = visitorDataWaitMs
+            session.attemptedClients = attemptedClients.toList()
         }
     }
 
@@ -237,15 +278,29 @@ class PlaybackTelemetry(
     /**
      * Milestone T5: video MediaCodec decoder initialized.
      */
-    fun markDecoderInit(slot: String, decoderName: String?) {
+    fun markDecoderInit(slot: String, decoderName: String?, initializationDurationMs: Long? = null) {
         updateSession(slot, null) { session ->
-            if (session.t5DecoderInitMs == null) {
-                session.t5DecoderInitMs = clockMs()
-            }
-            if (!decoderName.isNullOrBlank()) {
-                session.codec = decoderName
-            }
+            if (session.t5DecoderInitMs != null) return@updateSession
+            session.t5DecoderInitMs = clockMs()
+            session.codec = decoderName?.takeIf { it.isNotBlank() }
+            session.decoderInitDurationMs = initializationDurationMs
         }
+    }
+
+    fun markInitialVideoFormat(slot: String, itag: Int?, height: Int?) {
+        updateSession(slot, null) { session ->
+            if (session.firstFrameEmitted) return@updateSession
+            if (session.initialVideoItag == null) session.initialVideoItag = itag
+            if (session.initialVideoHeight == null) session.initialVideoHeight = height
+        }
+    }
+
+    fun markRetry(slot: String) {
+        updateSession(slot, null) { it.retryCount++ }
+    }
+
+    fun markRecovered403(slot: String) {
+        updateSession(slot, null) { it.recovered403 = true }
     }
 
     /**

@@ -781,7 +781,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         return;
       }
 
-      if (result.preDecodedHit) {
+      if (result.preDecodedHit || result.standbyBufferingHit) {
         final swappedTextureId =
             _validTextureId(result.textureId) ??
             _validTextureId(_playerService.shortsTextureId) ??
@@ -795,7 +795,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
           if (state.shortsTextureId != swappedTextureId ||
               state.activeVideoId != item.videoId ||
               !state.isFirstFrameRendered ||
-              !state.isPreDecodedHit ||
+              state.isPreDecodedHit != result.preDecodedHit ||
               !state.isPlaying ||
               state.videoWidth != nextWidth ||
               state.videoHeight != nextHeight ||
@@ -804,7 +804,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
               shortsTextureId: swappedTextureId,
               activeVideoId: item.videoId,
               isFirstFrameRendered: true,
-              isPreDecodedHit: true,
+              isPreDecodedHit: result.preDecodedHit,
               isPlaying: true,
               videoWidth: nextWidth,
               videoHeight: nextHeight,

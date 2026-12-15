@@ -186,9 +186,8 @@ class InnerTubeExtractor(
         videoId: String,
         role: PlaybackRole,
     ): EngineStreamManifest {
-        // 0 ms critical path for WATCH: read RAM-cached PoToken / visitorData without locking visitorDataMutex.
-        // Only await /sw.js_data (capped at 1.5s) when ANDROID_VR (SHORTS/LIVE, or WATCH fallback) needs it
-        // and RAM does not have visitorData yet.
+        val startedNanos = System.nanoTime()
+        // Only await /sw.js_data when the ANDROID_VR fallback needs it and RAM has no visitorData.
         val cachedPoToken = poTokenProvider.getCachedToken()?.takeIf { bundle ->
             bundle.visitorData.isNotBlank() &&
                 BotGuardChallengeParser.isPlausiblePoToken(bundle.poToken)
@@ -196,7 +195,7 @@ class InnerTubeExtractor(
         var visitorData = cachedPoToken?.visitorData?.trim()?.takeIf { it.isNotBlank() }
             ?: poTokenProvider.getCachedVisitorDataNonBlocking()?.takeIf { it.isNotBlank() }
         val poToken = cachedPoToken?.poToken?.trim()?.takeIf { it.isNotBlank() }
-        var visitorDataNetworkLookupAttempted = false
+        var visitorDataWaitMs = 0L
 
         val profiles = clientConfigStore.getProfilesForRole(role)
         val attemptedClients = ArrayList<String>(profiles.size)
@@ -205,19 +204,25 @@ class InnerTubeExtractor(
         var lastError: Throwable? = null
         var partialFallback: EngineStreamManifest? = null
 
+        fun withWaterfallTelemetry(manifest: EngineStreamManifest) = manifest.copy(
+            extractLatencyMs = (System.nanoTime() - startedNanos) / 1_000_000L,
+            visitorDataWaitMs = visitorDataWaitMs,
+            attemptedClients = attemptedClients.toList(),
+        )
+
         for (profile in profiles) {
             if (visitorData.isNullOrBlank() && profile.clientName == ClientConfigStore.CLIENT_ANDROID_VR) {
                 visitorData = poTokenProvider.getCachedVisitorDataNonBlocking()?.takeIf { it.isNotBlank() }
-                if (visitorData.isNullOrBlank() && !visitorDataNetworkLookupAttempted) {
-                    visitorDataNetworkLookupAttempted = true
+                if (visitorData.isNullOrBlank()) {
+                    val lookupStartedNanos = System.nanoTime()
                     visitorData = withTimeoutOrNull(VISITOR_DATA_LOOKUP_TIMEOUT_MS) {
                         poTokenProvider.getOrFetchVisitorData()
                     }?.takeIf { it.isNotBlank() }
+                    visitorDataWaitMs = (System.nanoTime() - lookupStartedNanos) / 1_000_000L
                 }
             }
 
             attemptedClients.add(profile.clientUsedLabel)
-            val startedNanos = System.nanoTime()
             try {
                 val headers = clientConfigStore.buildPlayerRequestHeaders(
                     profile = profile,
@@ -234,8 +239,6 @@ class InnerTubeExtractor(
                     headers = headers,
                     body = body,
                 )
-                val latencyMs = ((System.nanoTime() - startedNanos) / 1_000_000L).coerceAtLeast(0L)
-
                 if (response.statusCode !in 200..299 || response.bodyBytes.isEmpty()) {
                     lastStatus = "HTTP_${response.statusCode}"
                     lastReason = "HTTP status ${response.statusCode}"
@@ -249,7 +252,7 @@ class InnerTubeExtractor(
                         clientUsed = profile.clientUsedLabel,
                         userAgent = profile.userAgent,
                         protocol = response.protocol,
-                        extractLatencyMs = latencyMs,
+                        extractLatencyMs = 0L,
                         visitorDataUsed = visitorData,
                     )
                 ) {
@@ -260,7 +263,7 @@ class InnerTubeExtractor(
                     is ParsePlayerResult.Success -> {
                         val manifest = parsed.manifest
                         if (isPreferredPlayableManifest(manifest, role)) {
-                            return manifest
+                            return withWaterfallTelemetry(manifest)
                         }
                         // Only direct, single-stream VOD is a usable last resort with SABR disabled.
                         if (partialFallback == null && role != PlaybackRole.LIVE && !manifest.isLive &&
@@ -284,7 +287,7 @@ class InnerTubeExtractor(
         }
 
         if (partialFallback != null) {
-            return partialFallback
+            return withWaterfallTelemetry(partialFallback)
         }
 
         throw InnerTubeException(

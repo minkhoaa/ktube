@@ -1226,8 +1226,7 @@ void main() {
         backend = _TwoPlayerFakeBackend(
           onActivateOverride: (videoId) async {
             if (videoId == 's_2') {
-              // Matches KtuberMedia3Engine.kt lines 771-930 when standby is STATE_BUFFERING:
-              // swaps texture to 303, emits state: loading (NO firstFrame!), returns preDecodedHit: true, 0x0.
+              // The standby texture swaps before the buffering player renders Frame 0.
               backend.activeShortsTextureId = 303;
               backend.standbyShortsTextureId = 202;
               backend.standbyVideoId = null;
@@ -1238,7 +1237,7 @@ void main() {
               return const PlayVideoResult(
                 videoId: 's_2',
                 textureId: 303,
-                preDecodedHit: true,
+                standbyBufferingHit: true,
                 width: 0,
                 height: 0,
               );

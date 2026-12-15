@@ -30,17 +30,22 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.ForwardingTimeline
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.WrappingMediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import com.ktuber.mediaengine.dash.HardwareCodecProfile
 import com.ktuber.mediaengine.dash.HardwareCodecSelector
@@ -197,7 +202,8 @@ class KtuberMedia3Engine internal constructor(
     private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val httpEngine: UnifiedHttpEngine = httpEngineOverride ?: UnifiedHttpEngine(appContext)
-    val poTokenProvider: PoTokenProvider = poTokenProviderOverride ?: PoTokenProvider(appContext, httpEngine)
+    val poTokenProvider: PoTokenProvider = poTokenProviderOverride
+        ?: PoTokenProvider(appContext, httpEngine, isPlaybackStarting = ::isPlaybackStarting)
     val extractor: InnerTubeExtractor = extractorOverride ?: InnerTubeExtractor(appContext, httpEngine, poTokenProvider)
     val bandwidthMeter: DefaultBandwidthMeter = DefaultBandwidthMeter.Builder(appContext).build()
     val codecSelector: HardwareCodecSelector = codecSelectorOverride ?: HardwareCodecSelector(
@@ -245,7 +251,7 @@ class KtuberMedia3Engine internal constructor(
         var player: ExoPlayer? = null
         var trackSelector: DefaultTrackSelector? = null
         var effects = SessionAudioEffects()
-        var isAudioOnly = false
+        @Volatile var isAudioOnly = false
         var attachedSurface: Surface? = null
         var surfaceAttachedToPlayer: Surface? = null
         var textureId: Long? = null
@@ -262,9 +268,9 @@ class KtuberMedia3Engine internal constructor(
         var resumedWhilePreparing: Boolean = false
         var isOfflinePlayback: Boolean = false
         var isRefreshingPausedFrame: Boolean = false
-        var isFirstFrameRendered: Boolean = false
+        @Volatile var isFirstFrameRendered: Boolean = false
         var isExplicitQualitySelection: Boolean = false
-        var terminalErrorMessage: String? = null
+        @Volatile var terminalErrorMessage: String? = null
         var awaitingRecoveryPlayback = false
         var tracksDiscovered = false
         var mutedForStandby: Boolean = false
@@ -276,6 +282,9 @@ class KtuberMedia3Engine internal constructor(
         var appliedAudioOverrideKey: String? = null
         var precachedStartupVideo: EngineStreamFormat? = null
         var standbyCodec: String? = null
+        var standbyDecoderInitDurationMs: Long? = null
+        var standbyVideoFormat: Format? = null
+        var standbyRetryCount = 0
         var standbySourceProvider: String? = null
         var standbyManifestCacheHit: Boolean = false
         var standbyPoTokenPresent: Boolean = false
@@ -571,6 +580,13 @@ class KtuberMedia3Engine internal constructor(
         return false
     }
 
+    private fun isPlaybackStarting(): Boolean = slots.values.any { holder ->
+        holder.isPreparingNewSource ||
+            (holder.preparedVideoId != null && !holder.isFirstFrameRendered &&
+                !holder.isAudioOnly && holder.terminalErrorMessage == null &&
+                holder.lastEmittedStatus != STATUS_COMPLETED)
+    }
+
     internal fun isStandbyShortsHoldingOrPreparing(videoId: String): Boolean {
         val standby = slots[SLOT_SHORTS_NEXT] ?: return false
         if (standby.currentVideoId != videoId) return false
@@ -692,6 +708,9 @@ class KtuberMedia3Engine internal constructor(
             holder.appliedAudioOverrideKey = null
             holder.precachedStartupVideo = null
             holder.standbyCodec = null
+            holder.standbyDecoderInitDurationMs = null
+            holder.standbyVideoFormat = null
+            holder.standbyRetryCount = 0
             holder.standbySourceProvider = null
             holder.standbyManifestCacheHit = false
             holder.standbyPoTokenPresent = false
@@ -714,8 +733,6 @@ class KtuberMedia3Engine internal constructor(
         val (holder, generation) = fastPathOrStart.second!!
 
         try {
-            runCatching { poTokenProvider.refreshIfNeededAsync() }
-
             val wasCached = extractor.getCachedManifest(videoId, PlaybackRole.SHORTS) != null
             val manifest = loadManifestAndProfile(videoId, PlaybackRole.SHORTS, forceRefresh = false)
 
@@ -872,8 +889,8 @@ class KtuberMedia3Engine internal constructor(
     /**
      * Atomically swaps `"shorts"` <-> `"shorts_next"` if the standby player already holds
      * [ActivatePreparedShortRequest.videoId] (prepared/ready or buffering), restoring volume/loop
-     * and starting playback with `"preDecodedHit": true`. Otherwise falls back seamlessly to
-     * [playVideo] on `"shorts"` (`"preDecodedHit": false`).
+     * and starts playback, reporting whether Frame 0 had already rendered.
+     * Otherwise falls back seamlessly to [playVideo] on `"shorts"`.
      */
     suspend fun activatePreparedShort(
         request: ActivatePreparedShortRequest,
@@ -962,7 +979,7 @@ class KtuberMedia3Engine internal constructor(
             // Enforce cross-slot audio exclusivity (pause "main" and keep new standby muted).
             pauseOtherSlotsOnMain(activeSlot = SLOT_SHORTS)
 
-            // 3. Apply request metadata & initialize KTUBER_TTFF telemetry session (preDecodedHit = true)
+            // 3. Apply request metadata & initialize KTUBER_TTFF telemetry
             // BEFORE calling standbyPlayer.play() so any synchronous playback/firstFrame callbacks
             // bind to the new video's telemetry session cleanly.
             request.title?.takeIf { it.isNotBlank() }?.let { standbyHolder.currentTitle = it }
@@ -985,12 +1002,17 @@ class KtuberMedia3Engine internal constructor(
             )
 
             val manifest = standbyHolder.currentManifest
+            val preDecodedHit = standbyHolder.isFirstFrameRendered
+            val standbyBufferingHit = !preDecodedHit
             telemetry.startSession(
                 slot = SLOT_SHORTS,
                 videoId = videoId,
                 transport = httpEngine.activeTransport,
-                preDecodedHit = true,
+                preDecodedHit = preDecodedHit,
+                standbyBufferingHit = standbyBufferingHit,
+                retryCount = standbyHolder.standbyRetryCount,
             )
+            standbyHolder.standbyRetryCount = 0
             if (manifest != null) {
                 telemetry.markPlayerJson(
                     slot = SLOT_SHORTS,
@@ -1000,6 +1022,8 @@ class KtuberMedia3Engine internal constructor(
                     poTokenPresent = standbyHolder.standbyPoTokenPresent,
                     manifestCacheHit = standbyHolder.standbyManifestCacheHit,
                     extractLatencyMs = manifest.extractLatencyMs,
+                    visitorDataWaitMs = manifest.visitorDataWaitMs,
+                    attemptedClients = manifest.attemptedClients,
                 )
             }
             standbyHolder.standbySourceProvider?.let { provider ->
@@ -1012,8 +1036,9 @@ class KtuberMedia3Engine internal constructor(
                 telemetry.markFirstByte(SLOT_SHORTS, videoId)
             }
             standbyHolder.standbyCodec?.let { codec ->
-                telemetry.markDecoderInit(SLOT_SHORTS, codec)
+                telemetry.markDecoderInit(SLOT_SHORTS, codec, standbyHolder.standbyDecoderInitDurationMs)
             }
+            recordInitialVideoFormat(standbyHolder, standbyPlayer, standbyHolder.standbyVideoFormat)
 
             // 4. Restore active playback parameters & start playback without swapping surfaces.
             standbyHolder.lastEmittedStatus = STATUS_IDLE
@@ -1075,7 +1100,8 @@ class KtuberMedia3Engine internal constructor(
 
             linkedMapOf<String, Any?>(
                 "textureId" to (standbyHolder.textureId ?: -1L),
-                "preDecodedHit" to true,
+                "preDecodedHit" to preDecodedHit,
+                "standbyBufferingHit" to standbyBufferingHit,
                 "firstFrameRendered" to standbyHolder.isFirstFrameRendered,
                 "playbackState" to standbyPlayer.playbackState,
                 "playGeneration" to standbyHolder.playGeneration,
@@ -1132,6 +1158,7 @@ class KtuberMedia3Engine internal constructor(
         return base + mapOf(
             "textureId" to activeTextureId,
             "preDecodedHit" to false,
+            "standbyBufferingHit" to false,
             "firstFrameRendered" to firstFrameRendered,
             "playbackState" to playbackState,
             "width" to activeWidth,
@@ -1197,6 +1224,9 @@ class KtuberMedia3Engine internal constructor(
             holder.appliedAudioOverrideKey = null
             holder.precachedStartupVideo = null
             holder.standbyCodec = null
+            holder.standbyDecoderInitDurationMs = null
+            holder.standbyVideoFormat = null
+            holder.standbyRetryCount = 0
             holder.standbySourceProvider = null
             holder.standbyManifestCacheHit = false
             holder.standbyPoTokenPresent = false
@@ -1322,9 +1352,6 @@ class KtuberMedia3Engine internal constructor(
                 )
             }
 
-            // Keep GVS PoToken fresh asynchronously (0ms critical path).
-            runCatching { poTokenProvider.refreshIfNeededAsync() }
-
             // 1. Extract manifest and ensure codec profile is ready off the main thread.
             val wasCached = !request.forceRefresh && extractor.getCachedManifest(videoId, request.role) != null
             val manifest = loadManifestAndProfile(videoId, request.role, request.forceRefresh)
@@ -1342,6 +1369,8 @@ class KtuberMedia3Engine internal constructor(
                 poTokenPresent = poTokenPresent,
                 manifestCacheHit = wasCached,
                 extractLatencyMs = manifest.extractLatencyMs,
+                visitorDataWaitMs = manifest.visitorDataWaitMs,
+                attemptedClients = manifest.attemptedClients,
             )
 
             // 2. Dual-socket /generate_204 prewarm on GGC host.
@@ -1370,7 +1399,7 @@ class KtuberMedia3Engine internal constructor(
                 )
                 val resolvedSource = resolver.resolve(manifest, dataSourceFactory)
                     ?: throw IllegalStateException("No playable stream found for videoId=$videoId")
-                val precached = if (!manifest.isLive && !request.isAudioOnly) {
+                val precached = if (request.startPositionMs <= 0L && !manifest.isLive && !request.isAudioOnly) {
                     when (request.role) {
                         PlaybackRole.SHORTS -> if (preferredHeight == 0) {
                             shortsPreloadController.findPrecachedVideoStream(manifest)
@@ -1397,6 +1426,8 @@ class KtuberMedia3Engine internal constructor(
                 wrapped = resolved.mediaSource,
                 mediaId = videoId,
                 mediaMetadata = mediaMetadata,
+                snapInitialPosition = !manifest.isLive && request.role != PlaybackRole.LIVE &&
+                    !request.isAudioOnly && request.startPositionMs > 0L,
             )
 
             val availableQualities = computeAvailableQualities(manifest)
@@ -1964,7 +1995,10 @@ class KtuberMedia3Engine internal constructor(
         return object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (holder.isPreparingNewSource || holder.preparedVideoId == null) return
-                if (playbackState == Player.STATE_READY) holder.tracksDiscovered = true
+                if (playbackState == Player.STATE_READY) {
+                    holder.tracksDiscovered = true
+                    if (holder.awaitingRecoveryPlayback) telemetry.markRecovered403(holder.slot)
+                }
                 if (holder.slot == SLOT_SHORTS_NEXT) {
                     if (playbackState == Player.STATE_READY) {
                         player.playWhenReady = false
@@ -1999,6 +2033,7 @@ class KtuberMedia3Engine internal constructor(
                 }
                 if (isPlaying) {
                     // Only actual playback re-arms recovery. A refreshed URL may fail during prepare.
+                    if (holder.awaitingRecoveryPlayback) telemetry.markRecovered403(holder.slot)
                     holder.awaitingRecoveryPlayback = false
                     holder.isRefreshingPausedFrame = false
                 }
@@ -2118,6 +2153,25 @@ class KtuberMedia3Engine internal constructor(
 
     private fun createAnalyticsListener(holder: SlotHolder, player: ExoPlayer): AnalyticsListener {
         return object : AnalyticsListener {
+            override fun onLoadError(
+                eventTime: AnalyticsListener.EventTime,
+                loadEventInfo: LoadEventInfo,
+                mediaLoadData: MediaLoadData,
+                error: IOException,
+                wasCanceled: Boolean,
+            ) {
+                if (wasCanceled || holder.isPreparingNewSource || !matchesPreparedVideo(holder, player)) return
+                val timeline = eventTime.timeline
+                if (!timeline.isEmpty && eventTime.windowIndex in 0 until timeline.windowCount &&
+                    timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId != holder.preparedVideoId
+                ) return
+                if (holder.slot == SLOT_SHORTS_NEXT) {
+                    holder.standbyRetryCount++
+                } else {
+                    telemetry.markRetry(holder.slot)
+                }
+            }
+
             override fun onVideoDecoderInitialized(
                 eventTime: AnalyticsListener.EventTime,
                 decoderName: String,
@@ -2125,13 +2179,26 @@ class KtuberMedia3Engine internal constructor(
                 initializationDurationMs: Long,
             ) {
                 if (holder.isPreparingNewSource || !matchesPreparedVideo(holder, player)) return
-                if (isShortsFamilySlot(holder.slot)) {
+                if (isShortsFamilySlot(holder.slot) && holder.standbyCodec == null) {
                     holder.standbyCodec = decoderName
+                    holder.standbyDecoderInitDurationMs = initializationDurationMs
                 }
                 if (holder.slot == SLOT_SHORTS_NEXT) {
                     return
                 }
-                telemetry.markDecoderInit(holder.slot, decoderName)
+                telemetry.markDecoderInit(holder.slot, decoderName, initializationDurationMs)
+            }
+
+            override fun onVideoInputFormatChanged(
+                eventTime: AnalyticsListener.EventTime,
+                format: Format,
+                decoderReuseEvaluation: DecoderReuseEvaluation?,
+            ) {
+                if (holder.isPreparingNewSource || holder.isFirstFrameRendered || !matchesPreparedVideo(holder, player)) return
+                if (isShortsFamilySlot(holder.slot) && holder.standbyVideoFormat == null) {
+                    holder.standbyVideoFormat = format
+                }
+                if (holder.slot != SLOT_SHORTS_NEXT) recordInitialVideoFormat(holder, player, format)
             }
 
             override fun onRenderedFirstFrame(
@@ -2141,6 +2208,8 @@ class KtuberMedia3Engine internal constructor(
             ) {
                 if (holder.isPreparingNewSource || !matchesPreparedVideo(holder, player)) return
                 holder.isFirstFrameRendered = true
+                runCatching { poTokenProvider.refreshIfNeededAsync() }
+                if (holder.awaitingRecoveryPlayback) telemetry.markRecovered403(holder.slot)
                 // Release precache-pinned minVideoSize/maxVideoSize/maxVideoFrameRate on Shorts
                 // and Watch after Frame 1 renders so ABR can adapt within the requested cap.
                 if (holder.precachedStartupVideo != null && !holder.isExplicitQualitySelection) {
@@ -2169,6 +2238,8 @@ class KtuberMedia3Engine internal constructor(
                     return
                 }
 
+                recordInitialVideoFormat(holder, player, player.videoFormat)
+                telemetry.markInitialVideoFormat(holder.slot, itag = null, height = height.takeIf { it > 0 })
                 val snapshot = telemetry.markFirstFrameRendered(holder.slot) ?: return
                 val activeEvent = linkedMapOf<String, Any?>(
                     "type" to "firstFrame",
@@ -2180,6 +2251,26 @@ class KtuberMedia3Engine internal constructor(
                 emitEvent(holder, activeEvent)
             }
         }
+    }
+
+    private fun recordInitialVideoFormat(holder: SlotHolder, player: ExoPlayer, format: Format?) {
+        val manifest = holder.currentManifest
+        val localConfiguration = player.currentMediaItem?.localConfiguration
+        val formatItag = format?.id?.toIntOrNull()
+        val stream = manifest?.let {
+            (it.videoStreams.asSequence() + it.progressiveStreams.asSequence()).firstOrNull { stream ->
+                if (holder.standbySourceProvider == "InMemoryDash") {
+                    stream.itag == formatItag
+                } else {
+                    localConfiguration?.customCacheKey == InMemoryDashBuilder.buildCacheKey(it.videoId, stream)
+                }
+            }
+        }
+        telemetry.markInitialVideoFormat(
+            holder.slot,
+            itag = stream?.itag,
+            height = format?.height?.takeIf { it > 0 } ?: stream?.height,
+        )
     }
 
     private fun matchesPreparedVideo(holder: SlotHolder, player: ExoPlayer): Boolean {
@@ -2232,11 +2323,11 @@ class KtuberMedia3Engine internal constructor(
 
         holder.awaitingRecoveryPlayback = true
         holder.isPreparingNewSource = true
+        holder.isFirstFrameRendered = false
         holder.pausedWhilePreparing = false
         holder.resumedWhilePreparing = false
         emitState(holder, STATUS_LOADING, null)
-
-        runCatching { poTokenProvider.refreshIfNeededAsync() }
+        telemetry.markRetry(slot)
 
         holder.recoveryJob?.cancel()
         holder.recoveryJob = engineScope.launch {
@@ -2902,6 +2993,7 @@ class KtuberMedia3Engine internal constructor(
         wrapped: MediaSource,
         private val mediaId: String,
         private val mediaMetadata: MediaMetadata,
+        private val snapInitialPosition: Boolean = false,
     ) : WrappingMediaSource(wrapped) {
 
         private val enrichedItem: MediaItem by lazy {
@@ -2912,6 +3004,15 @@ class KtuberMedia3Engine internal constructor(
         }
 
         override fun getMediaItem(): MediaItem = enrichedItem
+
+        override fun createPeriod(id: MediaSource.MediaPeriodId, allocator: Allocator, startPositionUs: Long): MediaPeriod {
+            val period = super.createPeriod(id, allocator, startPositionUs)
+            return if (snapInitialPosition && startPositionUs > 0L) SyncResumeMediaPeriod(period) else period
+        }
+
+        override fun releasePeriod(mediaPeriod: MediaPeriod) {
+            super.releasePeriod((mediaPeriod as? SyncResumeMediaPeriod)?.child ?: mediaPeriod)
+        }
 
         override fun onChildSourceInfoRefreshed(newTimeline: Timeline) {
             refreshSourceInfo(

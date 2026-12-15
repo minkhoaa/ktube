@@ -398,7 +398,7 @@ void main() {
     expect(feed.first.id, equals('home_vid_1'));
   });
 
-  test('getPlayerManifest waterfalls IOS -> ANDROID -> ANDROID_VR and shorts prioritizes ANDROID_VR', () async {
+  test('getPlayerManifest tries IOS first for watch and ANDROID first for Shorts', () async {
     final seenClientNames = <String>[];
     final expireAt = DateTime.utc(2026, 6, 1, 12, 0).millisecondsSinceEpoch ~/ 1000;
     final fixedNow = DateTime.utc(2026, 6, 1, 10, 0);
@@ -433,15 +433,15 @@ void main() {
       }
 
       if (body['videoId'] == 'short_fast') {
-        expect(clientName, equals('ANDROID_VR'));
-        expect(req.headers['X-YouTube-Client-Name'], equals('28'));
+        expect(clientName, equals('ANDROID'));
+        expect(req.headers['X-YouTube-Client-Name'], equals('3'));
         return http.Response.bytes(
           utf8.encode(
             jsonEncode(
               _buildMockPlayerPayload(
                 videoId: 'short_fast',
                 expireEpochSeconds: expireAt,
-                clientTag: 'ANDROID_VR',
+                clientTag: 'ANDROID',
               ),
             ),
           ),
@@ -465,8 +465,8 @@ void main() {
       'short_fast',
       isShort: true,
     );
-    expect(seenClientNames, equals(['ANDROID_VR']));
-    expect(shortManifest.clientUsed, equals('ANDROID_VR_1_65_10'));
+    expect(seenClientNames, equals(['ANDROID']));
+    expect(shortManifest.clientUsed, equals('ANDROID_20_10_38'));
   });
 
   test('Single-flight dedup, LRU eviction, expire-15min TTL, and clearCache race safety', () async {
