@@ -13,6 +13,7 @@ class VideoMetadataSection extends StatelessWidget {
   final String? subscriberCountText;
   final bool isSubscribed;
   final bool isLiked;
+  final bool isDisliked;
   final int? likeCount;
   final VoidCallback onLike;
   final VoidCallback? onDislike;
@@ -37,6 +38,7 @@ class VideoMetadataSection extends StatelessWidget {
     this.subscriberCountText,
     required this.isSubscribed,
     required this.isLiked,
+    this.isDisliked = false,
     this.likeCount,
     required this.onLike,
     this.onDislike,
@@ -270,6 +272,7 @@ class VideoMetadataSection extends StatelessWidget {
         ),
         ActionButtonsBar(
           isLiked: isLiked,
+          isDisliked: isDisliked,
           likeCount: likeCount,
           onLike: onLike,
           onDislike: onDislike,

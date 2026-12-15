@@ -45,7 +45,8 @@ class LibraryScreen extends ConsumerWidget {
     );
     final byId = {for (final item in history) item.video.id: item.video};
 
-    VideoItem? savedVideo(UserPlaylist list, String id) => list.entries[id] ?? byId[id];
+    VideoItem? savedVideo(UserPlaylist list, String id) =>
+        list.entries[id] ?? byId[id];
     VideoItem? cover(UserPlaylist list) =>
         list.videoIds.isEmpty ? null : savedVideo(list, list.videoIds.first);
     void openList(UserPlaylist list) =>
@@ -73,6 +74,26 @@ class LibraryScreen extends ConsumerWidget {
                   overflow: TextOverflow.ellipsis,
                 ),
                 subtitle: Text('${list.videoCount} video', style: mediaDigits),
+                trailing: list.videoIds.isEmpty
+                    ? null
+                    : PopupMenuButton<bool>(
+                        tooltip: 'Phát ${list.title}',
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: false,
+                            child: Text('Phát tất cả'),
+                          ),
+                          PopupMenuItem(value: true, child: Text('Trộn bài')),
+                        ],
+                        onSelected: (shuffle) {
+                          Navigator.pop(sheet);
+                          PlaylistScreen.play(
+                            ref,
+                            PlaylistScreen.localDetail(list, byId),
+                            shuffle: shuffle,
+                          );
+                        },
+                      ),
                 onTap: () {
                   Navigator.pop(sheet);
                   openList(list);

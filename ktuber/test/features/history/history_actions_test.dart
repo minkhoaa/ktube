@@ -24,7 +24,11 @@ class _Player extends StateNotifier<KtuberPlayerState>
   }
 
   @override
-  Future<void> playVideo(VideoItem video, {String? localUri}) async {
+  Future<void> playVideo(
+    VideoItem video, {
+    String? localUri,
+    int? startPositionMs,
+  }) async {
     played.add(video.id);
   }
 
@@ -71,6 +75,19 @@ void main() {
     await press.up();
     await t.pumpAndSettle();
   }
+
+  testWidgets('clear history requires explicit confirmation', (t) async {
+    await mount(t, const HistoryScreen());
+    for (final confirm in [false, true]) {
+      await t.tap(find.byTooltip('Xóa toàn bộ lịch sử'));
+      await t.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(scope.read(historyProvider).items, hasLength(1));
+      await t.tap(find.text(confirm ? 'Xóa' : 'Hủy'));
+      await t.pumpAndSettle();
+      expect(scope.read(historyProvider).items.isEmpty, confirm);
+    }
+  });
 
   testWidgets('history delete never transfers to an inserted row', (t) async {
     await mount(t, const HistoryScreen());

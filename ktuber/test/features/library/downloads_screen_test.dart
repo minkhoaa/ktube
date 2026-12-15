@@ -427,6 +427,7 @@ class _SpyOfflinePlayerNotifier extends StateNotifier<KtuberPlayerState>
     required VideoItem video,
     String? localPath,
     String? localUri,
+    int? startPositionMs,
   }) async {
     lastOfflineVideo = video;
     state = KtuberPlayerState(

@@ -21,7 +21,8 @@ class PlayerControlsOverlay extends StatefulWidget {
   final VoidCallback? onPip;
   final VoidCallback? onCaptions;
   final bool captionsEnabled;
-  final bool autoNextAvailable;
+  final bool autoplayEnabled;
+  final VoidCallback? onToggleAutoplay;
   final Widget Function(bool visible)? captionsBuilder;
   final VoidCallback? onCollapse;
 
@@ -56,7 +57,8 @@ class PlayerControlsOverlay extends StatefulWidget {
     this.onPip,
     this.onCaptions,
     this.captionsEnabled = false,
-    this.autoNextAvailable = false,
+    this.autoplayEnabled = true,
+    this.onToggleAutoplay,
     this.captionsBuilder,
     this.onCollapse,
     this.seekBar,
@@ -221,25 +223,19 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
         ),
         const Spacer(),
         if (inline) ...[_transport(compact: true), const Spacer()],
-        if (widget.autoNextAvailable && showAutoNext)
-          Tooltip(
-            message: 'Tự phát video tiếp theo',
-            child: Semantics(
-              label: 'Sẽ tự phát video tiếp theo',
-              child: const DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.white24,
-                  borderRadius: BorderRadius.all(Radius.circular(16)),
-                ),
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  child: Icon(
-                    Icons.playlist_play_rounded,
-                    size: 20,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
+        if (widget.onToggleAutoplay != null && showAutoNext)
+          IconButton(
+            tooltip: widget.autoplayEnabled
+                ? 'Tắt tự động phát'
+                : 'Bật tự động phát',
+            onPressed: widget.onToggleAutoplay,
+            isSelected: widget.autoplayEnabled,
+            icon: Icon(
+              widget.autoplayEnabled
+                  ? Icons.toggle_on
+                  : Icons.toggle_off_outlined,
+              color: widget.autoplayEnabled ? Colors.white : Colors.white60,
+              size: 30,
             ),
           ),
         IconButton(
@@ -287,7 +283,7 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
       mainAxisSize: MainAxisSize.min,
       children: [
         IconButton(
-          tooltip: 'Phát lại từ đầu',
+          tooltip: 'Video trước hoặc phát lại từ đầu',
           onPressed: widget.onPrevious,
           icon: const Icon(Icons.skip_previous_rounded, size: 28),
         ),

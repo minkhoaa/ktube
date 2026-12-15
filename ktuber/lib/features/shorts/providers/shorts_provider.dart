@@ -4,6 +4,8 @@ import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/shorts_item.dart';
 import '../../../core/player/ktuber_player_service.dart';
 import '../../../core/player/player_state.dart';
+import '../../../core/innertube/models/video_item.dart';
+import '../../history/providers/history_provider.dart';
 import '../../player/providers/player_provider.dart';
 
 class ShortsState {
@@ -97,6 +99,9 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   String? _pendingStandbyVideoId;
   int? _pendingStandbyTextureId;
 
+  final void Function(VideoItem)? onWatched;
+  int? _recordedGeneration;
+
   bool get _isActivatingShort =>
       _activatingGeneration != null && _activatingGeneration == _playGeneration;
 
@@ -128,6 +133,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   /// Does NOT auto-load feed or auto-play in the constructor to completely
   /// eliminate Ghost Background Shorts on Home Feed startup.
   ShortsNotifier({
+    this.onWatched,
     required InnertubeClient client,
     required KtuberPlayerService playerService,
   }) : _client = client,
@@ -227,6 +233,13 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
 
     final matchesCurrent =
         currentItem != null && incomingId == currentItem.videoId;
+    if (matchesCurrent && state.isActive && !_userPaused && serviceState.isPlaying &&
+        _recordedGeneration != _playGeneration) {
+      _recordedGeneration = _playGeneration;
+      onWatched?.call(VideoItem(id: currentItem.videoId, title: currentItem.title,
+        author: currentItem.channelTitle ?? '', duration: '',
+        thumbnailUrl: currentItem.thumbnailUrl ?? ''));
+    }
     final isCurrentError =
         matchesCurrent && serviceState.status == PlaybackStatus.error;
 
@@ -846,5 +859,6 @@ final shortsProvider = StateNotifierProvider<ShortsNotifier, ShortsState>((
 ) {
   final client = ref.watch(innertubeClientProvider);
   final playerService = ref.watch(playerServiceProvider);
-  return ShortsNotifier(client: client, playerService: playerService);
+  return ShortsNotifier(client: client, playerService: playerService,
+    onWatched: (video) => ref.read(historyProvider.notifier).recordHistory(video));
 });

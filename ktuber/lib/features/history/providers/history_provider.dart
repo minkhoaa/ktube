@@ -44,10 +44,11 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
   HistoryNotifier([WatchHistoryStore? store])
     : _store = store ?? WatchHistoryStore(),
       super(const HistoryState()) {
-    _sync(_store.load());
+    ready = _sync(_store.load());
   }
 
   final WatchHistoryStore _store;
+  late final Future<void> ready;
   int _revision = 0;
 
   Future<void> _sync(Future<WatchHistory> operation) async {
@@ -87,6 +88,45 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
       );
       return (
         items: [item, ...old.items.where((i) => i.video.id != video.id)],
+        isPaused: false,
+      );
+    });
+  }
+
+  Duration getResumePosition(String videoId) {
+    final item = state.items.where((i) => i.video.id == videoId).firstOrNull;
+    if (item == null ||
+        item.positionMs <= 5000 ||
+        item.durationMs <= 0 ||
+        item.watchProgress >= .95) {
+      return Duration.zero;
+    }
+    return Duration(milliseconds: item.positionMs);
+  }
+
+  void updateProgress(String videoId, Duration position, Duration duration) {
+    if (state.isPaused ||
+        duration.inMilliseconds <= 0 ||
+        !state.items.any((i) => i.video.id == videoId)) {
+      return;
+    }
+    final ms = position.inMilliseconds.clamp(0, duration.inMilliseconds);
+    _change((old) {
+      if (old.isPaused) return old;
+      return (
+        items: [
+          for (final item in old.items)
+            if (item.video.id == videoId)
+              HistoryItem(
+                video: item.video,
+                watchedAt: item.watchedAt,
+                positionMs: ms,
+                durationMs: duration.inMilliseconds,
+                isCompleted: ms >= duration.inMilliseconds * .95,
+              )
+            else
+              item,
+        ],
         isPaused: false,
       );
     });

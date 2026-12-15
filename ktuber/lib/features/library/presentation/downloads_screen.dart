@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/download/download_task.dart';
 import '../../../core/innertube/models/video_item.dart';
+import '../../../core/player/playback_queue.dart';
+import '../../player/providers/player_provider.dart';
 import '../../player/presentation/watch_navigation.dart';
 import '../providers/downloads_provider.dart';
 import 'widgets/library_media.dart';
@@ -111,6 +113,51 @@ class DownloadsScreen extends ConsumerWidget {
 class _DownloadRow extends ConsumerWidget {
   const _DownloadRow({super.key, required this.task});
   final DownloadTask task;
+
+  void _play(BuildContext context, WidgetRef ref) {
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    final entries = <QueueEntry>[];
+    var start = -1;
+    for (final download in ref.read(downloadsProvider).tasks) {
+      final path = download.localPath;
+      if (!download.isCompleted || path == null || !File(path).existsSync()) {
+        continue;
+      }
+      if (download.id == task.id) start = entries.length;
+      entries.add(
+        QueueEntry(
+          localPath: path,
+          video: VideoItem(
+            id: download.videoId,
+            title: download.title,
+            author: download.author,
+            duration: '',
+            thumbnailUrl: download.thumbnailUrl ?? '',
+          ),
+        ),
+      );
+    }
+    if (start < 0) return;
+    if (entries.length == 1) {
+      openWatch(
+        context,
+        ref,
+        entries.single.video,
+        localPath: entries.single.localPath,
+      );
+      return;
+    }
+    ref
+        .read(playerProvider.notifier)
+        .playQueue(
+          entries,
+          startIndex: start,
+          source: QueueSourceType.downloads,
+          title: 'Video đã tải xuống',
+        );
+    ref.read(playerExpandedProvider.notifier).state = true;
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final hasTotal = task.totalBytes > 0;
@@ -201,19 +248,7 @@ class _DownloadRow extends ConsumerWidget {
                         );
                         return;
                       }
-                      final video = VideoItem(
-                        id: task.videoId,
-                        title: task.title,
-                        author: task.author,
-                        duration: '',
-                        thumbnailUrl: task.thumbnailUrl ?? '',
-                      );
-                      openWatch(
-                        context,
-                        ref,
-                        video,
-                        localPath: task.localPath!,
-                      );
+                      _play(context, ref);
                     },
               child: LibraryMediaRow(
                 title: task.title,

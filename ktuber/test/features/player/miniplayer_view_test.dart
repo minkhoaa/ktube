@@ -274,8 +274,8 @@ class FakePlayerNotifier extends StateNotifier<KtuberPlayerState>
   final actions = <String>[];
   void update(KtuberPlayerState value) => state = value;
   @override
-  Future<void> playVideo(VideoItem video, {String? localUri}) async {
-    actions.add(video.id);
+  Future<void> skipNext() async {
+    actions.add('next');
   }
 
   @override

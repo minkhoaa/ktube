@@ -9,6 +9,9 @@ class PlaylistItemTile extends StatelessWidget {
   final VideoItem video;
   final VoidCallback onTap;
   final VoidCallback? onPointerDown;
+  final VoidCallback? onRemove;
+  final ValueChanged<int>? onMove;
+  final bool isLast;
 
   const PlaylistItemTile({
     super.key,
@@ -16,6 +19,9 @@ class PlaylistItemTile extends StatelessWidget {
     required this.video,
     required this.onTap,
     this.onPointerDown,
+    this.onRemove,
+    this.onMove,
+    this.isLast = false,
   });
 
   Future<void> _more(BuildContext context) async {
@@ -29,6 +35,24 @@ class PlaylistItemTile extends StatelessWidget {
         child: ListView(
           shrinkWrap: true,
           children: [
+            if (onMove != null && index > 1)
+              ListTile(
+                title: const Text('Di chuyển lên'),
+                leading: const Icon(Icons.arrow_upward),
+                onTap: () => Navigator.pop(sheet, 'up'),
+              ),
+            if (onMove != null && !isLast)
+              ListTile(
+                title: const Text('Di chuyển xuống'),
+                leading: const Icon(Icons.arrow_downward),
+                onTap: () => Navigator.pop(sheet, 'down'),
+              ),
+            if (onRemove != null)
+              ListTile(
+                title: const Text('Xóa khỏi danh sách phát'),
+                leading: const Icon(Icons.playlist_remove),
+                onTap: () => Navigator.pop(sheet, 'remove'),
+              ),
             ListTile(
               title: const Text('Lưu vào danh sách phát'),
               leading: const Icon(Icons.playlist_add),
@@ -44,12 +68,17 @@ class PlaylistItemTile extends StatelessWidget {
       ),
     );
     if (!context.mounted) return;
+    if (choice == 'remove') onRemove?.call();
+    if (choice == 'up' || choice == 'down') {
+      onMove?.call(choice == 'up' ? -1 : 1);
+    }
     if (choice == 'save') {
       await showModalBottomSheet<void>(
         context: context,
         useRootNavigator: true,
         isScrollControlled: true,
-        builder: (_) => SaveToPlaylistBottomSheet(videoId: video.id, video: video),
+        builder: (_) =>
+            SaveToPlaylistBottomSheet(videoId: video.id, video: video),
       );
     } else if (choice == 'copy') {
       final messenger = ScaffoldMessenger.of(context);

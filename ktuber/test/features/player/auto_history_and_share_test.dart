@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
+import '../../core/player/queue_fixture.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -23,6 +25,55 @@ void main() {
     author: 'Test channel',
     duration: '1:00',
     thumbnailUrl: '',
+  );
+
+  testWidgets(
+    'pause saves progress; online and offline reopen pass resume position to Media3',
+    (t) async {
+      final f = QueueFixture();
+      await f.player.playVideo(video);
+      f.status('playing');
+      f.progress(15000);
+      await t.pump();
+      expect(f.scope.read(historyProvider).items.single.positionMs, 15000);
+      f.progress(17000);
+      await t.pump();
+      await f.player.pause();
+      await t.pump();
+      await f.player.playOfflineVideo(video: video, localPath: '/clip');
+      expect(f.lastPlay['startPositionMs'], 17000);
+      f.progress(30000);
+      await t.pump();
+      await f.player.stop();
+      await t.pumpWidget(
+        UncontrolledProviderScope(
+          container: f.scope,
+          child: MaterialApp(
+            home: Scaffold(
+              body: VideoCard(video: video, onTap: () {}),
+            ),
+          ),
+        ),
+      );
+      final bar = t.widget<LinearProgressIndicator>(
+        find.byType(LinearProgressIndicator),
+      );
+      expect(bar.value, .5);
+      expect(bar.color, const Color(0xffff0033));
+      await f.player.playVideo(video);
+      expect(f.lastPlay['startPositionMs'], 30000);
+      await f.player.playVideo(video, startPositionMs: 0);
+      expect(f.lastPlay['startPositionMs'], 0);
+      final history = f.scope.read(historyProvider.notifier);
+      for (final seconds in [5, 57]) {
+        history.updateProgress(
+          video.id,
+          Duration(seconds: seconds),
+          const Duration(minutes: 1),
+        );
+        expect(history.getResumePosition(video.id), Duration.zero);
+      }
+    },
   );
 
   test(

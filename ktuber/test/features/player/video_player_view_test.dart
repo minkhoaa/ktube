@@ -16,6 +16,7 @@ import 'package:ktuber/features/player/presentation/widgets/live_chat_overlay.da
 import 'package:ktuber/features/player/presentation/widgets/player_controls_overlay.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/settings/presentation/settings_screen.dart';
+import 'package:ktuber/features/playlist/providers/user_playlists_provider.dart';
 
 const _track = CaptionTrack(
   languageCode: 'vi',
@@ -101,7 +102,14 @@ class _Player extends StateNotifier<KtuberPlayerState>
   }
 
   @override
-  Future<void> playVideo(VideoItem video, {String? localUri}) async {
+  Future<void> skipNext() => playVideo(_nextClip);
+
+  @override
+  Future<void> playVideo(
+    VideoItem video, {
+    String? localUri,
+    int? startPositionMs,
+  }) async {
     showVideo(video, ready: false);
   }
 
@@ -190,6 +198,46 @@ Future<void> _watch(
 }
 
 void main() {
+  testWidgets('Like survives Watch recreation and excludes Dislike', (t) async {
+    final scope = ProviderContainer(
+      overrides: [playerProvider.overrideWith((_) => _Player())],
+    );
+    addTearDown(scope.dispose);
+    Future<void> mount() async {
+      await t.pumpWidget(
+        UncontrolledProviderScope(
+          container: scope,
+          child: MaterialApp(
+            home: Scaffold(
+              body: VideoPlayerView(key: UniqueKey(), onCollapse: () {}),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+    }
+
+    bool liked() => scope
+        .read(userPlaylistsProvider)
+        .firstWhere((p) => p.id == 'liked_videos')
+        .videoIds
+        .contains(_clip.id);
+    await mount();
+    await t.tap(find.byIcon(Icons.thumb_up_outlined));
+    await t.pumpAndSettle();
+    expect(liked(), isTrue);
+    await mount();
+    expect(find.byIcon(Icons.thumb_up_rounded), findsOneWidget);
+    await t.tap(find.byIcon(Icons.thumb_down_outlined));
+    await t.pumpAndSettle();
+    expect(liked(), isFalse);
+    expect(find.byIcon(Icons.thumb_down), findsOneWidget);
+    await t.tap(find.byIcon(Icons.thumb_up_outlined));
+    await t.pumpAndSettle();
+    expect(liked(), isTrue);
+    expect(find.byIcon(Icons.thumb_down), findsNothing);
+  });
+
   testWidgets('only a non-fullscreen video accepts a short downward fling', (
     tester,
   ) async {

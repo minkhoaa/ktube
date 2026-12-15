@@ -10,7 +10,10 @@ import '../../../player/presentation/widgets/download_quality_dialog.dart';
 import '../../../player/providers/player_provider.dart';
 import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
-enum _Action { save, download, share }
+import '../../../history/providers/history_provider.dart';
+import '../../../player/presentation/widgets/queue_bottom_sheet.dart';
+
+enum _Action { save, download, share, next, queue }
 
 class VideoCard extends StatelessWidget {
   final VideoItem video;
@@ -65,6 +68,8 @@ class VideoCard extends StatelessWidget {
                 (_Action.save, Icons.playlist_add, 'Lưu vào danh sách phát'),
                 (_Action.download, Icons.download_outlined, 'Tải xuống'),
                 (_Action.share, Icons.share_outlined, 'Chia sẻ'),
+                (_Action.next, Icons.playlist_play, 'Phát tiếp theo'),
+                (_Action.queue, Icons.queue_music, 'Thêm vào danh sách chờ'),
               ])
                 ListTile(
                   textColor: const Color(0xFFF1F1F1),
@@ -80,6 +85,9 @@ class VideoCard extends StatelessWidget {
     );
     if (action == null || !context.mounted) return;
     switch (action) {
+      case _Action.next:
+      case _Action.queue:
+        enqueueVideo(context, video, next: action == _Action.next);
       case _Action.save:
         await showModalBottomSheet<void>(
           context: context,
@@ -87,7 +95,8 @@ class VideoCard extends StatelessWidget {
           isScrollControlled: true,
           useSafeArea: true,
           backgroundColor: Colors.transparent,
-          builder: (_) => SaveToPlaylistBottomSheet(videoId: video.id, video: video),
+          builder: (_) =>
+              SaveToPlaylistBottomSheet(videoId: video.id, video: video),
         );
       case _Action.download:
         await showModalBottomSheet<void>(
@@ -225,14 +234,24 @@ class VideoCard extends StatelessWidget {
   }
 }
 
-class _Thumbnail extends StatelessWidget {
+class _Thumbnail extends ConsumerWidget {
   const _Thumbnail({required this.video});
 
   final VideoItem video;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final live = VideoCard.isLive(video);
+    final progress = ref.watch(
+      historyProvider.select(
+        (s) =>
+            s.items
+                .where((item) => item.video.id == video.id)
+                .firstOrNull
+                ?.watchProgress ??
+            0.0,
+      ),
+    );
     final badge = live ? 'TRỰC TIẾP' : video.duration.trim();
     const missing = Center(
       child: Icon(
@@ -261,6 +280,18 @@ class _Thumbnail extends StatelessWidget {
               )
             else
               missing,
+            if (progress > 0)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: LinearProgressIndicator(
+                  value: progress,
+                  minHeight: 3,
+                  color: const Color(0xffff0033),
+                  backgroundColor: Colors.white38,
+                ),
+              ),
             if (badge.isNotEmpty)
               Positioned(
                 right: 8,

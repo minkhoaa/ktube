@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 class ActionButtonsBar extends StatelessWidget {
   final bool isLiked;
+  final bool isDisliked;
   final int? likeCount;
   final VoidCallback onLike;
   final VoidCallback? onDislike;
@@ -15,6 +16,7 @@ class ActionButtonsBar extends StatelessWidget {
   const ActionButtonsBar({
     super.key,
     required this.isLiked,
+    this.isDisliked = false,
     this.likeCount,
     required this.onLike,
     this.onDislike,
@@ -81,7 +83,8 @@ class ActionButtonsBar extends StatelessWidget {
               ),
               _Action(
                 edge: const BorderRadius.horizontal(right: Radius.circular(18)),
-                icon: Icons.thumb_down_outlined,
+                icon: isDisliked ? Icons.thumb_down : Icons.thumb_down_outlined,
+                selected: isDisliked,
                 semantics: 'Không thích',
                 onTap: onDislike,
               ),

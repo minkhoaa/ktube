@@ -8,6 +8,9 @@ import '../../../../core/innertube/models/subscribed_channel.dart';
 import '../../../../core/innertube/models/video_item.dart';
 import '../../../../core/player/pip_controller.dart';
 import '../../../../core/player/player_state.dart';
+import '../../../../core/player/playback_queue.dart';
+import 'widgets/autoplay_countdown_overlay.dart';
+import 'widgets/queue_bottom_sheet.dart';
 import '../../channel/presentation/channel_screen.dart';
 import '../../comments/presentation/comments_bottom_sheet.dart';
 import '../../comments/providers/comments_provider.dart';
@@ -54,6 +57,7 @@ class VideoPlayerView extends ConsumerStatefulWidget {
   );
 
   final VoidCallback onCollapse;
+
   /// Pushes a browsing page into the selected tab, not the root Navigator.
   final ValueChanged<Widget>? onBrowse;
 
@@ -81,8 +85,40 @@ class VideoPlayerView extends ConsumerStatefulWidget {
 class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
   final GlobalKey _viewportKey = GlobalKey();
   final ScrollController _scrollController = ScrollController();
-  // Keep immediate feedback only until the local playlist write finishes.
-  final Map<String, bool> _pendingLikes = {};
+  final _pendingRatings = <String>{};
+  final _disliked = <String>{};
+
+  Future<void> _rate(VideoItem video, {required bool dislike}) async {
+    if (!_pendingRatings.add(video.id)) return;
+    try {
+      final playlists = ref.read(userPlaylistsProvider.notifier);
+      if (dislike) {
+        await playlists.removeVideoFromPlaylist('liked_videos', video.id);
+      } else {
+        await playlists.toggleVideoInPlaylist(
+          'liked_videos',
+          video.id,
+          video: video,
+        );
+      }
+      if (!mounted) return;
+      setState(() {
+        if (dislike && !_disliked.contains(video.id)) {
+          _disliked.add(video.id);
+        } else {
+          _disliked.remove(video.id);
+        }
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không thể lưu đánh giá.')),
+        );
+      }
+    } finally {
+      _pendingRatings.remove(video.id);
+    }
+  }
 
   double _drag = 0;
   String? _lastVideoId;
@@ -624,16 +660,14 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
 
     final isLiked =
         video != null &&
-        (_pendingLikes[video.id] ??
-            ref.watch(
-              userPlaylistsProvider.select(
-                (lists) => lists.any(
-                  (list) =>
-                      list.id == 'liked_videos' &&
-                      list.videoIds.contains(video.id),
-                ),
-              ),
-            ));
+        ref.watch(
+          userPlaylistsProvider.select(
+            (lists) => lists.any(
+              (list) =>
+                  list.id == 'liked_videos' && list.videoIds.contains(video.id),
+            ),
+          ),
+        );
 
     final resolvedChannelId = watchNext?.channelId.isNotEmpty == true
         ? watchNext!.channelId
@@ -656,15 +690,8 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
       onToggleFullscreen: _toggleFullscreen,
       onCollapse: _handleCollapse,
       onOptionsTap: () => _showMoreOptions(context),
-      onNext: () {
-        final next = ref.read(playerProvider).watchNextData;
-        if (next != null && next.relatedVideos.isNotEmpty) {
-          ref.read(playerProvider.notifier).playVideo(next.relatedVideos.first);
-        }
-      },
-      onPrevious: () {
-        ref.read(playerProvider.notifier).seek(Duration.zero);
-      },
+      onNext: () => ref.read(playerProvider.notifier).skipNext(),
+      onPrevious: () => ref.read(playerProvider.notifier).skipPrevious(),
     );
 
     if (isFullscreen) {
@@ -734,31 +761,9 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                         subscriberCountText: watchNext?.subscriberCountText,
                         isSubscribed: isChannelSubscribed,
                         isLiked: isLiked,
-                        onLike: () async {
-                          if (_pendingLikes.containsKey(video.id)) return;
-                          setState(() => _pendingLikes[video.id] = !isLiked);
-                          try {
-                            await ref
-                                .read(userPlaylistsProvider.notifier)
-                                .toggleVideoInPlaylist(
-                                  'liked_videos',
-                                  video.id,
-                                  video: video,
-                                );
-                          } catch (_) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text('Không thể lưu lượt thích.'),
-                                ),
-                              );
-                            }
-                          } finally {
-                            if (mounted) {
-                              setState(() => _pendingLikes.remove(video.id));
-                            }
-                          }
-                        },
+                        isDisliked: !isLiked && _disliked.contains(video.id),
+                        onLike: () => _rate(video, dislike: false),
+                        onDislike: () => _rate(video, dislike: true),
                         onShare: () async {
                           try {
                             await Clipboard.setData(
@@ -910,6 +915,7 @@ class _VideoPlayerViewState extends ConsumerState<VideoPlayerView> {
                       ),
                     ),
 
+                    const SliverToBoxAdapter(child: QueueBar()),
                     // Related Videos (virtualized SliverList, zero shrinkWrap!)
                     if (watchNext != null &&
                         watchNext.relatedVideos.isNotEmpty) ...[
@@ -1061,6 +1067,7 @@ class _VideoPlayerViewport extends ConsumerWidget {
           onNext: onNext,
           onPrevious: onPrevious,
         ),
+        if (isVisible) const AutoplayCountdownOverlay(),
       ],
     );
 
@@ -1236,12 +1243,16 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
     final captionsAvailable = ref.watch(
       playerProvider.select((s) => s.captionTracks.isNotEmpty),
     );
-    final hasNext = ref.watch(
-      playerProvider.select(
-        (s) => s.watchNextData?.relatedVideos.isNotEmpty == true,
-      ),
+    final hasNext =
+        ref.watch(playbackQueueProvider.select((q) => q.hasNext)) ||
+        ref.watch(
+          playerProvider.select(
+            (s) => s.watchNextData?.relatedVideos.isNotEmpty == true,
+          ),
+        );
+    final autoplay = ref.watch(
+      settingsProvider.select((s) => s.autoplayEnabled),
     );
-    final isLooping = ref.watch(playerProvider.select((s) => s.isLooping));
 
     return PlayerControlsOverlay(
       key: ValueKey((videoId, isVisible)),
@@ -1264,9 +1275,17 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
               ref.read(playerProvider.notifier).selectCaptionTrack(target);
             },
       onPip: () => _enterPip(context, ref),
-      // PlayerNotifier auto-advances with a queue unless looping. No independent
-      // autoplay preference exists; expose the real state, not a dummy switch.
-      autoNextAvailable: hasNext && !isLooping,
+      autoplayEnabled: autoplay,
+      onToggleAutoplay: () {
+        ref.read(settingsProvider.notifier).setAutoplayEnabled(!autoplay);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              autoplay ? 'Đã tắt tự động phát' : 'Đã bật tự động phát',
+            ),
+          ),
+        );
+      },
       isPlaying: isPlaying,
       isBuffering: isBuffering,
       hasError: hasError,

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../history/presentation/confirm_clear_history.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/models/search_filter.dart';
 import '../../feed/presentation/widgets/video_card.dart';
@@ -111,8 +112,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         onDeleteQuery: (query) {
           ref.read(searchProvider.notifier).removeHistoryItem(query);
         },
-        onClearAll: () {
-          ref.read(searchProvider.notifier).clearHistory();
+        onClearAll: () async {
+          if (await confirmClearHistory(
+                context,
+                'Xóa toàn bộ lịch sử tìm kiếm?',
+              ) &&
+              mounted) {
+            await ref.read(searchProvider.notifier).clearHistory();
+          }
         },
       );
     }

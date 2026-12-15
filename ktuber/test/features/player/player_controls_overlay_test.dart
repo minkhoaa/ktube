@@ -1,10 +1,52 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:ktuber/features/player/presentation/video_player_view.dart';
+import 'package:ktuber/features/settings/providers/settings_provider.dart';
+import '../../core/player/queue_fixture.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/features/player/presentation/widgets/player_controls_overlay.dart';
 import 'package:ktuber/features/player/presentation/widgets/player_seek_bar.dart';
 
 void main() {
   _interactionTests();
+
+  testWidgets(
+    'autoplay switch disables countdown; cancel, play now and expiry',
+    (t) async {
+      final f = QueueFixture();
+      await f.player.playVideo(clip('a'));
+      f.status('playing');
+      await t.pumpWidget(
+        UncontrolledProviderScope(
+          container: f.scope,
+          child: MaterialApp(
+            home: Scaffold(body: VideoPlayerView(onCollapse: () {})),
+          ),
+        ),
+      );
+      await t.pump();
+      await t.tap(find.byTooltip('Tắt tự động phát'));
+      await t.pump();
+      expect(f.scope.read(settingsProvider).autoplayEnabled, isFalse);
+      f.status('completed');
+      await t.pump();
+      expect(find.text('Phát ngay'), findsNothing);
+      await t.tap(find.byTooltip('Bật tự động phát'));
+      await t.pump();
+      for (final action in ['Hủy', 'Phát ngay', 'timer']) {
+        await f.player.playVideo(clip('a'));
+        f.status('completed');
+        await t.pump();
+        await t.pump();
+        expect(find.text('Tiếp theo sau 5 giây'), findsOneWidget);
+        await t.pump(const Duration(seconds: 4));
+        expect(f.current, 'a');
+        if (action != 'timer') await t.tap(find.text(action));
+        await t.pump(const Duration(seconds: 2));
+        expect(f.current, action == 'Hủy' ? 'a' : 'related');
+      }
+    },
+  );
   testWidgets(
     'PlayerControlsOverlay renders play/pause, seekbar, and fullscreen button',
     (tester) async {

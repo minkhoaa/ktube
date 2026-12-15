@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import '../../../../core/innertube/models/video_item.dart';
 import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
-enum _VideoAction { save, copyLink }
+import 'queue_bottom_sheet.dart';
+
+enum _VideoAction { save, copyLink, next, queue }
 
 /// Shared related video row with pointer-down prefetch hook (scroll-guarded).
 class RelatedVideoTile extends StatelessWidget {
@@ -20,12 +22,17 @@ class RelatedVideoTile extends StatelessWidget {
   });
 
   Future<void> _handleAction(BuildContext context, _VideoAction action) async {
+    if (action == _VideoAction.next || action == _VideoAction.queue) {
+      enqueueVideo(context, item, next: action == _VideoAction.next);
+      return;
+    }
     if (action == _VideoAction.save) {
       await showModalBottomSheet<void>(
         context: context,
         backgroundColor: Colors.transparent,
         isScrollControlled: true,
-        builder: (_) => SaveToPlaylistBottomSheet(videoId: item.id, video: item),
+        builder: (_) =>
+            SaveToPlaylistBottomSheet(videoId: item.id, video: item),
       );
       return;
     }
@@ -136,6 +143,14 @@ class RelatedVideoTile extends StatelessWidget {
             ),
             onSelected: (action) => _handleAction(context, action),
             itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: _VideoAction.next,
+                child: Text('Phát tiếp theo'),
+              ),
+              PopupMenuItem(
+                value: _VideoAction.queue,
+                child: Text('Thêm vào danh sách chờ'),
+              ),
               PopupMenuItem(
                 value: _VideoAction.save,
                 child: Text(

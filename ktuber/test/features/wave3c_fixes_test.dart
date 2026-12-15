@@ -1200,7 +1200,12 @@ class _SpyPlayNotifier extends StateNotifier<KtuberPlayerState>
     : super(const KtuberPlayerState(status: PlaybackStatus.idle));
 
   @override
-  Future<void> playVideo(VideoItem video, {String? localUri}) async {
+  Future<void> playPlaylist(List<VideoItem> videos, {
+    int startIndex = 0, bool shuffle = false, String? title,
+  }) => playVideo(videos[startIndex]);
+
+  @override
+  Future<void> playVideo(VideoItem video, {String? localUri, int? startPositionMs}) async {
     lastPlayedVideo = video;
     state = KtuberPlayerState(
       status: PlaybackStatus.playing,

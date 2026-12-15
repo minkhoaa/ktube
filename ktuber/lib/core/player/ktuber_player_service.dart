@@ -62,6 +62,8 @@ class KtuberPlayerService {
     status: PlaybackStatus.idle,
   );
 
+  final _mediaActions = StreamController<String>.broadcast();
+  Stream<String> get mediaActions => _mediaActions.stream;
   StreamSubscription<BackendPlayerEvent>? _eventSub;
   Future<void>? _mainInitFuture;
   Future<int?>? _shortsInitFuture;
@@ -873,9 +875,8 @@ class KtuberPlayerService {
 
   Future<void> setLooping(bool looping) async {
     if (_disposed) return;
-    await _backend.setLooping(KtuberPlayerBackend.mainSlot, looping);
-    if (_disposed) return;
     _emitMainState(_state.copyWith(isLooping: looping));
+    await _backend.setLooping(KtuberPlayerBackend.mainSlot, looping);
   }
 
   Future<void> setVolume(double volume) async {
@@ -1113,6 +1114,7 @@ class KtuberPlayerService {
     try {
       await _backend.dispose();
     } catch (_) {}
+    await _mediaActions.close();
     if (!_stateController.isClosed) {
       await _stateController.close();
     }
@@ -1155,6 +1157,10 @@ class KtuberPlayerService {
     final data = event.data;
 
     switch (event.type) {
+      case 'mediaAction':
+        final action = data['action'];
+        if (!isShorts && action is String) _mediaActions.add(action);
+        break;
       case 'state':
         if (current.status == PlaybackStatus.idle &&
             current.currentVideo == null) {

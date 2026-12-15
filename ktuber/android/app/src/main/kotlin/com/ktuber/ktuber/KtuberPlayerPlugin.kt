@@ -716,7 +716,23 @@ class KtuberPlayerPlugin(
         runCatching { entry.producer.release() }
     }
 
+    private var bindFailures = 0
+    private val retryBinding = Runnable { ensureMediaSessionBound() }
+
+    private fun bindingFailed(error: Throwable) {
+        Log.w(TAG, "MediaSession connection failed", error)
+        mediaControllerFuture = null
+        if (++bindFailures <= 3) {
+            mainHandler.postDelayed(retryBinding, 500L * bindFailures)
+        } else {
+            Log.e(TAG, "Background media controls unavailable after retries")
+            bindFailures = 0
+        }
+    }
+
     private fun releaseMediaController() {
+        mainHandler.removeCallbacks(retryBinding)
+        bindFailures = 0
         mediaControllerFuture?.let { future ->
             runCatching { MediaController.releaseFuture(future) }
         }
@@ -729,6 +745,7 @@ class KtuberPlayerPlugin(
      */
     private fun ensureMediaSessionBound() {
         val context = appContext ?: return
+        mainHandler.removeCallbacks(retryBinding)
         val existing = mediaControllerFuture
         if (existing != null && !existing.isCancelled) {
             val stillValid = if (existing.isDone) {
@@ -746,21 +763,16 @@ class KtuberPlayerPlugin(
             mediaControllerFuture = future
             future.addListener(
                 {
-                    try {
-                        future.get()
-                    } catch (err: Throwable) {
-                        Log.w(TAG, "MediaController connection failed; allowing retry: ${err.message}")
-                        if (mediaControllerFuture === future) {
-                            mediaControllerFuture = null
-                        }
+                    if (mediaControllerFuture === future) {
+                        runCatching {
+                            check(future.get().isConnected) { "MediaController disconnected" }
+                            bindFailures = 0
+                        }.onFailure(::bindingFailed)
                     }
                 },
                 ContextCompat.getMainExecutor(context),
             )
-        }.onFailure { err ->
-            Log.w(TAG, "Unable to bind KtuberMediaSessionService: ${err.message}")
-            mediaControllerFuture = null
-        }
+        }.onFailure(::bindingFailed)
     }
 
     private fun requireSlot(call: MethodCall): String {

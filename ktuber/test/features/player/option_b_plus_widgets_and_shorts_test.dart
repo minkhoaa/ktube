@@ -453,7 +453,7 @@ void main() {
         final prefetched = <String>[];
 
         await tester.pumpWidget(
-          MaterialApp(
+          ProviderScope(child: MaterialApp(
             home: Scaffold(
               body: Column(
                 children: [
@@ -482,7 +482,7 @@ void main() {
                 ],
               ),
             ),
-          ),
+          )),
         );
 
         final g1 = await tester.startGesture(

@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -63,10 +64,7 @@ class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
 
     override fun onSlotPlayerCreated(slot: String, player: ExoPlayer) {
         if (slot != KtuberMedia3Engine.SLOT_MAIN) return
-        val existing = mediaSession
-        if (existing != null && existing.player !== player) {
-            existing.player = player
-        }
+        mediaSession?.player = queuePlayer(player)
     }
 
     override fun onSlotPlayerDisposed(slot: String) {
@@ -107,6 +105,21 @@ class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
         super.onDestroy()
     }
 
+    private fun queuePlayer(player: ExoPlayer) = object : ForwardingPlayer(player) {
+        override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
+            .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            .build()
+
+        override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
+        override fun seekToNext() { engine?.sendMediaAction("next") }
+        override fun seekToNextMediaItem() = seekToNext()
+        override fun seekToPrevious() { engine?.sendMediaAction("previous") }
+        override fun seekToPreviousMediaItem() = seekToPrevious()
+    }
+
     private fun buildMediaSession(player: ExoPlayer): MediaSession {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -118,7 +131,7 @@ class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 
-        return MediaSession.Builder(this, player)
+        return MediaSession.Builder(this, queuePlayer(player))
             .setId(SESSION_ID)
             .setSessionActivity(sessionActivityPendingIntent)
             .build()

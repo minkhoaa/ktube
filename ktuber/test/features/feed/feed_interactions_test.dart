@@ -55,8 +55,11 @@ class _Spy extends StateNotifier<KtuberPlayerState> implements PlayerNotifier {
   final down = <String>[];
   final idle = <List<String>>[];
   @override
-  Future<void> playVideo(VideoItem video, {String? localUri}) async =>
-      played.add(video.id);
+  Future<void> playVideo(
+    VideoItem video, {
+    String? localUri,
+    int? startPositionMs,
+  }) async => played.add(video.id);
   @override
   Future<void> prefetchPointerDown(
     String videoId, {

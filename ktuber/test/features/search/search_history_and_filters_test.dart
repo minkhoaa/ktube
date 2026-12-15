@@ -89,6 +89,13 @@ void main() {
       expect(find.text('son tung mtp'), findsOneWidget);
       expect(find.text('nhac chill'), findsOneWidget);
       expect(find.text('Xóa tất cả'), findsOneWidget);
+      await tester.tap(find.text('Xóa tất cả'));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(await mockStore.getHistory(), isNotEmpty);
+      await tester.tap(find.text('Xóa'));
+      await tester.pumpAndSettle();
+      expect(await mockStore.getHistory(), isEmpty);
     });
 
     testWidgets('SearchFilterBottomSheet renders options and callbacks', (tester) async {

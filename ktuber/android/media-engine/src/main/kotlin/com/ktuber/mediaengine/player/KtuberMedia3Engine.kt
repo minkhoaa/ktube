@@ -2640,6 +2640,10 @@ class KtuberMedia3Engine internal constructor(
         mainHandler.removeCallbacks(holder.progressRunnable)
     }
 
+    fun sendMediaAction(action: String) {
+        slots[SLOT_MAIN]?.let { emitEvent(it, mapOf("type" to "mediaAction", "action" to action)) }
+    }
+
     private fun emitEvent(holder: SlotHolder, payload: Map<String, Any?>) {
         val event = payload + mapOf(
             "slot" to holder.slot,

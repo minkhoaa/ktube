@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/innertube/models/history_item.dart';
 import '../../library/presentation/widgets/library_media.dart';
 import '../providers/history_provider.dart';
+import 'confirm_clear_history.dart';
 
 class HistoryScreen extends ConsumerWidget {
   const HistoryScreen({super.key});
@@ -53,8 +54,14 @@ class HistoryScreen extends ConsumerWidget {
           IconButton(
             icon: const Icon(Icons.delete_sweep_outlined, color: Colors.white),
             tooltip: 'Xóa toàn bộ lịch sử',
-            onPressed: () {
-              ref.read(historyProvider.notifier).clearAll();
+            onPressed: () async {
+              if (await confirmClearHistory(
+                    context,
+                    'Xóa toàn bộ lịch sử xem?',
+                  ) &&
+                  context.mounted) {
+                ref.read(historyProvider.notifier).clearAll();
+              }
             },
           ),
         ],

@@ -4,13 +4,15 @@ import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/innertube/models/playlist_detail.dart';
 import '../../../../core/innertube/models/user_playlist.dart';
 import '../../../../core/innertube/models/video_item.dart';
-import '../../player/presentation/watch_navigation.dart';
+import '../providers/user_playlists_provider.dart';
+import '../../history/providers/history_provider.dart';
 import '../../player/providers/player_provider.dart';
 import '../providers/playlist_provider.dart';
 import 'widgets/playlist_item_tile.dart';
 
 class PlaylistScreen extends ConsumerWidget {
   final String? playlistId;
+  final String? localPlaylistId;
   final PlaylistDetail? initialPlaylist;
   final VoidCallback? onPlayAll;
   final VoidCallback? onShuffle;
@@ -18,6 +20,7 @@ class PlaylistScreen extends ConsumerWidget {
   const PlaylistScreen({
     super.key,
     this.playlistId,
+    this.localPlaylistId,
     this.initialPlaylist,
     this.onPlayAll,
     this.onShuffle,
@@ -26,9 +29,17 @@ class PlaylistScreen extends ConsumerWidget {
   factory PlaylistScreen.local(
     UserPlaylist list,
     Map<String, VideoItem> history,
+  ) => PlaylistScreen(
+    localPlaylistId: list.id,
+    initialPlaylist: localDetail(list, history),
+  );
+
+  static PlaylistDetail localDetail(
+    UserPlaylist list,
+    Map<String, VideoItem> history,
   ) {
     VideoItem? savedVideo(String id) => list.entries[id] ?? history[id];
-    final detail = PlaylistDetail(
+    return PlaylistDetail(
       id: list.id,
       title: list.title,
       author: 'Trên thiết bị',
@@ -48,11 +59,83 @@ class PlaylistScreen extends ConsumerWidget {
               ),
       ],
     );
-    return PlaylistScreen(initialPlaylist: detail);
   }
 
-  void _openVideo(BuildContext context, WidgetRef ref, VideoItem video) {
-    openWatch(context, ref, video);
+  static void play(
+    WidgetRef ref,
+    PlaylistDetail list, {
+    int index = 0,
+    bool shuffle = false,
+  }) {
+    ref
+        .read(playerProvider.notifier)
+        .playPlaylist(
+          list.videos,
+          startIndex: index,
+          shuffle: shuffle,
+          title: list.title,
+        );
+    ref.read(playerExpandedProvider.notifier).state = true;
+  }
+
+  Future<void> _manage(
+    BuildContext context,
+    WidgetRef ref,
+    UserPlaylist list,
+    bool delete,
+  ) async {
+    var title = list.title;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        scrollable: true,
+        title: Text(delete ? 'Xóa danh sách phát?' : 'Đổi tên danh sách phát'),
+        content: delete
+            ? Text(list.title)
+            : TextFormField(
+                autofocus: true,
+                initialValue: title,
+                onChanged: (value) => title = value.trim(),
+              ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('Hủy'),
+          ),
+          TextButton(
+            onPressed: () {
+              if (delete || title.isNotEmpty) Navigator.pop(dialog, true);
+            },
+            child: Text(delete ? 'Xóa' : 'Lưu'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !context.mounted) return;
+    final notifier = ref.read(userPlaylistsProvider.notifier);
+    await _edit(context, () async {
+      if (delete) {
+        await notifier.deletePlaylist(list.id);
+        if (context.mounted) Navigator.maybePop(context);
+      } else {
+        await notifier.renamePlaylist(list.id, title);
+      }
+    });
+  }
+
+  Future<void> _edit(
+    BuildContext context,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không thể cập nhật danh sách phát.')),
+        );
+      }
+    }
   }
 
   @override
@@ -60,12 +143,37 @@ class PlaylistScreen extends ConsumerWidget {
     final source = initialPlaylist == null && playlistId != null
         ? ref.watch(playlistProvider(playlistId!))
         : null;
-    final effectivePlaylist = initialPlaylist ?? source?.playlist;
+    final local = localPlaylistId == null
+        ? null
+        : ref
+              .watch(userPlaylistsProvider)
+              .where((list) => list.id == localPlaylistId)
+              .firstOrNull;
+    final effectivePlaylist = local == null
+        ? initialPlaylist ?? source?.playlist
+        : localDetail(local, {
+            for (final item in ref.watch(historyProvider).items)
+              item.video.id: item.video,
+          });
     const background = Color(0xff0f0f0f);
     const primary = Color(0xfff1f1f1);
     final topBar = AppBar(
       backgroundColor: background,
       surfaceTintColor: Colors.transparent,
+      actions: [
+        if (local != null && !local.isDefault)
+          PopupMenuButton<bool>(
+            tooltip: 'Quản lý danh sách phát',
+            onSelected: (delete) => _manage(context, ref, local, delete),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: false,
+                child: Text('Đổi tên danh sách phát'),
+              ),
+              PopupMenuItem(value: true, child: Text('Xóa danh sách phát')),
+            ],
+          ),
+      ],
       title: Text(
         effectivePlaylist?.title ?? 'Danh sách phát',
         maxLines: 1,
@@ -218,11 +326,7 @@ class PlaylistScreen extends ConsumerWidget {
                                 onPlayAll ??
                                     (videos.isEmpty
                                         ? null
-                                        : () => _openVideo(
-                                            context,
-                                            ref,
-                                            videos.first,
-                                          )),
+                                        : () => play(ref, effectivePlaylist)),
                                 primaryAction: true,
                               ),
                               const SizedBox(width: 10),
@@ -232,15 +336,11 @@ class PlaylistScreen extends ConsumerWidget {
                                 onShuffle ??
                                     (videos.isEmpty
                                         ? null
-                                        : () {
-                                            final list = List.of(videos)
-                                              ..shuffle();
-                                            _openVideo(
-                                              context,
-                                              ref,
-                                              list.first,
-                                            );
-                                          }),
+                                        : () => play(
+                                            ref,
+                                            effectivePlaylist,
+                                            shuffle: true,
+                                          )),
                                 primaryAction: false,
                               ),
                             ],
@@ -268,7 +368,25 @@ class PlaylistScreen extends ConsumerWidget {
               delegate: SliverChildBuilderDelegate((context, index) {
                 final video = effectivePlaylist.videos[index];
                 return PlaylistItemTile(
+                  key: ValueKey((video.id, index)),
                   index: index + 1,
+                  onRemove: local == null
+                      ? null
+                      : () => _edit(
+                          context,
+                          () => ref
+                              .read(userPlaylistsProvider.notifier)
+                              .removeVideoFromPlaylist(local.id, video.id),
+                        ),
+                  onMove: local == null
+                      ? null
+                      : (offset) => _edit(
+                          context,
+                          () => ref
+                              .read(userPlaylistsProvider.notifier)
+                              .reorderVideos(local.id, index, index + offset),
+                        ),
+                  isLast: index == videos.length - 1,
                   video: video,
                   onPointerDown: () {
                     ref
@@ -276,7 +394,7 @@ class PlaylistScreen extends ConsumerWidget {
                         .prefetchPointerDown(video.id);
                   },
                   onTap: () {
-                    _openVideo(context, ref, video);
+                    play(ref, effectivePlaylist, index: index);
                   },
                 );
               }, childCount: effectivePlaylist.videos.length),

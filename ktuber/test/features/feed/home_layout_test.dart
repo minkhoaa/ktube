@@ -256,12 +256,14 @@ void main() {
         () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
       );
       await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: VideoCard(
-              video: _recorded,
-              onTap: () => presses++,
-              onPointerDown: () => presses++,
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: VideoCard(
+                video: _recorded,
+                onTap: () => presses++,
+                onPointerDown: () => presses++,
+              ),
             ),
           ),
         ),

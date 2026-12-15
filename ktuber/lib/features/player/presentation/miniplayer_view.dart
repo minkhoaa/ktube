@@ -3,6 +3,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/player/player_state.dart';
+import '../../../core/player/playback_queue.dart';
 import '../../../core/theme/yt_theme.dart';
 import '../providers/player_provider.dart';
 
@@ -38,9 +39,14 @@ class MiniplayerView extends ConsumerWidget {
     final videoWidth = ref.watch(playerProvider.select((s) => s.videoWidth));
     final videoHeight = ref.watch(playerProvider.select((s) => s.videoHeight));
     final showTexture = showSurface && !isExpanded && textureId != null;
-    final next = ref.watch(
-      playerProvider.select((s) => s.watchNextData?.relatedVideos.firstOrNull),
-    );
+    final order = ref.watch(playbackQueueProvider);
+    final hasNext =
+        order.hasNext ||
+        ref.watch(
+          playerProvider.select(
+            (s) => s.watchNextData?.relatedVideos.isNotEmpty == true,
+          ),
+        );
 
     void expand() => ref.read(playerExpandedProvider.notifier).state = true;
     void close() {
@@ -67,7 +73,10 @@ class MiniplayerView extends ConsumerWidget {
             child: LayoutBuilder(
               builder: (context, constraints) {
                 // Shrink the poster before sacrificing the title or touch targets.
-                final content = constraints.maxWidth - 3 * 44 - 10;
+                final showPrevious =
+                    order.current != null && constraints.maxWidth >= 240;
+                final content =
+                    constraints.maxWidth - (showPrevious ? 4 : 3) * 44 - 10;
                 final posterWidth = (content - 64).clamp(0.0, 106.0);
                 return _MiniBar(
                   height: height,
@@ -152,6 +161,17 @@ class MiniplayerView extends ConsumerWidget {
                           ],
                         ),
                       ),
+                      if (showPrevious)
+                        SizedBox.square(
+                          dimension: 44,
+                          child: IconButton(
+                            tooltip: 'Video trước hoặc phát lại từ đầu',
+                            onPressed: () => ref
+                                .read(playerProvider.notifier)
+                                .skipPrevious(),
+                            icon: const Icon(Icons.skip_previous_rounded),
+                          ),
+                        ),
                       SizedBox.square(
                         dimension: 44,
                         child: IconButton(
@@ -181,11 +201,10 @@ class MiniplayerView extends ConsumerWidget {
                       SizedBox.square(
                         dimension: 44,
                         child: IconButton(
-                          onPressed: next == null
-                              ? null
-                              : () => ref
-                                    .read(playerProvider.notifier)
-                                    .playVideo(next),
+                          onPressed: hasNext
+                              ? () =>
+                                    ref.read(playerProvider.notifier).skipNext()
+                              : null,
                           tooltip: 'Video tiếp theo',
                           icon: const Icon(Icons.skip_next_rounded),
                         ),
