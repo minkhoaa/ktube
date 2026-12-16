@@ -37,7 +37,13 @@ class ShortsShelf extends ConsumerWidget {
                   onTap: () => ref
                       .read(pipControllerProvider)
                       .deepLinks
-                      .open(YouTubeLink(YouTubeLinkType.shorts, video.id)),
+                      .open(
+                        YouTubeLink(
+                          YouTubeLinkType.shorts,
+                          video.id,
+                          shortVideo: video,
+                        ),
+                      ),
                   child: Stack(
                     fit: StackFit.expand,
                     children: [

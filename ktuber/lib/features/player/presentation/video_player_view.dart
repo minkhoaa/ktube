@@ -1168,8 +1168,7 @@ class _VideoPlayerViewport extends ConsumerWidget {
 }
 
 /// Renders Flutter [Texture] directly over Media3's SurfaceProducer, with a
-/// thumbnail poster that smoothly fades out (~100 ms) ONLY once
-/// [isFirstFrameRendered] becomes true (eliminates startup black flash).
+/// thumbnail poster that covers the texture until the first frame is ready.
 class _VideoTextureSurface extends ConsumerWidget {
   final bool isVisible;
 
@@ -1214,65 +1213,38 @@ class _VideoTextureSurface extends ConsumerWidget {
                 child: Texture(textureId: textureId),
               ),
             ),
-          _VideoPoster(key: ValueKey(videoId), ready: ready, url: thumbnailUrl),
+          if (!ready) _VideoPoster(key: ValueKey(videoId), url: thumbnailUrl),
         ],
       ),
     );
   }
 }
 
-class _VideoPoster extends StatefulWidget {
-  const _VideoPoster({super.key, required this.ready, required this.url});
+class _VideoPoster extends StatelessWidget {
+  const _VideoPoster({super.key, required this.url});
 
-  final bool ready;
   final String url;
 
   @override
-  State<_VideoPoster> createState() => _VideoPosterState();
-}
-
-class _VideoPosterState extends State<_VideoPoster> {
-  late bool _fadedOut = widget.ready;
-
-  @override
-  void didUpdateWidget(covariant _VideoPoster oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!widget.ready) _fadedOut = false;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_fadedOut) return const SizedBox.shrink();
-    return IgnorePointer(
-      child: AnimatedOpacity(
-        key: const ValueKey('video_poster_overlay'),
-        // The texture is reused; cover it immediately and only fade on reveal.
-        opacity: widget.ready ? 0 : 1,
-        duration: widget.ready
-            ? const Duration(milliseconds: 100)
-            : Duration.zero,
-        onEnd: () {
-          if (widget.ready) setState(() => _fadedOut = true);
-        },
-        child: ColoredBox(
-          color: Colors.black,
-          child: widget.url.isEmpty
-              ? null
-              : LayoutBuilder(
-                  builder: (context, bounds) => CachedNetworkImage(
-                    imageUrl: widget.url,
-                    memCacheWidth: (bounds.maxWidth *
-                            MediaQuery.devicePixelRatioOf(context))
+  Widget build(BuildContext context) => IgnorePointer(
+    key: const ValueKey('video_poster_overlay'),
+    child: ColoredBox(
+      color: Colors.black,
+      child: url.isEmpty
+          ? null
+          : LayoutBuilder(
+              builder: (context, bounds) => CachedNetworkImage(
+                imageUrl: url,
+                memCacheWidth:
+                    (bounds.maxWidth * MediaQuery.devicePixelRatioOf(context))
                         .round()
                         .clamp(160, 1280),
-                    fit: BoxFit.cover,
-                    errorWidget: (_, _, _) => const SizedBox.shrink(),
-                  ),
-                ),
-        ),
-      ),
-    );
-  }
+                fit: BoxFit.cover,
+                errorWidget: (_, _, _) => const SizedBox.shrink(),
+              ),
+            ),
+    ),
+  );
 }
 
 class _AudioArtwork extends ConsumerWidget {
@@ -1489,7 +1461,13 @@ class _ConnectedPlayerControlsOverlay extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isPlaying = ref.watch(playerProvider.select((s) => s.isPlaying));
-    final isBuffering = ref.watch(playerProvider.select((s) => s.isLoading));
+    final isBuffering = ref.watch(
+      playerProvider.select(
+        (s) =>
+            s.isLoading &&
+            (!s.isFirstFrameRendered || s.position > Duration.zero),
+      ),
+    );
     final hasError = ref.watch(
       playerProvider.select((s) => s.status == PlaybackStatus.error),
     );

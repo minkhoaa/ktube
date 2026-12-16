@@ -86,6 +86,7 @@ class KtuberPlayerService {
   bool _lastWatchPrefetchPrecacheFirst = false;
   DateTime? _lastWatchPrefetchAt;
   bool _lastWatchPrefetchAccepted = true;
+  int _watchPrefetchGeneration = 0;
 
   String? _preparedShortVideoId;
   int? _preparedShortTextureId;
@@ -135,6 +136,7 @@ class KtuberPlayerService {
   }
 
   void _clearWatchPrefetchDedupe() {
+    _watchPrefetchGeneration++;
     _lastWatchPrefetchKey = null;
     _lastWatchPrefetchPrecacheFirst = false;
     _lastWatchPrefetchAt = null;
@@ -277,6 +279,7 @@ class KtuberPlayerService {
     int? preferredQualityHeight,
   }) async {
     if (_disposed || videoId.isEmpty) return;
+    _clearWatchPrefetchDedupe();
     await _backend.prefetchPointerDown(
       videoId,
       role: role,
@@ -285,21 +288,22 @@ class KtuberPlayerService {
     );
   }
 
-  Future<void> prefetchWatchCandidates(
+  Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
+    bool deduplicate = true,
   }) async {
-    if (_disposed) return;
+    if (_disposed) return false;
     final limited = videoIds
         .map((id) => id.trim())
         .where((id) => id.isNotEmpty)
         .toSet()
         .take(2)
         .toList(growable: false);
-    if (limited.isEmpty) return;
+    if (limited.isEmpty) return false;
 
     final targets = limited.map((id) => (id, roles[id] ?? 'watch')).join(',');
     final key = '$preferVietnameseAudio:$preferredQualityHeight:$targets';
@@ -311,19 +315,12 @@ class KtuberPlayerService {
         _lastWatchPrefetchKey == key &&
         withinWindow &&
         (!precacheFirst || _lastWatchPrefetchPrecacheFirst);
-    if (alreadyCovered) {
+    if (deduplicate && alreadyCovered) {
       _lastWatchPrefetchAccepted = true;
-      return;
+      return true;
     }
 
-    final prevKey = _lastWatchPrefetchKey;
-    final prevPrecacheFirst = _lastWatchPrefetchPrecacheFirst;
-    final prevAt = _lastWatchPrefetchAt;
-
-    _lastWatchPrefetchKey = key;
-    _lastWatchPrefetchPrecacheFirst = precacheFirst;
-    _lastWatchPrefetchAt = now;
-
+    final generation = ++_watchPrefetchGeneration;
     try {
       final accepted = await _backend.prefetchWatchCandidates(
         limited,
@@ -332,20 +329,17 @@ class KtuberPlayerService {
         preferVietnameseAudio: preferVietnameseAudio,
         preferredQualityHeight: preferredQualityHeight,
       );
+      if (generation != _watchPrefetchGeneration || _disposed) return false;
       _lastWatchPrefetchAccepted = accepted;
-      if (!accepted &&
-          _lastWatchPrefetchKey == key &&
-          _lastWatchPrefetchAt == now) {
-        _lastWatchPrefetchKey = prevKey;
-        _lastWatchPrefetchPrecacheFirst = prevPrecacheFirst;
-        _lastWatchPrefetchAt = prevAt;
+      if (accepted) {
+        _lastWatchPrefetchKey = key;
+        _lastWatchPrefetchPrecacheFirst = precacheFirst;
+        _lastWatchPrefetchAt = now;
       }
+      return accepted;
     } catch (_) {
-      _lastWatchPrefetchAccepted = false;
-      if (_lastWatchPrefetchKey == key && _lastWatchPrefetchAt == now) {
-        _lastWatchPrefetchKey = prevKey;
-        _lastWatchPrefetchPrecacheFirst = prevPrecacheFirst;
-        _lastWatchPrefetchAt = prevAt;
+      if (generation == _watchPrefetchGeneration && !_disposed) {
+        _lastWatchPrefetchAccepted = false;
       }
       rethrow;
     }

@@ -879,7 +879,9 @@ void main() {
           },
         };
       });
-      final service = KtuberPlayerService(backend: FakeKtuberPlayerBackend());
+      final service = KtuberPlayerService(
+        backend: FakeKtuberPlayerBackend()..renderWatchFrameOnPlay = true,
+      );
       addTearDown(service.dispose);
       final scope = ProviderContainer(
         overrides: [

@@ -287,7 +287,7 @@ void main() {
 
   group('VideoPlayerView poster fade, Texture rendering & zero getHomeFeed()', () {
     testWidgets(
-      'shows poster (opacity 1.0) before first frame, fades poster (opacity 0.0) on firstFrame, renders Texture, and NEVER calls getHomeFeed',
+      'shows poster until first frame, renders Texture, and never calls getHomeFeed',
       (tester) async {
         final service = _ShellFakePlayerService();
         final client = _ShellFakeInnertubeClient(
@@ -333,13 +333,9 @@ void main() {
         final texture = tester.widget<Texture>(find.byType(Texture));
         expect(texture.textureId, 7);
 
-        // Before first frame: poster overlay is opaque (1.0)
-        final posterBefore = tester.widget<AnimatedOpacity>(
-          find.byKey(const ValueKey('video_poster_overlay')),
-        );
-        expect(posterBefore.opacity, 1.0);
+        final poster = find.byKey(const ValueKey('video_poster_overlay'));
+        expect(poster, findsOneWidget);
 
-        // First frame arrives -> poster fades out (0.0)
         notifier.setStateForTest(
           notifier.state.copyWith(
             status: PlaybackStatus.playing,
@@ -348,10 +344,7 @@ void main() {
         );
         await tester.pump();
 
-        final posterAfter = tester.widget<AnimatedOpacity>(
-          find.byKey(const ValueKey('video_poster_overlay')),
-        );
-        expect(posterAfter.opacity, 0.0);
+        expect(poster, findsNothing);
 
         // Open player settings and verify TTFF telemetry sheet shows ttffMs, protocol, codec
         await tester.tap(find.byIcon(Icons.settings_outlined));
@@ -740,11 +733,10 @@ void main() {
         );
         await tester.pump();
 
-        // Poster stays opaque (1.0) when textureId is null even if isFirstFrameRendered == true
-        final poster = tester.widget<AnimatedOpacity>(
+        expect(
           find.byKey(const ValueKey('video_poster_overlay')),
+          findsOneWidget,
         );
-        expect(poster.opacity, 1.0);
 
         // Toggle fullscreen on 9:16 video and rotate to landscape 720x360 -> must NOT overflow!
         await tester.tap(find.byIcon(Icons.fullscreen_rounded));
@@ -1237,13 +1229,14 @@ class _ShellFakePlayerService extends KtuberPlayerService {
   }
 
   @override
-  Future<void> prefetchWatchCandidates(
+  Future<bool> prefetchWatchCandidates(
     List<String> videoIds, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
-  }) async {}
+    bool deduplicate = true,
+  }) async => true;
 
   @override
   Future<void> preloadShorts(List<String> videoIds, {bool preferVietnameseAudio = true}) async {

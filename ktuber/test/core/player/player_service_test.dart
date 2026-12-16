@@ -30,6 +30,7 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
   Future<bool> Function(String slot)? onPause;
   Future<bool> Function(String slot)? onStop;
   bool acceptSelection = true;
+  bool renderWatchFrameOnPlay = false;
 
   @override
   Stream<BackendPlayerEvent> get events => eventController.stream;
@@ -192,6 +193,9 @@ class FakeKtuberPlayerBackend implements KtuberPlayerBackend {
     );
     if (onPlayVideo != null) {
       return onPlayVideo!(slot, videoId);
+    }
+    if (renderWatchFrameOnPlay && slot == KtuberPlayerBackend.mainSlot) {
+      emit(slot, 'firstFrame', {'videoId': videoId, 'textureId': nextMainTextureId});
     }
     return BackendPlayResult(
       videoId: videoId,

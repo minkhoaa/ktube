@@ -126,6 +126,8 @@ void main() {
           expect(backend.lastForceRefresh, isFalse);
           expect(onlineRequests, isEmpty);
           await player.playVideo(videoB);
+          backend.renderFrame(videoB.id);
+          await Future<void>.delayed(Duration.zero);
           expect(container.read(playerProvider).isOffline, isFalse);
           expect(container.read(playerProvider).localUri, isNull);
           expect(onlineRequests, [videoB.id]);
@@ -149,7 +151,7 @@ void main() {
   group('PlayerNotifier Option B+ critical-path & safety guarantees', () {
     test('playVideo does NOT block on fetchWatchNext and populates watchNext asynchronously', () async {
       final watchNextCompleter = Completer<WatchNextResponse>();
-      final service = _ControllablePlayerService();
+      final service = _ControllablePlayerService(renderFirstFrameOnPlay: true);
       final client = _ControllableInnertubeClient(
         watchNextHandler: (_) => watchNextCompleter.future,
       );
@@ -196,6 +198,7 @@ void main() {
       final watchNextBCompleter = Completer<WatchNextResponse>();
 
       final service = _ControllablePlayerService(
+        renderFirstFrameOnPlay: true,
         playHandler: (video) async {
           if (video.id == 'vid_A') {
             await playACompleter.future;
@@ -725,7 +728,7 @@ void main() {
       late Completer<BackendPlayResult?> playGate;
       late _FakeMedia3Backend backend;
 
-      setUp(() {
+      void init() {
         calls = [];
         playGate = Completer<BackendPlayResult?>();
         backend = _FakeMedia3Backend(
@@ -756,16 +759,17 @@ void main() {
         addTearDown(service.dispose);
         addTearDown(container.dispose);
         notifier = container.read(playerProvider.notifier);
-      });
+      }
 
       for (final warm in [false, true]) {
-        test(
-          'Dispatches play before /next, without waiting for a reply or frame '
+        testWidgets(
+          'First frame releases WatchNext and history before the play reply '
           '(${warm ? "warm" : "cold"})',
-          () async {
+          (tester) async {
+            init();
             if (warm) {
               await service.initialize();
-              await Future<void>.delayed(Duration.zero);
+              await tester.pump();
             }
             final statuses = <PlaybackStatus>[];
             container.listen(playerProvider, (_, value) {
@@ -773,57 +777,89 @@ void main() {
             });
 
             final started = notifier.playVideo(videoA);
-            await Future<void>.delayed(Duration.zero);
-            expect(calls, ['play:vid_A', 'next:vid_A']);
+            await tester.pump();
+            expect(calls, ['play:vid_A']);
             expect(statuses, isNotEmpty);
             expect(statuses, everyElement(PlaybackStatus.loading));
+            expect(container.read(historyProvider).items, isEmpty);
+            backend.renderFrame(videoA.id);
+            await tester.pump();
+            expect(calls, ['play:vid_A', 'next:vid_A']);
+            expect(container.read(historyProvider).items.single.video.id, videoA.id);
             final state = container.read(playerProvider);
             expect(state.watchNextData?.videoId, 'vid_A');
-            expect(state.isFirstFrameRendered, isFalse);
+            expect(state.isFirstFrameRendered, isTrue);
             expect(state.textureId, 101);
             playGate.complete(const BackendPlayResult(videoId: 'vid_A'));
             await started;
-            await Future<void>.delayed(Duration.zero);
+            await tester.pump(const Duration(milliseconds: 300));
             expect(calls, hasLength(2));
           },
         );
       }
 
+      testWidgets('300ms releases WatchNext and history without a first frame', (
+        tester,
+      ) async {
+        init();
+        final started = notifier.playVideo(videoA);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 299));
+        expect(calls, ['play:vid_A']);
+        expect(container.read(historyProvider).items, isEmpty);
+
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(calls, ['play:vid_A', 'next:vid_A']);
+        expect(container.read(playerProvider).isFirstFrameRendered, isFalse);
+        expect(container.read(historyProvider).items.single.video.id, videoA.id);
+        playGate.complete(const BackendPlayResult(videoId: 'vid_A'));
+        await started;
+        backend.renderFrame(videoA.id);
+        await tester.pump();
+        expect(calls, hasLength(2));
+      });
+
       for (final latest in [videoA, videoB]) {
         test('Superseded A only dispatches /next for latest ${latest.id}', () async {
+          init();
           final old = notifier.playVideo(videoA);
           final current = notifier.playVideo(latest);
           playGate.complete(BackendPlayResult(videoId: latest.id));
           await Future.wait([old, current]);
+          backend.renderFrame(latest.id);
           await Future<void>.delayed(Duration.zero);
           expect(calls, ['play:${latest.id}', 'next:${latest.id}']);
           expect(container.read(playerProvider).watchNextData?.videoId, latest.id);
         });
       }
 
-      test('Failed newest play and same-ID retry each get metadata', () async {
+      testWidgets('Failed newest play and same-ID retry each get metadata', (tester) async {
+        init();
         final started = notifier.playVideo(videoB);
-        await Future<void>.delayed(Duration.zero);
+        await tester.pump();
         playGate.completeError(StateError('Video failed'));
         await started;
-        await Future<void>.delayed(Duration.zero);
+        await tester.pump(const Duration(milliseconds: 300));
         final error = container.read(playerProvider);
         expect(error.status, PlaybackStatus.error);
         expect(error.watchNextData?.videoId, videoB.id);
+        expect(container.read(historyProvider).items, isEmpty);
 
         playGate = Completer<BackendPlayResult?>();
         final retry = notifier.retryCurrentVideo();
-        await Future<void>.delayed(Duration.zero);
-        expect(calls, ['play:vid_B', 'next:vid_B', 'play:vid_B', 'next:vid_B']);
+        await tester.pump();
+        expect(calls, ['play:vid_B', 'next:vid_B', 'play:vid_B']);
         expect(container.read(playerProvider).status, PlaybackStatus.loading);
         playGate.complete(BackendPlayResult(videoId: videoB.id));
         await retry;
-        await Future<void>.delayed(Duration.zero);
+        backend.renderFrame(videoB.id);
+        await tester.pump();
         expect(calls, hasLength(4));
         expect(container.read(playerProvider).watchNextData?.videoId, videoB.id);
       });
 
       test('Stop before dispatch never requests metadata', () async {
+        init();
         final started = notifier.playVideo(videoA);
         await notifier.stop();
         await started;
@@ -1234,6 +1270,10 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
     if (!_events.isClosed) _events.add(event);
   }
 
+  void renderFrame(String videoId) => emitEvent(
+    BackendPlayerEvent(slot: 'main', type: 'firstFrame', data: {'videoId': videoId}),
+  );
+
   @override
   Stream<BackendPlayerEvent> get events => _events.stream;
 
@@ -1380,6 +1420,7 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
 
 class _ControllablePlayerService extends KtuberPlayerService {
   final Future<void> Function(VideoItem video)? playHandler;
+  final bool renderFirstFrameOnPlay;
   final _mainController = StreamController<KtuberPlayerState>.broadcast();
   KtuberPlayerState _mainState = const KtuberPlayerState(
     status: PlaybackStatus.idle,
@@ -1392,7 +1433,10 @@ class _ControllablePlayerService extends KtuberPlayerService {
   final selectedAudioTracks = <AudioTrack>[];
   int pauseShortsCalls = 0;
 
-  _ControllablePlayerService({this.playHandler});
+  _ControllablePlayerService({
+    this.playHandler,
+    this.renderFirstFrameOnPlay = false,
+  });
 
   @override
   int? get textureId => _mainState.textureId;
@@ -1447,6 +1491,7 @@ class _ControllablePlayerService extends KtuberPlayerService {
       _mainState.copyWith(
         status: PlaybackStatus.playing,
         currentVideo: video,
+        isFirstFrameRendered: renderFirstFrameOnPlay,
       ),
     );
   }

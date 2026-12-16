@@ -5,6 +5,7 @@ import '../navigation/deep_link_handler.dart';
 
 class PipController {
   final deepLinks = DeepLinkHandler();
+  static const meteredNetworkTtl = Duration(seconds: 15);
   static const MethodChannel _defaultChannel = MethodChannel(
     'com.ktuber/system_player',
   );
@@ -13,13 +14,18 @@ class PipController {
       <String, PipController>{};
 
   final MethodChannel _channel;
+  final DateTime Function() _now;
   final StreamController<bool> _pipModeController =
       StreamController<bool>.broadcast();
   bool _isInPipMode = false;
   bool _disposed = false;
+  bool? _meteredNetwork;
+  DateTime? _meteredNetworkAt;
+  Future<bool>? _meteredNetworkRequest;
 
-  PipController({MethodChannel? channel})
-    : _channel = channel ?? _defaultChannel {
+  PipController({MethodChannel? channel, DateTime Function()? clock})
+    : _channel = channel ?? _defaultChannel,
+      _now = clock ?? DateTime.now {
     try {
       _channel.setMethodCallHandler(_handleMethodCall);
       _activeHandlers[_channel.name] = this;
@@ -86,7 +92,38 @@ class PipController {
     }
   }
 
-  Future<bool> isMeteredNetwork() => _systemFlag('isMeteredNetwork');
+  /// Returns the last classification immediately and refreshes stale values.
+  bool? get cachedMeteredNetwork {
+    final cached = _meteredNetwork;
+    if (cached != null &&
+        (_meteredNetworkAt == null ||
+            _now().difference(_meteredNetworkAt!) >= meteredNetworkTtl)) {
+      unawaited(_queryMeteredNetwork());
+    }
+    return cached;
+  }
+
+  Future<bool> isMeteredNetwork() {
+    final cached = cachedMeteredNetwork;
+    return cached == null ? _queryMeteredNetwork() : Future.value(cached);
+  }
+
+  void refreshMeteredNetwork() {
+    _meteredNetworkAt = null;
+    unawaited(_queryMeteredNetwork());
+  }
+
+  Future<bool> _queryMeteredNetwork() {
+    if (_disposed) return Future.value(false);
+    return _meteredNetworkRequest ??= _systemFlag('isMeteredNetwork')
+        .then((metered) {
+          _meteredNetwork = metered;
+          _meteredNetworkAt = _now();
+          return metered;
+        })
+        .whenComplete(() => _meteredNetworkRequest = null);
+  }
+
   Future<bool> hasExternalAudio() => _systemFlag('hasExternalAudio');
   Future<bool> inNativePip() => _systemFlag('isInPipMode');
   Future<bool> setKeepScreenOn(bool enabled) => _systemFlag('setKeepScreenOn', enabled);

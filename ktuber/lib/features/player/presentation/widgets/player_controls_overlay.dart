@@ -430,34 +430,31 @@ class _PlayerControlsOverlayState extends State<PlayerControlsOverlay> {
         if (!compact) const SizedBox(width: 22),
         SizedBox.square(
           dimension: compact ? 44 : 60,
-          child: AnimatedSwitcher(
-            duration: const Duration(milliseconds: 120),
-            child: widget.isBuffering
-                ? const Center(
-                    child: SizedBox.square(
-                      dimension: 36,
-                      child: CircularProgressIndicator(
-                        semanticsLabel: 'Đang tải',
-                        color: Colors.white,
-                        strokeWidth: 2.5,
-                      ),
-                    ),
-                  )
-                : IconButton(
-                    tooltip: widget.isPlaying ? 'Tạm dừng' : 'Phát',
-                    onPressed: widget.onPlayPause,
-                    style: IconButton.styleFrom(
-                      minimumSize: Size.square(compact ? 44 : 60),
-                      backgroundColor: const Color(0x73000000),
-                    ),
-                    icon: Icon(
-                      widget.isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                      size: compact ? 36 : 48,
+          child: widget.isBuffering
+              ? const Center(
+                  child: SizedBox.square(
+                    dimension: 36,
+                    child: CircularProgressIndicator(
+                      semanticsLabel: 'Đang tải',
+                      color: Colors.white,
+                      strokeWidth: 2.5,
                     ),
                   ),
-          ),
+                )
+              : IconButton(
+                  tooltip: widget.isPlaying ? 'Tạm dừng' : 'Phát',
+                  onPressed: widget.onPlayPause,
+                  style: IconButton.styleFrom(
+                    minimumSize: Size.square(compact ? 44 : 60),
+                    backgroundColor: const Color(0x73000000),
+                  ),
+                  icon: Icon(
+                    widget.isPlaying
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                    size: compact ? 36 : 48,
+                  ),
+                ),
         ),
         if (!compact) const SizedBox(width: 22),
         IconButton(

@@ -73,10 +73,14 @@ class _Spy extends StateNotifier<KtuberPlayerState> implements PlayerNotifier {
   @override
   Future<void> prefetchPointerDown(VideoItem video) async => down.add(video.id);
   @override
-  Future<void> prefetchWatchCandidates(
+  Future<bool> prefetchWatchCandidates(
     List<VideoItem> videos, {
     bool precacheFirst = true,
-  }) async => idle.add(videos.map((video) => video.id).toList());
+    bool deduplicate = true,
+  }) async {
+    idle.add(videos.map((video) => video.id).toList());
+    return true;
+  }
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -114,6 +118,17 @@ Future<void> _select(WidgetTester t, String label) async {
 }
 
 void main() {
+  testWidgets('Home pointer down cancels the pending viewport warmup', (t) async {
+    final (client, player) = await _start(t);
+    client.requests['Home']!.single.complete([_a, _b]);
+    await t.pump();
+    final press = await t.startGesture(t.getCenter(find.byType(VideoCard).first));
+    expect(player.down, ['a']);
+    await t.pump(FeedScreen.idlePrefetchDelay);
+    expect(player.idle, isEmpty);
+    await press.cancel();
+  });
+
   testWidgets(
     'A recreated Home feed selects All and lets the prior chip be selected again',
     (t) async {

@@ -106,6 +106,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   bool _userPaused = false;
   bool _yieldPendingFeedToWatch = false;
   bool _pendingLinkedShort = false;
+  bool _needsLinkedFeed = false;
 
   // Unlike a deliberate trip to Shorts, returning from a minimized Watch
   // while the feed is pending must preserve background audio even across Search.
@@ -373,22 +374,34 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     }
   }
 
-  void openLinkedShort(String id) {
+  void openLinkedShort(String id, {VideoItem? video}) {
     _pendingLinkedShort = !state.isActive;
     _yieldPendingFeedToWatch = false;
+    if (state.isLoading) _feedGeneration++;
     final items = [...state.items];
-    if (items.isEmpty || items[state.currentIndex].videoId != id) {
-      items.insert(
-        state.currentIndex,
-        ShortsItem(videoId: id, title: 'Shorts'),
+    var index = items.indexWhere((item) => item.videoId == id);
+    if (index < 0) {
+      index = state.currentIndex;
+      items.insert(index, ShortsItem(videoId: id, title: video?.title ?? 'Shorts'));
+    }
+    if (video != null) {
+      items[index] = items[index].copyWith(
+        title: video.title,
+        thumbnailUrl: video.thumbnailUrl.isEmpty ? null : video.thumbnailUrl,
+        channelTitle: video.author.isEmpty ? null : video.author,
+        channelId: video.channelId,
+        channelAvatarUrl: video.channelAvatarUrl,
+        duration: video.duration,
+        viewCount: video.viewCount,
       );
     }
+    _needsLinkedFeed = state.continuationToken == null && index == items.length - 1;
     state = state.copyWith(
       items: items,
       isLoading: false,
       clearErrorMessage: true,
     );
-    setIndex(state.currentIndex);
+    setIndex(index);
   }
 
   int _feedGeneration = 0;
@@ -416,7 +429,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
       }
     } catch (_) {
       // Metadata is optional; retry on the next visit without blocking playback.
-      _enriched.remove(item.videoId);
+      if (generation == _feedGeneration) _enriched.remove(item.videoId);
     }
   }
 
@@ -452,12 +465,17 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
 
   Future<void> loadMore() async {
     final token = state.continuationToken;
-    if (token == null || state.loadingMore || state.isLoading) return;
+    if ((token == null && !_needsLinkedFeed) ||
+        state.loadingMore ||
+        state.isLoading) {
+      return;
+    }
     final generation = _feedGeneration;
     state = state.copyWith(loadingMore: true, pageFailed: false);
     try {
       final page = await _fetchShortsPage(generation, continuation: token);
       if (!mounted || generation != _feedGeneration) return;
+      _needsLinkedFeed = false;
       final merged = PagedResult(
         items: state.items,
         continuationToken: token,
@@ -494,6 +512,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     if (state.isLoading) return;
     final continuation = state.items.isEmpty ? state.continuationToken : null;
     _yieldPendingFeedToWatch = false;
+    _needsLinkedFeed = false;
     final generation = ++_feedGeneration;
     _enriched.clear();
     state = state.copyWith(
@@ -630,6 +649,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         await _playerService.resumeShorts();
       } catch (_) {}
       if (mounted && state.isActive && !_userPaused) {
+        _loadMoreNearEnd();
         _maybePrepareAndPreloadUpcoming();
       }
     } else {
@@ -640,10 +660,10 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
   void setIndex(int index) {
     if (index < 0 || index >= state.items.length) return;
     final targetItem = state.items[index];
-    if (state.items.length - index <= 3) unawaited(loadMore());
     if (index == state.currentIndex &&
         _loadedVideoId == targetItem.videoId &&
         state.isPlaying) {
+      if (!_isActivatingShort) _loadMoreNearEnd();
       return;
     }
     _userPaused = false;
@@ -689,6 +709,10 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     }
   }
 
+  void _loadMoreNearEnd() {
+    if (state.items.length - state.currentIndex <= 3) unawaited(loadMore());
+  }
+
   Future<void> _playCurrentShort({bool optimisticHit = false}) async {
     final generation = ++_playGeneration;
     if (!state.isActive ||
@@ -717,7 +741,6 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     _pauseWatchIfActive();
 
     final item = state.items[state.currentIndex];
-    unawaited(_enrich(item));
     _loadedVideoId = item.videoId;
     _activatingGeneration = generation;
     state = state.copyWith(
@@ -777,6 +800,7 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
         return;
       }
 
+      _loadMoreNearEnd();
       if (result.preDecodedHit || result.standbyBufferingHit) {
         final swappedTextureId =
             _validTextureId(result.textureId) ??
@@ -900,9 +924,11 @@ class ShortsNotifier extends StateNotifier<ShortsState> {
     }
     if (!state.isFirstFrameRendered) return;
     final idx = state.currentIndex;
-    if (idx < 0 || idx + 1 >= state.items.length) return;
+    if (idx < 0 || idx >= state.items.length) return;
     final currentItem = state.items[idx];
     if (state.activeVideoId != currentItem.videoId) return;
+    unawaited(_enrich(currentItem));
+    if (idx + 1 >= state.items.length) return;
     if (_preparedForCurrent?.index == idx &&
         _preparedForCurrent?.videoId == currentItem.videoId) {
       return;

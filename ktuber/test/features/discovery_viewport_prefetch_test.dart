@@ -42,11 +42,13 @@ class _Player extends StateNotifier<KtuberPlayerState>
   Future<void> prefetchPointerDown(VideoItem video) async {}
 
   @override
-  Future<void> prefetchWatchCandidates(
+  Future<bool> prefetchWatchCandidates(
     List<VideoItem> videos, {
     bool precacheFirst = true,
+    bool deduplicate = true,
   }) async {
     calls.add(videos.map((video) => video.id).toList());
+    return true;
   }
 
   @override
@@ -120,6 +122,66 @@ Future<_Player> _mount(WidgetTester tester, Widget home) async {
 const _idle = ViewportIdlePrefetcher.delay;
 
 void main() {
+  testWidgets('idle helper remembers accepted IDs for only 20 seconds', (
+    tester,
+  ) async {
+    var now = DateTime(2026);
+    var calls = 0;
+    final prefetcher = ViewportIdlePrefetcher(
+      clock: () => now,
+      visibleVideos: () => [_video('a'), _video('b')],
+      prefetch: (_) async => ++calls > 1,
+    );
+    addTearDown(prefetcher.dispose);
+
+    Future<void> schedule() async {
+      prefetcher.schedule();
+      await tester.pump(_idle);
+    }
+
+    await schedule();
+    expect(calls, 1);
+    await schedule();
+    expect(calls, 2, reason: 'Native rejected the first request');
+    now = now.add(const Duration(seconds: 19));
+    await schedule();
+    expect(calls, 2);
+    now = now.add(const Duration(seconds: 1));
+    await schedule();
+    expect(calls, 3);
+  });
+
+  testWidgets('Search cancels on pointer down and rewarms after collapse', (
+    tester,
+  ) async {
+    final player = await _mount(
+      tester,
+      const SearchScreen(initialQuery: 'result'),
+    );
+    await tester.pump();
+    final scope = ProviderScope.containerOf(
+      tester.element(find.byType(SearchScreen)),
+    );
+    final expanded = scope.read(playerExpandedProvider.notifier);
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.text('result-0')),
+    );
+    await tester.pump(_idle);
+    expect(player.calls, isEmpty);
+    await gesture.cancel();
+
+    for (var i = 0; i < 2; i++) {
+      expanded.state = true;
+      await tester.pump(_idle);
+      expect(player.calls, hasLength(i));
+      expanded.state = false;
+      await tester.pump();
+      await tester.pump(_idle);
+      expect(player.calls, hasLength(i + 1));
+      expect(player.calls.last, ['result-0', 'result-1']);
+    }
+  });
+
   testWidgets('idle helper debounces, cancels and suppresses duplicate IDs', (
     tester,
   ) async {
@@ -133,8 +195,10 @@ void main() {
     ];
     final prefetcher = ViewportIdlePrefetcher(
       visibleVideos: () => visible,
-      prefetch: (videos) async =>
-          batches.add(videos.map((video) => video.id).toList()),
+      prefetch: (videos) async {
+        batches.add(videos.map((video) => video.id).toList());
+        return true;
+      },
     );
 
     prefetcher.schedule();

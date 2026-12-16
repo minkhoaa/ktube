@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +36,36 @@ void main() {
     tearDown(() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, null);
+    });
+
+    test('metered cache refreshes after 15 seconds without blocking reads', () async {
+      var now = DateTime(2026);
+      var requests = 0;
+      final refreshStarted = Completer<void>();
+      final refreshed = Completer<bool>();
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'isMeteredNetwork');
+        if (++requests == 1) return true;
+        refreshStarted.complete();
+        return refreshed.future;
+      });
+      final pip = PipController(clock: () => now);
+      addTearDown(pip.dispose);
+      expect(await pip.isMeteredNetwork(), isTrue);
+      now = now.add(const Duration(seconds: 14));
+      expect(pip.cachedMeteredNetwork, isTrue);
+      expect(requests, 1);
+
+      now = now.add(const Duration(seconds: 1));
+      expect(pip.cachedMeteredNetwork, isTrue);
+      expect(pip.cachedMeteredNetwork, isTrue);
+      await refreshStarted.future;
+      expect(requests, 2);
+      refreshed.complete(false);
+      await Future<void>.delayed(Duration.zero);
+      expect(pip.cachedMeteredNetwork, isFalse);
+      expect(requests, 2);
     });
 
     test('PipController checks support and invokes enterPictureInPicture', () async {

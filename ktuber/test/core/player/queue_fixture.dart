@@ -37,7 +37,8 @@ class QueueFixture {
   Map<String, dynamic> get lastPlay =>
       backend.calls.lastWhere((call) => call.method == 'playVideo').args;
 
-  QueueFixture() {
+  QueueFixture({bool renderWatchFrame = true}) {
+    backend.renderWatchFrameOnPlay = renderWatchFrame;
     final service = KtuberPlayerService(backend: backend);
     final client = _Client();
     scope = ProviderContainer(

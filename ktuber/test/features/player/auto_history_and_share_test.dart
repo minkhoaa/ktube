@@ -229,6 +229,7 @@ class _FakePlayerService extends KtuberPlayerService {
     _state = KtuberPlayerState(
       status: PlaybackStatus.playing,
       currentVideo: video,
+      isFirstFrameRendered: true,
     );
     _controller.add(_state);
   }

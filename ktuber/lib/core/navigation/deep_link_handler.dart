@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import '../innertube/models/video_item.dart';
+
 enum YouTubeLinkType { video, shorts, channel, playlist }
 
 class YouTubeLink {
@@ -7,12 +9,14 @@ class YouTubeLink {
   final String id;
   final Duration start;
   final String? playlistId;
+  final VideoItem? shortVideo;
 
   const YouTubeLink(
     this.type,
     this.id, {
     this.start = Duration.zero,
     this.playlistId,
+    this.shortVideo,
   });
 }
 

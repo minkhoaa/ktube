@@ -125,12 +125,13 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   PlaybackQueueState get _order => _ref.read(playbackQueueProvider);
   HistoryNotifier get _history => _ref.read(historyProvider.notifier);
   int _playGeneration = 0;
+  int _prefetchGeneration = 0;
   int _captionRequest = 0;
   final _captions = <(String?, String), Future<List<CaptionLine>>>{};
   final List<_PendingPause> _pendingPauses = <_PendingPause>[];
 
   bool _awaitingPlayResult = false;
-  int? _pendingWatchNextGeneration;
+  Timer? _startupWorkTimer;
   bool _awaitingServiceLoadingAck = false;
   bool _localErrorActive = false;
   bool _lastAutoPipEnabled = false;
@@ -212,6 +213,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     }, fireImmediately: true);
     _ref.listen(appLifecycleStateProvider, (_, next) {
       _syncScreen();
+      if (next == AppLifecycleState.resumed) {
+        _pipController.refreshMeteredNetwork();
+      }
       if (next == AppLifecycleState.paused) unawaited(_checkBackgroundPlay());
     });
     _syncScreen();
@@ -492,11 +496,6 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       }
     }
 
-    if (incomingId == currentId &&
-        serviceState.status == PlaybackStatus.loading) {
-      _startPendingWatchNext(currentId, _playGeneration);
-    }
-
     final previousStatus = state.status;
 
     // Filter out stale pre-switch references that KtuberPlayerService may
@@ -612,6 +611,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
 
     if (resolvedCaptionTracks.isNotEmpty && hadNoTracks) _restoreCaptions();
     if (state.isFirstFrameRendered) {
+      _runStartupWork(currentId, _playGeneration);
       _maybePrefetchAutoNext();
     }
 
@@ -643,7 +643,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   _resolvePlaybackDefaults({bool offline = false}) async {
     await _ref.read(settingsProvider.notifier).ready;
     if (!mounted) return null;
-    final metered = !offline && await _pipController.isMeteredNetwork();
+    final metered = !offline &&
+        (_pipController.cachedMeteredNetwork ??
+            await _pipController.isMeteredNetwork());
     if (!mounted) return null;
     final settings = _ref.read(settingsProvider);
     return (
@@ -661,11 +663,15 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   /// Warms the manifest and media connection on pointer down.
   Future<void> prefetchPointerDown(VideoItem video) async {
     final id = video.id.trim();
-    if (id.isEmpty || state.currentVideo?.id == id) return;
+    if (!mounted || id.isEmpty) return;
+    final generation = ++_prefetchGeneration;
+    if (state.currentVideo?.id == id) return;
 
     try {
       final defaults = await _resolvePlaybackDefaults();
-      if (defaults == null) return;
+      if (!mounted || defaults == null || generation != _prefetchGeneration) {
+        return;
+      }
       final role = KtuberPlayerService.resolvePlaybackRole(video);
       final key = (
         id,
@@ -692,10 +698,13 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   }
 
   /// Prefetches top 1-2 watch candidates (viewport-idle or auto-next preload).
-  Future<void> prefetchWatchCandidates(
+  Future<bool> prefetchWatchCandidates(
     List<VideoItem> videos, {
     bool precacheFirst = true,
+    bool deduplicate = true,
   }) async {
+    if (!mounted) return false;
+    final generation = _prefetchGeneration;
     final roles = <String, String>{};
     for (final video in videos) {
       final id = video.id.trim();
@@ -703,20 +712,25 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       roles.putIfAbsent(id, () => KtuberPlayerService.resolvePlaybackRole(video));
       if (roles.length == 2) break;
     }
-    if (roles.isEmpty) return;
+    if (roles.isEmpty) return false;
 
     try {
       final defaults = await _resolvePlaybackDefaults();
-      if (defaults == null) return;
-      await _playerService.prefetchWatchCandidates(
+      if (!mounted || defaults == null || generation != _prefetchGeneration) {
+        return false;
+      }
+      final accepted = await _playerService.prefetchWatchCandidates(
         roles.keys.toList(),
         roles: roles,
         preferVietnameseAudio: defaults.preferVietnameseAudio,
         preferredQualityHeight: defaults.preferredQualityHeight,
         precacheFirst: precacheFirst,
+        deduplicate: deduplicate,
       );
+      return mounted && generation == _prefetchGeneration && accepted;
     } catch (_) {
       // Prefetch failures are non-fatal and must never disrupt playback or UI.
+      return false;
     }
   }
 
@@ -764,9 +778,14 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
     required int generation,
     required PlaybackStatus statusAtDispatch,
   }) async {
-    await prefetchWatchCandidates(candidates, precacheFirst: true);
-    if (!mounted || generation != _playGeneration) return;
-    if (!_playerService.lastWatchPrefetchAccepted &&
+    final prefetchGeneration = _prefetchGeneration;
+    final accepted = await prefetchWatchCandidates(candidates);
+    if (!mounted ||
+        generation != _playGeneration ||
+        prefetchGeneration != _prefetchGeneration) {
+      return;
+    }
+    if (!accepted &&
         statusAtDispatch == PlaybackStatus.loading &&
         _autoNextRejectionRetries < 1) {
       // Native can reject prefetchWatch while main slot is still transitioning
@@ -889,6 +908,8 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       setSleepTimer(null);
     }
     _saveProgress();
+    _cancelStartupWork();
+    _prefetchGeneration++;
     final generation = ++_playGeneration;
     _releaseShortsForWatch();
     final video = entry.video;
@@ -925,11 +946,16 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       if (!mounted || generation != _playGeneration) return;
       startPositionMs = _history.getResumePosition(video.id).inMilliseconds;
     }
-    if (!offline) _pendingWatchNextGeneration = generation;
     try {
       final defaults = await _resolvePlaybackDefaults(offline: offline);
       if (defaults == null || generation != _playGeneration) return;
 
+      if (!offline) {
+        _startupWorkTimer = Timer(
+          const Duration(milliseconds: 300),
+          () => _runStartupWork(video.id, generation),
+        );
+      }
       await _playerService.playVideoById(
         video,
         preferredQualityHeight: defaults.preferredQualityHeight,
@@ -944,9 +970,9 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
       _awaitingPlayResult = false;
       _awaitingServiceLoadingAck = false;
 
-      if (_playerService.state.status != PlaybackStatus.error) {
+      if (offline && _playerService.state.status != PlaybackStatus.error) {
         _history.recordHistory(video);
-        if (offline) state = state.copyWith(selectedQuality: 'Offline');
+        state = state.copyWith(selectedQuality: 'Offline');
       }
       _syncFromServiceState(_playerService.state);
       if (_ref.read(appLifecycleStateProvider) == AppLifecycleState.paused) {
@@ -960,19 +986,29 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
         status: PlaybackStatus.error,
         errorMessage: e.toString(),
       );
-    } finally {
-      // Also support a service that finishes without publishing loading.
-      _startPendingWatchNext(video.id, generation);
     }
   }
 
-  void _startPendingWatchNext(String videoId, int generation) {
+  void _cancelStartupWork() {
+    _startupWorkTimer?.cancel();
+    _startupWorkTimer = null;
+  }
+
+  void _runStartupWork(String videoId, int generation) {
     if (!mounted ||
         generation != _playGeneration ||
-        _pendingWatchNextGeneration != generation) {
+        _startupWorkTimer == null ||
+        state.currentVideo?.id != videoId) {
       return;
     }
-    _pendingWatchNextGeneration = null;
+    _cancelStartupWork();
+    if (state.status != PlaybackStatus.error) {
+      _history.recordHistory(state.currentVideo!);
+      if (state.status == PlaybackStatus.paused ||
+          state.position >= const Duration(seconds: 5)) {
+        _saveProgress();
+      }
+    }
     unawaited(_loadWatchNextInBackground(videoId, generation));
   }
 
@@ -1086,6 +1122,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   }
 
   void _saveProgress() {
+    if (_startupWorkTimer != null) return;
     final video = state.currentVideo;
     if (video == null || state.duration <= Duration.zero || video.isLive) {
       return;
@@ -1333,6 +1370,8 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   Future<void> stop() async {
     cancelAutoplay();
     _saveProgress();
+    _cancelStartupWork();
+    _prefetchGeneration++;
     _queue.clear();
     final generation = ++_playGeneration;
     _awaitingPlayResult = false;
@@ -1358,6 +1397,7 @@ class PlayerNotifier extends StateNotifier<KtuberPlayerState> {
   @override
   void dispose() {
     _playGeneration++;
+    _cancelStartupWork();
     _actions.cancel();
     _countdown?.cancel();
     _stateSub?.cancel();

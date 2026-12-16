@@ -714,7 +714,7 @@ void main() {
   });
 
   group('Wave 4B Lever #1 — PlayerNotifier Auto-Next Preload After Frame 1', () {
-    test('preloads the playlist successor first without advancing the queue', () async {
+    testWidgets('preloads the playlist successor first without advancing the queue', (tester) async {
       final backend = _TwoPlayerFakeBackend();
       final related = Completer<WatchNextResponse>();
       final client = _Wave4BFakeClient(
@@ -747,21 +747,23 @@ void main() {
         channelTitle: '',
         relatedVideos: [feedVideos[1], feedVideos[4], feedVideos[2]],
       ));
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(backend.watchPrefetchCalls, isEmpty);
       backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
         'videoId': 'vid_0',
         'width': 1920,
         'height': 1080,
       });
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
 
       expect(backend.watchPrefetchCalls.single.videoIds, ['vid_4', 'vid_1']);
       expect(backend.watchPrefetchCalls.single.precacheFirst, isTrue);
       expect(container.read(playbackQueueProvider).currentIndex, 0);
       notifier.handlePlaybackCompleted();
-      await Future<void>.delayed(Duration.zero);
+      await tester.pump();
       expect(container.read(playerProvider).currentVideo?.id, 'vid_4');
       expect(container.read(playbackQueueProvider).currentIndex, 1);
+      await tester.pump(const Duration(milliseconds: 300));
     });
 
     test(
@@ -799,8 +801,7 @@ void main() {
         await notifier.playVideo(feedVideos[0]);
         await Future<void>.delayed(Duration.zero);
 
-        // watchNextData is already loaded, but Frame 1 has NOT rendered yet!
-        expect(container.read(playerProvider).watchNextData, isNotNull);
+        expect(container.read(playerProvider).watchNextData, isNull);
         expect(container.read(playerProvider).isFirstFrameRendered, isFalse);
         expect(backend.watchPrefetchCalls, isEmpty);
 
@@ -819,6 +820,7 @@ void main() {
         });
         await Future<void>.delayed(Duration.zero);
 
+        expect(container.read(playerProvider).watchNextData, isNotNull);
         expect(backend.watchPrefetchCalls, hasLength(1));
         expect(backend.watchPrefetchCalls.single.videoIds, ['vid_1', 'vid_2']);
         expect(backend.watchPrefetchCalls.single.precacheFirst, isTrue);

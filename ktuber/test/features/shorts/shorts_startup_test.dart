@@ -13,6 +13,8 @@ import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/core/player/ktuber_player_backend.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
+import 'package:ktuber/features/feed/presentation/widgets/shorts_shelf.dart';
+import 'package:ktuber/features/player/presentation/persistent_shell.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/shorts/providers/shorts_provider.dart';
 import 'package:ktuber/features/settings/providers/settings_provider.dart';
@@ -35,11 +37,23 @@ class _Feed extends Fake implements InnertubeClient {
       (requests[videoId] = Completer<WatchNextResponse>()).future;
 
   int calls = 0;
+  final continuations = <String?>[];
+  final enriched = <String>[];
+  String? nextPage;
 
   @override
   Future<PagedResult<ShortsItem>> fetchShortsFeed({String? continuation}) {
     calls++;
-    return pending.future.then((items) => PagedResult(items: items));
+    continuations.add(continuation);
+    return pending.future.then(
+      (items) => PagedResult(items: items, continuationToken: nextPage),
+    );
+  }
+
+  @override
+  Future<ShortsItem> enrichShort(ShortsItem item) async {
+    enriched.add(item.videoId);
+    return item;
   }
 }
 
@@ -239,6 +253,67 @@ void main() {
         );
       },
     );
+  });
+
+  testWidgets('Home Shorts shelf activates first, then connects the swipe feed', (
+    tester,
+  ) async {
+    init();
+    addTearDown(() async {
+      container.dispose();
+      await service.dispose();
+    });
+    const shelfVideo = VideoItem(
+      id: 'shelf',
+      title: 'Home shelf clip',
+      author: 'Creator',
+      duration: '0:30',
+      thumbnailUrl: 'https://example.invalid/shelf.jpg',
+      isShort: true,
+    );
+    final activation = Completer<PlayVideoResult?>();
+    backend.onActivatePreparedShort = (_) => activation.future;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(
+          home: PersistentShell(
+            tabs: [ShortsShelf(videos: [shelfVideo]), ShortsScreen(), SizedBox(), SizedBox()],
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text(shelfVideo.title));
+    await tester.pump();
+    await tester.pump();
+    expect(backend.activations, ['shelf']);
+    expect(feed.calls, 0);
+    expect(feed.enriched, isEmpty);
+    expect(container.read(shortsProvider).items.single.thumbnailUrl, shelfVideo.thumbnailUrl);
+
+    activation.complete(const PlayVideoResult(videoId: 'shelf', textureId: 202));
+    await tester.pump();
+    expect(feed.continuations, [null]);
+    expect(feed.enriched, isEmpty);
+    feed.nextPage = 'next-shorts';
+    feed.pending.complete([
+      const ShortsItem(videoId: 'shelf', title: 'Duplicate'),
+      ..._items,
+    ]);
+    await tester.pump();
+    expect(container.read(shortsProvider).items.map((item) => item.videoId), ['shelf', 'a', 'b', 'c', 'd']);
+    expect(container.read(shortsProvider).continuationToken, 'next-shorts');
+    expect(service.preparedShortVideoId, isNull);
+
+    backend.frame('shelf', 202);
+    await tester.pump();
+    expect(feed.enriched, ['shelf']);
+    expect(service.preparedShortVideoId, 'a');
+    backend.onActivatePreparedShort = null;
+    await tester.drag(find.byType(PageView), const Offset(0, -500));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(backend.activations, ['shelf', 'a']);
   });
 
   Future<void> mountShorts(WidgetTester t) async {

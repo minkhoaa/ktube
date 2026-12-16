@@ -71,7 +71,9 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     ref.read(playerFullscreenProvider.notifier).state = false;
     if (link.type == YouTubeLinkType.shorts) {
       _navigators[1].currentState?.popUntil((route) => route.isFirst);
-      ref.read(shortsProvider.notifier).openLinkedShort(link.id);
+      ref
+          .read(shortsProvider.notifier)
+          .openLinkedShort(link.id, video: link.shortVideo);
       ref.read(activeTabIndexProvider.notifier).state = 1;
       _collapse();
       return;

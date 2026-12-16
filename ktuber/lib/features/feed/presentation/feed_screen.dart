@@ -377,6 +377,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                     );
                   },
                   onPointerDown: () {
+                    _cancelIdlePrefetch();
                     if (!_canInteractWithFeed) return;
                     ref
                         .read(playerProvider.notifier)

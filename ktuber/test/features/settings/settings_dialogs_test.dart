@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/features/settings/presentation/settings_screen.dart';
 import 'package:ktuber/features/settings/providers/settings_provider.dart';
+import 'package:ktuber/features/player/providers/player_provider.dart';
 
 void main() {
   testWidgets('light and system preferences reach MaterialApp', (t) async {
@@ -32,9 +35,14 @@ void main() {
 
   testWidgets('metered quality and audio language apply to Watch and prefetch', (t) async {
     var metered = true;
+    var networkQueries = 0;
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('com.ktuber/system_player'),
-      (call) async => call.method == 'isMeteredNetwork' && metered,
+      (call) async {
+        if (call.method != 'isMeteredNetwork') return false;
+        networkQueries++;
+        return metered;
+      },
     );
     final f = QueueFixture();
     final settings = f.scope.read(settingsProvider.notifier);
@@ -59,8 +67,13 @@ void main() {
       'preferVietnameseAudio': false,
       'preferredQualityHeight': 360,
     });
-    // Changing network must bypass the dedupe for the same candidates.
+    expect(networkQueries, 1);
+    // Resume refreshes the classification and the dedupe key uses the new quality.
     metered = false;
+    final lifecycle = f.scope.read(appLifecycleStateProvider.notifier);
+    lifecycle.didChangeAppLifecycleState(AppLifecycleState.inactive);
+    lifecycle.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await t.pump();
     await f.player.prefetchWatchCandidates([live, short]);
     expect(f.backend.calls.last.args['preferredQualityHeight'], 1080);
     await f.player.prefetchPointerDown(live);
@@ -69,6 +82,41 @@ void main() {
     expect(f.lastPlay['role'], 'live');
     expect(f.lastPlay['preferVietnameseAudio'], isFalse);
     expect(f.lastPlay['preferredQualityHeight'], 1080);
+    expect(networkQueries, 2);
+    await t.pump(const Duration(milliseconds: 300));
+  });
+
+  testWidgets('a newer tap or play supersedes prefetch awaiting classification', (t) async {
+    for (final startPlayback in [false, true]) {
+      final classification = Completer<bool>();
+      var queries = 0;
+      t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('com.ktuber/system_player'),
+        (call) async {
+          if (call.method != 'isMeteredNetwork') return false;
+          queries++;
+          return classification.future;
+        },
+      );
+      final f = QueueFixture(renderWatchFrame: false);
+      final viewport = f.player.prefetchWatchCandidates([clip('idle')]);
+      final pointer = f.player.prefetchPointerDown(clip('old-tap'));
+      await t.pump();
+      final current = startPlayback
+          ? f.player.playVideo(clip('new-tap'))
+          : f.player.prefetchPointerDown(clip('new-tap'));
+      await t.pump();
+      expect(queries, 1);
+      classification.complete(false);
+      expect(await viewport, isFalse);
+      await pointer;
+      await current;
+      expect(f.backend.calls.where((c) => c.method == 'prefetchWatch'), isEmpty);
+      final pointerCalls = f.backend.calls.where((c) => c.method == 'prefetchPointerDown');
+      expect(pointerCalls.map((c) => c.args['videoId']), startPlayback ? [] : ['new-tap']);
+      if (startPlayback) expect(f.lastPlay['videoId'], 'new-tap');
+      await t.pump(const Duration(milliseconds: 300));
+    }
   });
 
   test('playback preferences survive notifier recreation', () async {

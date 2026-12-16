@@ -108,6 +108,14 @@ class _Player extends StateNotifier<KtuberPlayerState>
     state = state.copyWith(lastTelemetry: telemetry);
   }
 
+  void setBufferingAfterFrame(Duration position) {
+    state = state.copyWith(
+      status: PlaybackStatus.loading,
+      isFirstFrameRendered: true,
+      position: position,
+    );
+  }
+
   int retries = 0;
   final seeks = <Duration>[];
 
@@ -572,7 +580,7 @@ void main() {
   );
 
   testWidgets(
-    'Watch unmounts the poster after fading and remounts on video or audio changes',
+    'Watch reveals the first frame immediately and shows mid-playback buffering',
     (tester) async {
       const next = VideoItem(
         id: 'poster', title: 'Poster', author: '', duration: '1:00',
@@ -582,35 +590,31 @@ void main() {
       await _watch(tester, player);
       final poster = find.byKey(const ValueKey('video_poster_overlay'));
       final image = find.descendant(of: poster, matching: find.byType(CachedNetworkImage));
-      double opacity() => tester
-          .widget<FadeTransition>(
-            find
-                .descendant(
-                  of: poster,
-                  matching: find.byType(FadeTransition),
-                )
-                .first,
-          )
-          .opacity
-          .value;
+      final spinner = find.descendant(
+        of: find.byType(PlayerControlsOverlay),
+        matching: find.byType(CircularProgressIndicator),
+      );
       final texture = tester.element(find.byType(Texture));
       expect(poster, findsNothing);
       player.showVideo(next, ready: false);
       await tester.pump();
       expect(image, findsOneWidget);
+      expect(spinner, findsOneWidget);
       expect(tester.widget<CachedNetworkImage>(image).memCacheWidth, 400);
       expect(tester.element(find.byType(Texture)), same(texture));
-      final initial = opacity();
-      await tester.pump(const Duration(milliseconds: 50));
-      expect([initial, opacity()], [1, 1]);
-      player.showVideo(next);
+      player.setBufferingAfterFrame(Duration.zero);
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(image, findsOneWidget);
-      expect(opacity(), closeTo(.5, .01));
-      await tester.pumpAndSettle();
       expect(poster, findsNothing);
       expect(image, findsNothing);
+      expect(spinner, findsNothing);
+      player.setBufferingAfterFrame(const Duration(seconds: 2));
+      await tester.pump();
+      expect(poster, findsNothing);
+      expect(spinner, findsOneWidget);
+      player.showVideo(_clip, ready: false);
+      await tester.pump();
+      expect(poster, findsOneWidget);
+      player.showVideo(next);
       player.setOffline(audioOnly: true);
       await tester.pump();
       expect(find.byKey(const ValueKey('audio_player_artwork')), findsOneWidget);

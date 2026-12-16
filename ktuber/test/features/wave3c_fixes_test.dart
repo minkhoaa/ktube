@@ -1231,10 +1231,11 @@ class _SpyPlayNotifier extends StateNotifier<KtuberPlayerState>
   Future<void> prefetchPointerDown(VideoItem video) async {}
 
   @override
-  Future<void> prefetchWatchCandidates(
+  Future<bool> prefetchWatchCandidates(
     List<VideoItem> videos, {
     bool precacheFirst = true,
-  }) async {}
+    bool deduplicate = true,
+  }) async => true;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

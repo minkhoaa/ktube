@@ -620,18 +620,21 @@ void main() {
         expect(backend.playedMainIds, hasLength(1));
         singleTexture(tester);
         final poster = find.byKey(const ValueKey('video_poster_overlay'));
-        expect(tester.widget<AnimatedOpacity>(poster).opacity, 1);
+        expect(poster, findsOneWidget);
         backend.emit('main', 'firstFrame', {
           'videoId': backend.playedMainIds.single,
         });
-        await tester.pumpAndSettle();
+        // Deliver the backend event before drawing the first updated frame.
+        await tester.pump();
+        expect(scope.read(playerProvider).isFirstFrameRendered, isTrue);
+        await tester.pump();
         expect(poster, findsNothing);
         await tester.ensureVisible(find.text('Related #0'));
         await tester.tap(find.text('Related #0'));
         await tester.pumpAndSettle();
         expect(backend.playedMainIds, hasLength(2));
         expect(backend.playedMainIds.last, 'Related_0');
-        expect(tester.widget<AnimatedOpacity>(poster).opacity, 1);
+        expect(poster, findsOneWidget);
         await tester.tap(find.byIcon(Icons.fullscreen_rounded));
         await tester.pumpAndSettle();
         expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);

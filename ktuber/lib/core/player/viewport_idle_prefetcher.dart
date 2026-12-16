@@ -10,13 +10,21 @@ import '../innertube/models/video_item.dart';
 
 class ViewportIdlePrefetcher {
   static const delay = Duration(milliseconds: 350);
+  static const dedupeWindow = Duration(seconds: 20);
 
-  ViewportIdlePrefetcher({required this.visibleVideos, required this.prefetch});
+  ViewportIdlePrefetcher({
+    required this.visibleVideos,
+    required this.prefetch,
+    DateTime Function()? clock,
+  }) : _now = clock ?? DateTime.now;
 
   final Iterable<VideoItem> Function() visibleVideos;
-  final Future<void> Function(List<VideoItem>) prefetch;
+  final Future<bool> Function(List<VideoItem>) prefetch;
+  final DateTime Function() _now;
   Timer? _timer;
   List<String>? _lastIds;
+  DateTime? _lastDispatchedAt;
+  int _dispatchGeneration = 0;
   bool _disposed = false;
 
   void schedule({bool force = false}) {
@@ -32,10 +40,28 @@ class ViewportIdlePrefetcher {
         if (candidates.length == 2) break;
       }
       final ids = candidates.keys.toList();
-      if (ids.isEmpty || !force && listEquals(ids, _lastIds)) return;
-      _lastIds = ids;
-      unawaited(prefetch(candidates.values.toList()));
+      if (ids.isEmpty ||
+          !force &&
+              listEquals(ids, _lastIds) &&
+              _now().difference(_lastDispatchedAt!) < dedupeWindow) {
+        return;
+      }
+      unawaited(_dispatch(ids, candidates.values.toList()));
     });
+  }
+
+  Future<void> _dispatch(List<String> ids, List<VideoItem> videos) async {
+    final generation = ++_dispatchGeneration;
+    if (await prefetch(videos) && generation == _dispatchGeneration) {
+      _lastIds = ids;
+      _lastDispatchedAt = _now();
+    }
+  }
+
+  void clearLastDispatch() {
+    _dispatchGeneration++;
+    _lastIds = null;
+    _lastDispatchedAt = null;
   }
 
   void cancel() {
@@ -45,6 +71,7 @@ class ViewportIdlePrefetcher {
 
   void dispose() {
     cancel();
+    clearLastDispatch();
     _disposed = true;
   }
 }
@@ -70,13 +97,16 @@ class _ViewportPrefetchState extends ConsumerState<ViewportPrefetch> {
   final _rows = <_ViewportPrefetchVideoState>{};
   late final _prefetcher = ViewportIdlePrefetcher(
     visibleVideos: _visibleVideos,
-    prefetch: (videos) =>
-        ref.read(playerProvider.notifier).prefetchWatchCandidates(videos),
+    prefetch: (videos) => ref
+        .read(playerProvider.notifier)
+        .prefetchWatchCandidates(videos, deduplicate: false),
   );
   TabController? _tabs;
+  bool _wasActive = false;
 
   bool get _isActive {
     if (widget.canPrefetch?.call() == false ||
+        ref.read(playerExpandedProvider) ||
         ModalRoute.isCurrentOf(context) == false ||
         !TickerMode.valuesOf(context).enabled) {
       return false;
@@ -105,7 +135,11 @@ class _ViewportPrefetchState extends ConsumerState<ViewportPrefetch> {
   }
 
   void _schedule() {
-    if (mounted && _rows.isNotEmpty && _isActive) {
+    if (!mounted) return;
+    final active = _isActive;
+    if (active && !_wasActive) _prefetcher.clearLastDispatch();
+    _wasActive = active;
+    if (active && _rows.isNotEmpty) {
       _prefetcher.schedule();
     } else {
       _prefetcher.cancel();
@@ -166,10 +200,18 @@ class _ViewportPrefetchState extends ConsumerState<ViewportPrefetch> {
   }
 
   @override
-  Widget build(BuildContext context) => NotificationListener<Notification>(
-    onNotification: _onNotification,
-    child: _ViewportPrefetchScope(owner: this, child: widget.child),
-  );
+  Widget build(BuildContext context) {
+    ref.watch(playerExpandedProvider);
+    if (_wasActive != _isActive) _schedule();
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => _prefetcher.cancel(),
+      child: NotificationListener<Notification>(
+        onNotification: _onNotification,
+        child: _ViewportPrefetchScope(owner: this, child: widget.child),
+      ),
+    );
+  }
 }
 
 class _ViewportPrefetchScope extends InheritedWidget {
