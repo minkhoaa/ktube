@@ -192,11 +192,11 @@ class KtuberPlayerPlugin(
     }
 
     override fun onEngineEvent(event: Map<String, Any?>) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        runOnMainImmediately {
             eventSink?.success(event)
-        } else {
-            mainHandler.post {
-                eventSink?.success(event)
+            if (event["slot"] == KtuberMedia3Engine.SLOT_MAIN && event["type"] == "firstFrame") {
+                // Permission UI must not compete with player startup or the first frame.
+                mainHandler.post { onRequestNotificationPermission?.invoke() }
             }
         }
     }
@@ -376,7 +376,6 @@ class KtuberPlayerPlugin(
                 "resume" -> {
                     val slot = requireSlot(call)
                     if (slot == KtuberMedia3Engine.SLOT_MAIN) {
-                        onRequestNotificationPermission?.invoke()
                         ensureMediaSessionBound()
                     }
                     result.success(currentEngine.resume(slot))
@@ -572,7 +571,6 @@ class KtuberPlayerPlugin(
                 it.height = 0
             }
             onMainPlaybackChanged?.invoke(false, -1, -1)
-            onRequestNotificationPermission?.invoke()
             if (request.autoPlay) {
                 ensureMediaSessionBound()
             }

@@ -336,6 +336,8 @@ class UnifiedHttpEngine internal constructor(
         )
     }
 
+    internal fun resetPrewarmRateLimiter() = prewarmRateLimiter.clear()
+
     fun prewarmHost(host: String) {
         if (closed.get()) return
         val cleanHost = TransportUtils.sanitizeHost(host) ?: return

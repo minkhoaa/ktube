@@ -22,6 +22,7 @@ import com.ktuber.mediaengine.transport.UnifiedHttpEngine
 import com.ktuber.mediaengine.upstream.RedirectUrlCache
 import com.ktuber.mediaengine.upstream.YouTubeRangeDataSourceFactory
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -33,6 +34,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 
@@ -40,13 +42,13 @@ import kotlin.coroutines.coroutineContext
  * Viewport-idle Watch feed smart prefetcher sharing the single `:media-engine` [SimpleCache]:
  * - Hard-capped at at most 2 videos (`videoIds.take(2)`).
  * - Cancels stale generations and in-flight [CacheWriter]s when the viewport changes or `"main"`
- *   starts playback, but preserves a matching primary byte preload on pointer-down.
+ *   starts playback, but hands off an active byte preload for the tapped video.
  * - Skips completely when `"main"` is currently preparing/loading (`isMainBusyProvider() == true`)
  *   so prefetching NEVER competes with active video startup.
  * - Prefetches InnerTube manifests under each candidate's playback role on any network
  *   (automatically triggering dual-socket `/generate_204` prewarm on the GGC host).
  * - On unmetered Wi-Fi, warms the primary video's Segment 0 and then a smaller head for video #2.
- *   On metered networks, only pointer-down may warm a small primary head.
+ *   On fast metered networks, warms a compact primary head; other metered idle prefetch is manifest-only.
  */
 @OptIn(UnstableApi::class)
 class WatchPreloadController(
@@ -61,13 +63,19 @@ class WatchPreloadController(
     private val isUnmeteredWifiProvider: () -> Boolean = { isUnmeteredWifi(context.applicationContext) },
     private val isMainBusyProvider: () -> Boolean = { false },
     private val redirectCache: RedirectUrlCache = RedirectUrlCache(),
+    private val isFastMeteredProvider: () -> Boolean = { isFastNonDataSaverMetered(context.applicationContext) },
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val preloadGeneration = AtomicLong(0L)
     private val activeWriters = mutableSetOf<CacheWriter>()
-    // Guard the job, primary identity and writer registration with the same lock.
+    // Guard the job, active head and writer registration with the same lock.
     private var activeJob: Job? = null
-    private var activePrimaryPrecache: PrimaryPrecache? = null
+    private var activeHead: HeadPrecache? = null
+
+    private class HeadPrecache(val videoId: String, val primary: PrimaryPrecache?) {
+        val closed = CompletableDeferred<Unit>()
+        var handingOff = false
+    }
 
     private data class PrimaryPrecache(
         val videoId: String,
@@ -76,7 +84,7 @@ class WatchPreloadController(
         val preferVietnamese: Boolean,
     )
 
-    private enum class HeadBudget { PRIMARY_WIFI, SECONDARY_WIFI, METERED }
+    private enum class HeadBudget { PRIMARY_WIFI, SECONDARY_WIFI, FAST_METERED, POINTER_DOWN_METERED }
 
     internal fun currentGeneration(): Long = preloadGeneration.get()
 
@@ -93,7 +101,8 @@ class WatchPreloadController(
             .filter { it.isNotEmpty() }
             .distinct()
             .take(MAX_WATCH_PREFETCH_VIDEOS)
-        if (cleaned.isEmpty() || isMainBusyProvider()) {
+        if (isMainBusyProvider()) return false
+        if (cleaned.isEmpty()) {
             cancelActivePreloads()
             return false
         }
@@ -150,27 +159,12 @@ class WatchPreloadController(
                         prewarmMediaHost(firstManifest)
                         val budget = when {
                             isUnmeteredWifiProvider() -> HeadBudget.PRIMARY_WIFI
-                            allowMeteredHeadPrecache -> HeadBudget.METERED
+                            isFastMeteredProvider() -> HeadBudget.FAST_METERED
+                            allowMeteredHeadPrecache -> HeadBudget.POINTER_DOWN_METERED
                             else -> null
                         }
                         if (precacheFirst && firstRole != PlaybackRole.LIVE && !firstManifest.isLive && budget != null) {
-                            val accepted = synchronized(activeWriters) {
-                                if (preloadGeneration.get() != generation || isMainBusyProvider()) {
-                                    false
-                                } else {
-                                    activePrimaryPrecache = primary
-                                    true
-                                }
-                            }
-                            if (accepted) {
-                                try {
-                                    precacheInitialBytes(firstManifest, preferVietnameseAudio, preferredQualityHeight, budget, generation)
-                                } finally {
-                                    synchronized(activeWriters) {
-                                        if (preloadGeneration.get() == generation) activePrimaryPrecache = null
-                                    }
-                                }
-                            }
+                            precacheHead(firstManifest, preferVietnameseAudio, preferredQualityHeight, budget, generation, primary)
                         }
                     }
 
@@ -179,7 +173,7 @@ class WatchPreloadController(
                         secondRole != PlaybackRole.LIVE && preloadGeneration.get() == generation &&
                         !isMainBusyProvider() && isUnmeteredWifiProvider()
                     ) {
-                        precacheInitialBytes(secondManifest, preferVietnameseAudio, preferredQualityHeight, HeadBudget.SECONDARY_WIFI, generation)
+                        precacheHead(secondManifest, preferVietnameseAudio, preferredQualityHeight, HeadBudget.SECONDARY_WIFI, generation)
                     }
                 }
             } catch (ce: CancellationException) {
@@ -216,6 +210,29 @@ class WatchPreloadController(
         }
     }
 
+    private suspend fun precacheHead(
+        manifest: EngineStreamManifest,
+        preferVietnameseAudio: Boolean,
+        preferredQualityHeight: Int,
+        budget: HeadBudget,
+        generation: Long,
+        primary: PrimaryPrecache? = null,
+    ) {
+        val head = synchronized(activeWriters) {
+            if (generation != preloadGeneration.get() || isMainBusyProvider() || activeHead != null) return
+            HeadPrecache(manifest.videoId, primary).also { activeHead = it }
+        }
+        try {
+            precacheInitialBytes(manifest, preferVietnameseAudio, preferredQualityHeight, budget, generation)
+        } finally {
+            // coroutineScope has joined both CacheWriters, including their DataSource.close().
+            synchronized(activeWriters) {
+                if (activeHead === head && !head.handingOff) activeHead = null
+            }
+            head.closed.complete(Unit)
+        }
+    }
+
     private suspend fun precacheInitialBytes(
         manifest: EngineStreamManifest,
         preferVietnameseAudio: Boolean,
@@ -223,16 +240,13 @@ class WatchPreloadController(
         budget: HeadBudget,
         generation: Long,
     ) = coroutineScope {
-        if (manifest.isLive || generation != preloadGeneration.get() || isMainBusyProvider()) {
-            return@coroutineScope
-        }
-
-        val videoHeight = if (budget == HeadBudget.METERED && preferredQualityHeight == 0) {
+        val metered = budget == HeadBudget.FAST_METERED || budget == HeadBudget.POINTER_DOWN_METERED
+        val videoHeight = if (metered && preferredQualityHeight == 0) {
             KtuberMedia3Engine.COLD_FAST_START_METERED_MAX_HEIGHT
         } else {
             preferredQualityHeight
         }
-        val videoStream = selectPreferredWatchVideo(manifest, videoHeight)
+        val videoStream = selectPreferredWatchVideo(manifest, videoHeight, capStartupFps = metered && videoHeight == 480)
         val audioStream = selectPreferredWatchAudio(manifest, preferVietnameseAudio)
         val targets = listOfNotNull(
             videoStream?.let { stream ->
@@ -243,14 +257,16 @@ class WatchPreloadController(
                         videoPrecacheBytes
                     }
                     HeadBudget.SECONDARY_WIFI -> SECONDARY_VIDEO_PRECACHE_BYTES
-                    HeadBudget.METERED -> METERED_VIDEO_PRECACHE_BYTES
+                    HeadBudget.FAST_METERED -> 256L * 1024L
+                    HeadBudget.POINTER_DOWN_METERED -> 128L * 1024L
                 }
             },
             audioStream?.let { stream ->
                 stream to when (budget) {
                     HeadBudget.PRIMARY_WIFI -> audioPrecacheBytes
                     HeadBudget.SECONDARY_WIFI -> SECONDARY_AUDIO_PRECACHE_BYTES
-                    HeadBudget.METERED -> METERED_AUDIO_PRECACHE_BYTES
+                    HeadBudget.FAST_METERED -> 64L * 1024L
+                    HeadBudget.POINTER_DOWN_METERED -> 32L * 1024L
                 }
             },
         )
@@ -292,7 +308,7 @@ class WatchPreloadController(
         generation: Long = preloadGeneration.get(),
     ) {
         if (stream.url.isBlank() || targetBytes <= 0L) return
-        if (generation != preloadGeneration.get() || !coroutineContext.isActive || isMainBusyProvider()) {
+        if (generation != preloadGeneration.get() || !coroutineContext.isActive) {
             return
         }
         val cacheKey = InMemoryDashBuilder.buildCacheKey(videoId, stream)
@@ -321,7 +337,7 @@ class WatchPreloadController(
         val registered = synchronized(activeWriters) {
             if (generation == preloadGeneration.get() &&
                 coroutineContext.isActive &&
-                !isMainBusyProvider()
+                (!isMainBusyProvider() || (activeHead?.videoId == videoId && activeHead?.handingOff == true))
             ) {
                 activeWriters.add(writer)
                 true
@@ -342,6 +358,8 @@ class WatchPreloadController(
                 Log.w(TAG, "Watch stream precache failed for $videoId itag=${stream.itag}: ${t.message}")
             }
         } finally {
+            // CacheWriter closes on success and IOException; also release the hole on unexpected errors.
+            runCatching { cacheDataSource.close() }
             synchronized(activeWriters) {
                 activeWriters.remove(writer)
             }
@@ -350,7 +368,7 @@ class WatchPreloadController(
 
     /**
      * Checks whether any adaptive video stream has a useful media head cached so `"main"`
-     * can use that representation for startup and unpin it after the first frame.
+     * can use that representation on the first chunk without changing the adaptive group.
      * With a requested quality, only steer to the representation picked for that quality.
      */
     fun findPrecachedVideoStream(manifest: EngineStreamManifest, preferredQualityHeight: Int = 0): EngineStreamFormat? {
@@ -365,13 +383,7 @@ class WatchPreloadController(
         }
         if (preferredQualityHeight > 0) return null
         val profile = codecSelector.getProfile()
-        val eligible = InMemoryDashBuilder.filterEligibleVideoStreams(dashVideos, profile)
-        val sdrFirst = eligible.filterNot(InMemoryDashBuilder::isHdrOrTenBitStream).ifEmpty { eligible }
-        val ranked = codecSelector.selectAndRankVideoStreams(
-            streams = sdrFirst,
-            targetHeight = PREFERRED_WATCH_PRECACHE_HEIGHT,
-            profile = profile,
-        )
+        val ranked = InMemoryDashBuilder(codecSelector).rankVideoStreams(dashVideos, PREFERRED_WATCH_PRECACHE_HEIGHT, profile)
         return ranked.firstOrNull {
             ShortsPreloadController.hasCachedHeadBytes(simpleCache, manifest.videoId, it)
         }
@@ -380,21 +392,19 @@ class WatchPreloadController(
     internal fun selectPreferredWatchVideo(
         manifest: EngineStreamManifest,
         preferredQualityHeight: Int = 0,
+        capStartupFps: Boolean = false,
     ): EngineStreamFormat? {
         if (preferredQualityHeight > 0) {
             val profile = codecSelector.getProfile()
-            val eligible = InMemoryDashBuilder.filterEligibleVideoStreams(
+            val eligible = InMemoryDashBuilder(codecSelector).rankVideoStreams(
                 manifest.videoStreams.filter(ShortsPreloadController::hasValidDashRanges),
-                profile,
-            ).filter { HardwareCodecSelector.effectiveResolutionTier(it) in 1..preferredQualityHeight }
-            val target = eligible.maxOfOrNull(HardwareCodecSelector::effectiveResolutionTier) ?: return null
-            val atTarget = eligible.filter { HardwareCodecSelector.effectiveResolutionTier(it) == target }
-            val sdrFirst = atTarget.filterNot(InMemoryDashBuilder::isHdrOrTenBitStream).ifEmpty { atTarget }
-            return codecSelector.selectAndRankVideoStreams(
-                sdrFirst,
                 preferredQualityHeight,
                 profile,
-            ).firstOrNull()
+            ).filter { HardwareCodecSelector.effectiveResolutionTier(it) in 1..preferredQualityHeight }
+            val startup = if (capStartupFps) eligible.filter(ShortsPreloadController::isLowFpsStream).ifEmpty { eligible }
+            else eligible
+            val target = startup.maxOfOrNull(HardwareCodecSelector::effectiveResolutionTier) ?: return null
+            return startup.firstOrNull { HardwareCodecSelector.effectiveResolutionTier(it) == target }
         }
         return ShortsPreloadController.selectPreferredPrecacheVideo(
             manifest = manifest,
@@ -407,31 +417,49 @@ class WatchPreloadController(
         manifest: EngineStreamManifest,
         preferVietnameseAudio: Boolean,
     ): EngineStreamFormat? {
-        return ShortsPreloadController.selectPreferredPrecacheAudio(manifest, preferVietnameseAudio)
+        return InMemoryDashBuilder.selectPreferredAudio(manifest, preferVietnameseAudio)
+    }
+
+    suspend fun handoffOrCancelForPlayback(videoId: String, maxWaitMs: Long = 150L) {
+        val (generation, head) = synchronized(activeWriters) {
+            preloadGeneration.get() to activeHead?.takeIf { it.videoId == videoId }?.also { it.handingOff = true }
+        }
+        if (head == null) {
+            cancelActivePreloadsInternal(expectedGeneration = generation)
+            return
+        }
+        val committed = try {
+            withTimeoutOrNull(maxWaitMs) { head.closed.await() } != null
+        } finally {
+            // Also stops unrelated manifest prefetches and prevents starting the next head.
+            cancelActivePreloadsInternal(expectedGeneration = generation)
+        }
+        if (!committed) withTimeoutOrNull(50L) { head.closed.await() }
     }
 
     fun cancelActivePreloads() {
         cancelActivePreloadsInternal()
     }
 
-    private fun cancelActivePreloadsInternal(preservePrimary: PrimaryPrecache? = null): Long? {
-        val (generation, previousJob, writersSnapshot) = synchronized(activeWriters) {
-            if (preservePrimary != null && activePrimaryPrecache == preservePrimary &&
+    private fun cancelActivePreloadsInternal(
+        preservePrimary: PrimaryPrecache? = null,
+        expectedGeneration: Long? = null,
+    ): Long? {
+        val (generation, previousJob) = synchronized(activeWriters) {
+            if (expectedGeneration != null && expectedGeneration != preloadGeneration.get()) return null
+            if (preservePrimary != null && activeHead?.primary == preservePrimary &&
                 activeJob?.isActive == true && !isMainBusyProvider()
             ) return null
 
             val nextGen = preloadGeneration.incrementAndGet()
             val prevJob = activeJob
             activeJob = null
-            activePrimaryPrecache = null
-            val copy = activeWriters.toList()
+            activeHead = null
+            activeWriters.forEach(CacheWriter::cancel)
             activeWriters.clear()
-            Triple(nextGen, prevJob, copy)
+            nextGen to prevJob
         }
         previousJob?.cancel()
-        writersSnapshot.forEach { writer ->
-            runCatching { writer.cancel() }
-        }
         return generation
     }
 
@@ -448,8 +476,6 @@ class WatchPreloadController(
         private const val MAX_WATCH_VIDEO_PRECACHE_BYTES = 896L * 1024L
         private const val SECONDARY_VIDEO_PRECACHE_BYTES = 384L * 1024L
         private const val SECONDARY_AUDIO_PRECACHE_BYTES = 96L * 1024L
-        private const val METERED_VIDEO_PRECACHE_BYTES = 128L * 1024L
-        private const val METERED_AUDIO_PRECACHE_BYTES = 32L * 1024L
         private const val SEGMENT_ZERO_SECONDS = 5L
         private const val PREFERRED_WATCH_PRECACHE_HEIGHT = 720
 
@@ -463,6 +489,18 @@ class WatchPreloadController(
             val budget = estimate.coerceIn(DEFAULT_WATCH_VIDEO_PRECACHE_BYTES, MAX_WATCH_VIDEO_PRECACHE_BYTES)
             return stream.contentLength?.takeIf { it > 0L }?.let { minOf(it, budget) } ?: budget
         }
+
+        internal fun isFastNonDataSaverMetered(context: Context): Boolean = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching false
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) &&
+                cm.restrictBackgroundStatus != ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_CONGESTED) &&
+                caps.linkDownstreamBandwidthKbps >= 5_000
+        }.getOrDefault(false)
 
         internal fun isUnmeteredWifi(context: Context): Boolean {
             return runCatching {

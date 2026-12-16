@@ -49,33 +49,7 @@ class InMemoryDashBuilder(
         val validVideos = manifest.videoStreams.filter(::hasValidDashRanges)
         val validAudios = manifest.audioStreams.filter(::hasValidDashRanges)
 
-        // Filter out 10-bit HDR streams when SDR streams exist and either the display is SDR or
-        // the device profile has not confirmed HW 10-bit decode for that codec family, so SDR
-        // displays/decoders never choke on unverified 10-bit HDR profiles.
-        val eligibleVideos = filterEligibleVideoStreams(validVideos, profile)
-
-        // Rank SDR and HDR independently so HDR tiers never suppress SDR AVC fallback tiers
-        // (and SDR modern streams never suppress HW 10-bit HEVC HDR streams).
-        val (hdrEligible, sdrEligible) = eligibleVideos.partition(::isHdrOrTenBitStream)
-        val selectedSdr = if (sdrEligible.isNotEmpty()) {
-            codecSelector.selectAndRankVideoStreams(
-                streams = sdrEligible,
-                targetHeight = preferredQualityHeight,
-                profile = profile,
-            )
-        } else {
-            emptyList()
-        }
-        val selectedHdr = if (hdrEligible.isNotEmpty()) {
-            codecSelector.selectAndRankVideoStreams(
-                streams = hdrEligible,
-                targetHeight = preferredQualityHeight,
-                profile = profile,
-            )
-        } else {
-            emptyList()
-        }
-        val selectedVideos = selectedSdr + selectedHdr
+        val selectedVideos = rankVideoStreams(validVideos, preferredQualityHeight, profile)
         if (selectedVideos.isEmpty()) return null
 
         val adaptationSets = mutableListOf<AdaptationSet>()
@@ -136,29 +110,16 @@ class InMemoryDashBuilder(
         // 2. Audio AdaptationSets: separated by (audioTrackKey, containerMimeType) so
         // TrackSelectionParameters / TrackSelectionOverride switches languages (e.g. vi.3)
         // in-place without reloading the video MediaSource!
-        val audioGroups = LinkedHashMap<Pair<String, String>, MutableList<EngineStreamFormat>>()
-        for (stream in validAudios) {
-            val trackKey = resolveAudioTrackKey(stream)
-            val container = normalizeContainerMimeType(stream.mimeType, isVideo = false)
-            audioGroups.getOrPut(trackKey to container) { mutableListOf() }.add(stream)
-        }
+        val preferredAudio = selectPreferredAudio(manifest, preferVietnameseAudio)
+        // Expose the precached representation as its own default group so audio ABR cannot
+        // start on a sibling Opus itag with the same MIME (e.g. 250 instead of 251).
+        val alternateGroups = validAudios
+            .filterNot { buildAudioFormatId(it) == preferredAudio?.let(::buildAudioFormatId) }
+            .groupBy { resolveAudioTrackKey(it) to normalizeContainerMimeType(it.mimeType, isVideo = false) }
+            .values.sortedByDescending { group -> group.maxOf { audioPreferenceScore(it, preferVietnameseAudio) } }
+        val orderedAudioGroups = listOfNotNull(preferredAudio?.let(::listOf)) + alternateGroups
 
-        val orderedAudioGroups = audioGroups.entries.sortedWith(
-            compareByDescending<Map.Entry<Pair<String, String>, MutableList<EngineStreamFormat>>> { entry ->
-                entry.value.maxOfOrNull { audioPreferenceScore(it, preferVietnameseAudio) } ?: 0
-            }.thenByDescending { entry ->
-                // Prefer AAC/MP4 or Opus cleanly by highest average bitrate.
-                entry.value.maxOfOrNull { it.averageBitrate ?: it.bitrate } ?: 0
-            },
-        )
-
-        val preferredDefaultTrackKey = orderedAudioGroups
-            .firstOrNull { entry -> entry.value.any { audioPreferenceScore(it, preferVietnameseAudio) > 0 } }
-            ?.key
-            ?.first
-
-        for ((groupKey, groupStreams) in orderedAudioGroups) {
-            val isDefaultGroup = preferredDefaultTrackKey != null && groupKey.first == preferredDefaultTrackKey
+        for (groupStreams in orderedAudioGroups) {
             val reps = groupStreams
                 .distinctBy { it.itag }
                 .sortedByDescending { it.averageBitrate ?: it.bitrate }
@@ -166,7 +127,7 @@ class InMemoryDashBuilder(
                     buildAudioRepresentation(
                         videoId = manifest.videoId,
                         stream = stream,
-                        markAsDefault = isDefaultGroup,
+                        markAsDefault = stream === preferredAudio,
                     )
                 }
             if (reps.isNotEmpty()) {
@@ -205,6 +166,17 @@ class InMemoryDashBuilder(
         )
     }
 
+    internal fun rankVideoStreams(
+        streams: List<EngineStreamFormat>,
+        targetHeight: Int,
+        profile: HardwareCodecProfile,
+    ): List<EngineStreamFormat> {
+        // Rank SDR and HDR independently so neither can suppress the other's fallback tiers.
+        val (hdr, sdr) = filterEligibleVideoStreams(streams, profile).partition(::isHdrOrTenBitStream)
+        return codecSelector.selectAndRankVideoStreams(sdr, targetHeight, profile) +
+            codecSelector.selectAndRankVideoStreams(hdr, targetHeight, profile)
+    }
+
     private data class VideoAdaptationKey(
         val family: VideoCodecFamily,
         val container: String,
@@ -225,7 +197,7 @@ class InMemoryDashBuilder(
         val peakBitrate = stream.bitrate.takeIf { it > 0 } ?: avgBitrate
 
         val formatBuilder = Format.Builder()
-            .setId(stream.itag.toString())
+            .setId(buildVideoFormatId(stream))
             .setContainerMimeType(containerMime)
             .setSampleMimeType(sampleMime)
             .setAverageBitrate(avgBitrate)
@@ -295,6 +267,8 @@ class InMemoryDashBuilder(
             .setPeakBitrate(peakBitrate)
             .setSelectionFlags(selectionFlags)
             .setRoleFlags(roleFlags)
+            .setChannelCount(stream.audioChannels ?: 2)
+            .setSampleRate(stream.audioSampleRate ?: if (sampleMime == MimeTypes.AUDIO_OPUS) 48_000 else 44_100)
 
         if (stream.codecs.isNotBlank()) {
             formatBuilder.setCodecs(stream.codecs)
@@ -408,6 +382,8 @@ class InMemoryDashBuilder(
             return "ktuber:/v/$videoId/itag/${stream.itag}$audioPart"
         }
 
+        internal fun buildVideoFormatId(stream: EngineStreamFormat): String = stream.itag.toString()
+
         fun buildAudioFormatId(stream: EngineStreamFormat): String {
             val trackId = stream.audioTrack?.id?.takeIf { it.isNotBlank() }
             return if (trackId != null) "$trackId#${stream.itag}" else stream.itag.toString()
@@ -481,6 +457,32 @@ class InMemoryDashBuilder(
                 VideoCodecFamily.OTHER -> containerMime
             }
         }
+
+        internal fun selectPreferredAudio(
+            manifest: EngineStreamManifest,
+            preferVietnameseAudio: Boolean,
+            audioTrackId: String? = null,
+        ): EngineStreamFormat? {
+            val available = manifest.audioStreams.filter {
+                it.url.isNotBlank() && (audioTrackId == null || it.audioTrack?.id == audioTrackId)
+            }
+            return available.filter(::hasValidDashRanges).ifEmpty { available }.minWithOrNull(
+                compareByDescending<EngineStreamFormat> { audioPreferenceScore(it, preferVietnameseAudio) }
+                    .thenBy {
+                        when {
+                            it.itag == 251 && audioSampleMimeType(it) == MimeTypes.AUDIO_OPUS -> 0
+                            it.itag == 140 && audioSampleMimeType(it) == MimeTypes.AUDIO_AAC -> 1
+                            audioSampleMimeType(it) == MimeTypes.AUDIO_OPUS -> 2
+                            audioSampleMimeType(it) == MimeTypes.AUDIO_AAC -> 3
+                            else -> 4
+                        }
+                    }.thenByDescending { it.averageBitrate ?: it.bitrate }
+                    .thenBy { buildAudioFormatId(it) },
+            )
+        }
+
+        internal fun audioSampleMimeType(stream: EngineStreamFormat): String =
+            resolveAudioSampleMimeType(stream.codecs, normalizeContainerMimeType(stream.mimeType, isVideo = false))
 
         fun resolveAudioSampleMimeType(codecs: String, containerMime: String): String {
             val fromCodecs = MimeTypes.getAudioMediaMimeType(codecs)

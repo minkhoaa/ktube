@@ -38,6 +38,8 @@ data class EngineStreamFormat(
     val isVideo: Boolean,
     val isAudio: Boolean,
     val isProgressive: Boolean,
+    val audioChannels: Int? = null,
+    val audioSampleRate: Int? = null,
 )
 
 data class EngineStreamManifest(

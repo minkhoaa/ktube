@@ -43,7 +43,6 @@ import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.source.WrappingMediaSource
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.Allocator
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
@@ -218,7 +217,7 @@ class KtuberMedia3Engine internal constructor(
     val sabrProvider: SabrStreamSourceProvider = SabrStreamSourceProvider(enabled = false)
 
     private val unmeteredWifi = isUnmeteredWifiOverride ?: { WatchPreloadController.isUnmeteredWifi(appContext) }
-    fun canPreloadShortsBytes() = unmeteredWifi()
+    fun canPreloadShortsBytes() = unmeteredWifi() || WatchPreloadController.isFastNonDataSaverMetered(appContext)
 
     val shortsPreloadController: ShortsPreloadController = ShortsPreloadController(
         extractor = extractor,
@@ -253,7 +252,7 @@ class KtuberMedia3Engine internal constructor(
         @Volatile var slot: String,
     ) {
         var player: ExoPlayer? = null
-        var trackSelector: DefaultTrackSelector? = null
+        val startupTrackSelectionFactory = StartupAdaptiveTrackSelection.Factory()
         var effects = SessionAudioEffects()
         @Volatile var isAudioOnly = false
         var attachedSurface: Surface? = null
@@ -284,8 +283,6 @@ class KtuberMedia3Engine internal constructor(
         var requestedAudioTrackId: String? = null
         var requestedAudioLanguage: String? = null
         var appliedAudioOverrideKey: String? = null
-        var precachedStartupVideo: EngineStreamFormat? = null
-        var coldFastStartCapActive: Boolean = false
         var standbyCodec: String? = null
         var standbyDecoderInitDurationMs: Long? = null
         var standbyVideoFormat: Format? = null
@@ -306,7 +303,6 @@ class KtuberMedia3Engine internal constructor(
             playGeneration = ++nextGeneration
             terminalErrorMessage = null
             awaitingRecoveryPlayback = false
-            coldFastStartCapActive = false
             return playGeneration
         }
 
@@ -632,10 +628,7 @@ class KtuberMedia3Engine internal constructor(
         preferredQualityHeight: Int = 0,
         allowMeteredHeadPrecache: Boolean = false,
     ): Boolean {
-        if (isMainSlotLoading()) {
-            watchPreloadController.cancelActivePreloads()
-            return false
-        }
+        if (isMainSlotLoading()) return false
         return watchPreloadController.prefetchWatch(
             videoIds = videoIds,
             precacheFirst = precacheFirst && slots[SLOT_MAIN]?.isAudioOnly != true,
@@ -715,7 +708,6 @@ class KtuberMedia3Engine internal constructor(
             holder.requestedAudioTrackId = null
             holder.requestedAudioLanguage = null
             holder.appliedAudioOverrideKey = null
-            holder.precachedStartupVideo = null
             holder.standbyCodec = null
             holder.standbyDecoderInitDurationMs = null
             holder.standbyVideoFormat = null
@@ -732,8 +724,6 @@ class KtuberMedia3Engine internal constructor(
             holder.player?.let { existing ->
                 existing.playWhenReady = false
                 existing.volume = 0f
-                existing.stop()
-                existing.clearMediaItems()
             }
             Pair<Map<String, Any?>?, Pair<SlotHolder, Long>?>(null, holder to generation)
         }
@@ -807,11 +797,9 @@ class KtuberMedia3Engine internal constructor(
                 mediaMetadata = mediaMetadata,
             )
 
-            val initialAudioTrack = resolveInitialAudioTrack(manifest, request.preferVietnameseAudio)
-            val initialAudioLang = InMemoryDashBuilder.resolveAudioLanguageCode(
-                initialAudioTrack?.languageCode,
-                initialAudioTrack?.id,
-            ) ?: if (request.preferVietnameseAudio && hasVietnameseAudio(manifest)) "vi" else null
+            val preferredAudio = InMemoryDashBuilder.selectPreferredAudio(manifest, request.preferVietnameseAudio)
+            val initialAudioTrack = preferredAudio?.audioTrack
+            val initialAudioLang = initialAudioLanguage(manifest, preferredAudio, request.preferVietnameseAudio)
 
             return withContext(Dispatchers.Main.immediate) {
                 if (slots[SLOT_SHORTS_NEXT] !== holder ||
@@ -832,7 +820,6 @@ class KtuberMedia3Engine internal constructor(
                 holder.isPreparingNewSource = false
                 holder.pausedWhilePreparing = false
                 holder.resumedWhilePreparing = false
-                holder.precachedStartupVideo = precachedShortsVideo
                 holder.standbySourceProvider = resolved.providerName
                 holder.standbyManifestCacheHit = wasCached
                 holder.standbyPoTokenPresent = poTokenPresent
@@ -849,8 +836,8 @@ class KtuberMedia3Engine internal constructor(
                     player = player,
                     maxHeight = 0,
                     preferredAudioLanguage = initialAudioLang,
-                    precachedShortsVideo = precachedShortsVideo,
-                    forceHighestBitrate = false,
+                    preferredAudio = preferredAudio,
+                    precachedVideo = precachedShortsVideo,
                 )
 
                 player.repeatMode = Player.REPEAT_MODE_ONE
@@ -938,7 +925,6 @@ class KtuberMedia3Engine internal constructor(
                     standbyHolder.preparedVideoId = null
                     standbyHolder.currentVideoId = null
                     standbyHolder.currentManifest = null
-                    standbyHolder.precachedStartupVideo = null
                     standbyHolder.standbyCodec = null
                     standbyHolder.standbySourceProvider = null
                     standbyHolder.standbyManifestCacheHit = false
@@ -962,7 +948,6 @@ class KtuberMedia3Engine internal constructor(
             // events onto the active "shorts" slot!
             val oldActiveHolder = slots.getOrPut(SLOT_SHORTS) { SlotHolder(SLOT_SHORTS) }
             standbyHolder.beginGeneration()
-            val demotedHadColdCap = oldActiveHolder.coldFastStartCapActive
             oldActiveHolder.beginGeneration()
             oldActiveHolder.effects.release()
             standbyHolder.effects = oldActiveHolder.effects
@@ -984,9 +969,6 @@ class KtuberMedia3Engine internal constructor(
             oldActiveHolder.player?.let { oldPlayer ->
                 oldPlayer.pause()
                 oldPlayer.volume = 0f
-                if (demotedHadColdCap) {
-                    applyVideoQualityPreferencesOnMain(oldActiveHolder, oldPlayer, maxHeight = 0, precachedShortsVideo = null)
-                }
             }
 
             // Enforce cross-slot audio exclusivity (pause "main" and keep new standby muted).
@@ -1196,16 +1178,11 @@ class KtuberMedia3Engine internal constructor(
         val videoId = request.videoId.trim()
         require(videoId.isNotEmpty()) { "videoId must not be blank" }
 
-        if (slot == SLOT_MAIN) {
-            watchPreloadController.cancelActivePreloads()
-        }
-
         val preferredHeight = (request.preferredQualityHeight ?: 0).coerceAtLeast(0)
         val hasRawLocalUri = !request.localUri.isNullOrBlank()
 
-        // Immediately stop any previous item on this slot (and pause other slots if autoPlay)
-        // BEFORE starting the telemetry session so stale audio, progress ticks, decoder init,
-        // or firstFrame callbacks from the previous video can NEVER leak into the new video!
+        // Pause the old item while resolving the new source. Do not stop/clear the player:
+        // that resets the renderers and forces release of an otherwise reusable codec.
         val (holder, generation) = withContext(Dispatchers.Main.immediate) {
             if (slot == SLOT_SHORTS) mainHandler.removeCallbacks(releaseIdleStandby)
             val holder = slots.getOrPut(slot) { SlotHolder(slot) }
@@ -1235,7 +1212,6 @@ class KtuberMedia3Engine internal constructor(
             holder.requestedAudioTrackId = null
             holder.requestedAudioLanguage = null
             holder.appliedAudioOverrideKey = null
-            holder.precachedStartupVideo = null
             holder.standbyCodec = null
             holder.standbyDecoderInitDurationMs = null
             holder.standbyVideoFormat = null
@@ -1255,10 +1231,7 @@ class KtuberMedia3Engine internal constructor(
             if (request.autoPlay) {
                 pauseOtherSlotsOnMain(activeSlot = slot)
             }
-            holder.player?.let { existingPlayer ->
-                existingPlayer.stop()
-                existingPlayer.clearMediaItems()
-            }
+            holder.player?.pause()
             holder.lastEmittedStatus = STATUS_IDLE
             emitState(holder, STATUS_LOADING, null)
             holder to generation
@@ -1270,6 +1243,8 @@ class KtuberMedia3Engine internal constructor(
         )
 
         try {
+            if (slot == SLOT_MAIN) watchPreloadController.handoffOrCancelForPlayback(videoId)
+
             // 0. Direct offline playback path when localUri is provided (zero InnerTube / network calls!).
             val resolvedLocalUri = if (hasRawLocalUri) {
                 withContext(Dispatchers.IO) {
@@ -1320,7 +1295,6 @@ class KtuberMedia3Engine internal constructor(
                     holder.currentVideoId = videoId
                     holder.preparedVideoId = videoId
                     holder.isPreparingNewSource = false
-                    holder.precachedStartupVideo = null
                     holder.selectedQualityLabel = QUALITY_OFFLINE
                     holder.selectedAudioTrackId = null
                     holder.requestedAudioTrackId = null
@@ -1338,8 +1312,7 @@ class KtuberMedia3Engine internal constructor(
                         player = player,
                         maxHeight = 0,
                         preferredAudioLanguage = null,
-                        precachedShortsVideo = null,
-                        forceHighestBitrate = false,
+                        preferredAudio = null,
                     )
 
                     player.repeatMode = if (request.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -1412,19 +1385,9 @@ class KtuberMedia3Engine internal constructor(
                 )
                 val resolvedSource = resolver.resolve(manifest, dataSourceFactory)
                     ?: throw IllegalStateException("No playable stream found for videoId=$videoId")
-                val precached = if (request.startPositionMs <= 0L && !manifest.isLive && !request.isAudioOnly) {
-                    when (request.role) {
-                        PlaybackRole.SHORTS -> if (preferredHeight == 0) {
-                            shortsPreloadController.findPrecachedVideoStream(manifest)
-                        } else {
-                            watchPreloadController.findPrecachedVideoStream(manifest, preferredHeight)
-                        }
-                        PlaybackRole.WATCH -> watchPreloadController.findPrecachedVideoStream(manifest, preferredHeight)
-                        PlaybackRole.LIVE -> null
-                    }
-                } else {
-                    null
-                }
+                val precached = if (request.startPositionMs <= 0L && !request.isAudioOnly) {
+                    findPrecachedStartupVideo(manifest, request.role, preferredHeight)
+                } else null
                 resolvedSource to precached
             }
 
@@ -1445,11 +1408,9 @@ class KtuberMedia3Engine internal constructor(
 
             val availableQualities = computeAvailableQualities(manifest)
             val availableAudioTracks = computeAvailableAudioTracks(manifest)
-            val initialAudioTrack = resolveInitialAudioTrack(manifest, request.preferVietnameseAudio)
-            val initialAudioLang = InMemoryDashBuilder.resolveAudioLanguageCode(
-                initialAudioTrack?.languageCode,
-                initialAudioTrack?.id,
-            ) ?: if (request.preferVietnameseAudio && hasVietnameseAudio(manifest)) "vi" else null
+            val preferredAudio = InMemoryDashBuilder.selectPreferredAudio(manifest, request.preferVietnameseAudio)
+            val initialAudioTrack = preferredAudio?.audioTrack
+            val initialAudioLang = initialAudioLanguage(manifest, preferredAudio, request.preferVietnameseAudio)
             val captionTracks = manifest.captionTracks.map { caption ->
                 linkedMapOf<String, Any?>(
                     "baseUrl" to caption.baseUrl,
@@ -1480,15 +1441,6 @@ class KtuberMedia3Engine internal constructor(
                 }
                 holder.preparedVideoId = videoId
                 holder.isPreparingNewSource = false
-                holder.precachedStartupVideo = precachedStartupVideo
-                val coldFastStartCap = if (!manifest.isLive && !request.isAudioOnly && !holder.isAudioOnly &&
-                    preferredHeight == 0 && precachedStartupVideo == null && !holder.isExplicitQualitySelection
-                ) {
-                    resolveColdFastStartCapHeight(manifest, unmeteredWifi(), codecSelector.getCachedProfileOrFallback())
-                } else {
-                    0
-                }
-                holder.coldFastStartCapActive = coldFastStartCap > 0
                 holder.standbySourceProvider = resolved.providerName
                 holder.standbyManifestCacheHit = wasCached
                 holder.standbyPoTokenPresent = poTokenPresent
@@ -1504,15 +1456,13 @@ class KtuberMedia3Engine internal constructor(
                 // Re-attach surface if it arrived before ExoPlayer was created.
                 attachSurfaceIfNeededOnMain(holder, player)
 
-                // Prefer the cached representation, otherwise cap cold Auto until the first frame.
                 applyTrackPreferencesOnMain(
                     holder = holder,
                     player = player,
                     maxHeight = preferredHeight,
                     preferredAudioLanguage = initialAudioLang,
-                    precachedShortsVideo = precachedStartupVideo,
-                    forceHighestBitrate = false,
-                    coldFastStartMaxHeight = coldFastStartCap,
+                    preferredAudio = preferredAudio,
+                    precachedVideo = precachedStartupVideo,
                 )
 
                 player.repeatMode = if (request.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -1657,7 +1607,6 @@ class KtuberMedia3Engine internal constructor(
             holder.currentThumbnailUrl = null
             holder.currentManifest = null
             holder.lastPlayRequest = null
-            holder.precachedStartupVideo = null
             holder.selectedAudioTrackId = null
             holder.requestedAudioTrackId = null
             holder.requestedAudioLanguage = null
@@ -1748,15 +1697,13 @@ class KtuberMedia3Engine internal constructor(
             if (target > 0 && "${target}p" !in availableQualities(holder, tracks)) return@runOnMainBlocking
             holder.preferredQualityHeight = target
             holder.isExplicitQualitySelection = target > 0
-            holder.precachedStartupVideo = null
-            holder.coldFastStartCapActive = false
+            holder.startupTrackSelectionFactory.hint = StartupAdaptiveTrackSelection.Hint()
             holder.selectedQualityLabel = if (target > 0) "${target}p" else QUALITY_AUTO
 
             applyVideoQualityPreferencesOnMain(
                 holder = holder,
                 player = player,
                 maxHeight = target,
-                precachedShortsVideo = null,
                 forceHighestBitrate = target > 0,
             )
             emitTracksChanged(holder, player.currentTracks, readSelectionFromTracks = false)
@@ -1881,7 +1828,6 @@ class KtuberMedia3Engine internal constructor(
         standby.currentThumbnailUrl = null
         standby.currentManifest = null
         standby.lastPlayRequest = null
-        standby.precachedStartupVideo = null
         standby.standbyCodec = null
         standby.standbySourceProvider = null
         standby.standbyManifestCacheHit = false
@@ -1899,7 +1845,7 @@ class KtuberMedia3Engine internal constructor(
             standby.player?.clearVideoSurface()
             standby.player?.release()
             standby.player = null
-            standby.trackSelector = null
+            standby.startupTrackSelectionFactory.hint = StartupAdaptiveTrackSelection.Hint()
             standby.surfaceAttachedToPlayer = null
         }
         telemetry.clearSlot(SLOT_SHORTS_NEXT)
@@ -1918,7 +1864,6 @@ class KtuberMedia3Engine internal constructor(
         holder.isFirstFrameRendered = false
         holder.mutedForStandby = false
         holder.preparedVideoId = null
-        holder.precachedStartupVideo = null
         holder.standbyCodec = null
         holder.standbySourceProvider = null
         holder.standbyManifestCacheHit = false
@@ -1934,7 +1879,6 @@ class KtuberMedia3Engine internal constructor(
         holder.player?.clearVideoSurface()
         holder.player?.release()
         holder.player = null
-        holder.trackSelector = null
         holder.attachedSurface = null
         holder.surfaceAttachedToPlayer = null
         holder.textureId = null
@@ -1977,7 +1921,7 @@ class KtuberMedia3Engine internal constructor(
             .setEnableDecoderFallback(true)
             .forceEnableMediaCodecAsynchronousQueueing()
 
-        val trackSelector = DefaultTrackSelector(appContext, AdaptiveTrackSelection.Factory())
+        val trackSelector = DefaultTrackSelector(appContext, holder.startupTrackSelectionFactory)
         val cachedProfile = codecSelector.getCachedProfileOrFallback()
         trackSelector.parameters = trackSelector.buildUponParameters()
             .clearViewportSizeConstraints()
@@ -2004,7 +1948,6 @@ class KtuberMedia3Engine internal constructor(
         player.addListener(createPlayerListener(holder, player))
         player.addAnalyticsListener(createAnalyticsListener(holder, player))
 
-        holder.trackSelector = trackSelector
         holder.player = player
         attachSurfaceIfNeededOnMain(holder, player)
         listeners.forEach { listener ->
@@ -2183,10 +2126,7 @@ class KtuberMedia3Engine internal constructor(
                 wasCanceled: Boolean,
             ) {
                 if (wasCanceled || holder.isPreparingNewSource || !matchesPreparedVideo(holder, player)) return
-                val timeline = eventTime.timeline
-                if (!timeline.isEmpty && eventTime.windowIndex in 0 until timeline.windowCount &&
-                    timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId != holder.preparedVideoId
-                ) return
+                if (!matchesPreparedVideo(holder, eventTime)) return
                 if (holder.slot == SLOT_SHORTS_NEXT) {
                     holder.standbyRetryCount++
                 } else {
@@ -2200,7 +2140,9 @@ class KtuberMedia3Engine internal constructor(
                 elapsedRealtimeMs: Long,
                 initializationDurationMs: Long,
             ) {
-                if (holder.isPreparingNewSource || !matchesPreparedVideo(holder, player)) return
+                if (holder.isPreparingNewSource || !matchesPreparedVideo(holder, player) ||
+                    !matchesPreparedVideo(holder, eventTime)
+                ) return
                 if (isShortsFamilySlot(holder.slot) && holder.standbyCodec == null) {
                     holder.standbyCodec = decoderName
                     holder.standbyDecoderInitDurationMs = initializationDurationMs
@@ -2216,7 +2158,9 @@ class KtuberMedia3Engine internal constructor(
                 format: Format,
                 decoderReuseEvaluation: DecoderReuseEvaluation?,
             ) {
-                if (holder.isPreparingNewSource || holder.isFirstFrameRendered || !matchesPreparedVideo(holder, player)) return
+                if (holder.isPreparingNewSource || holder.isFirstFrameRendered || !matchesPreparedVideo(holder, player) ||
+                    !matchesPreparedVideo(holder, eventTime)
+                ) return
                 if (isShortsFamilySlot(holder.slot) && holder.standbyVideoFormat == null) {
                     holder.standbyVideoFormat = format
                 }
@@ -2228,24 +2172,12 @@ class KtuberMedia3Engine internal constructor(
                 output: Any,
                 renderTimeMs: Long,
             ) {
-                if (holder.isPreparingNewSource || !matchesPreparedVideo(holder, player)) return
+                if (holder.isPreparingNewSource || !matchesPreparedVideo(holder, player) ||
+                    !matchesPreparedVideo(holder, eventTime)
+                ) return
                 holder.isFirstFrameRendered = true
                 runCatching { poTokenProvider.refreshIfNeededAsync() }
                 if (holder.awaitingRecoveryPlayback) telemetry.markRecovered403(holder.slot)
-                // Release startup-only video constraints as soon as the first frame renders.
-                if (!holder.isExplicitQualitySelection &&
-                    (holder.precachedStartupVideo != null || holder.coldFastStartCapActive)
-                ) {
-                    holder.precachedStartupVideo = null
-                    holder.coldFastStartCapActive = false
-                    applyVideoQualityPreferencesOnMain(
-                        holder = holder,
-                        player = player,
-                        maxHeight = holder.preferredQualityHeight,
-                        precachedShortsVideo = null,
-                        forceHighestBitrate = false,
-                    )
-                }
                 val width = holder.lastVideoWidth.takeIf { it > 0 }
                     ?: player.videoSize.width.coerceAtLeast(0)
                 val height = holder.lastVideoHeight.takeIf { it > 0 }
@@ -2303,6 +2235,13 @@ class KtuberMedia3Engine internal constructor(
         return activeMediaId == null || activeMediaId == preparedId
     }
 
+    private fun matchesPreparedVideo(holder: SlotHolder, eventTime: AnalyticsListener.EventTime): Boolean {
+        val timeline: Timeline? = eventTime.timeline
+        if (timeline == null) return true
+        return eventTime.windowIndex !in 0 until timeline.windowCount ||
+            timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId == holder.preparedVideoId
+    }
+
     private fun buildStreamSourceResolver(
         preferredHeight: Int,
         preferVietnameseAudio: Boolean,
@@ -2346,8 +2285,6 @@ class KtuberMedia3Engine internal constructor(
         val preferVietnameseAudio = holder.preferVietnameseAudio
 
         holder.awaitingRecoveryPlayback = true
-        holder.coldFastStartCapActive = false
-        holder.precachedStartupVideo = null
         holder.isPreparingNewSource = true
         holder.isFirstFrameRendered = false
         holder.pausedWhilePreparing = false
@@ -2381,11 +2318,16 @@ class KtuberMedia3Engine internal constructor(
                 ).resolve(freshManifest, dataSourceFactory)
                     ?: throw IllegalStateException("No playable stream after HTTP 403/410 refresh for videoId=$videoId")
 
+                val shouldResumePosition = !freshManifest.isLive && !wasLive && resumePos > 0L
+                val precachedVideo = if (resumePos == 0L && !request.isAudioOnly) {
+                    findPrecachedStartupVideo(freshManifest, role, preferredQualityHeight)
+                } else null
                 val mediaMetadata = buildMediaMetadata(request, freshManifest)
                 val enrichedSource = MetadataUpdatingMediaSource(
                     wrapped = resolved.mediaSource,
                     mediaId = videoId,
                     mediaMetadata = mediaMetadata,
+                    snapInitialPosition = shouldResumePosition && !request.isAudioOnly && !holder.isAudioOnly,
                 )
 
                 withContext(Dispatchers.Main.immediate) {
@@ -2399,22 +2341,27 @@ class KtuberMedia3Engine internal constructor(
                     }
                     holder.tracksDiscovered = false
                     holder.currentManifest = freshManifest
+                    holder.standbySourceProvider = resolved.providerName
                     holder.preparedVideoId = videoId
                     holder.isPreparingNewSource = false
                     holder.appliedAudioOverrideKey = null
 
+                    val preferredAudio = InMemoryDashBuilder.selectPreferredAudio(
+                        freshManifest, preferVietnameseAudio, holder.requestedAudioTrackId,
+                    ) ?: InMemoryDashBuilder.selectPreferredAudio(freshManifest, preferVietnameseAudio)
                     val effectiveAudioLang = holder.requestedAudioLanguage
-                        ?: InMemoryDashBuilder.resolveAudioLanguageCode(null, holder.requestedAudioTrackId)
+                        ?: initialAudioLanguage(freshManifest, preferredAudio, preferVietnameseAudio)
                     applyTrackPreferencesOnMain(
                         holder = holder,
                         player = activePlayer,
                         maxHeight = holder.preferredQualityHeight,
                         preferredAudioLanguage = effectiveAudioLang,
-                        precachedShortsVideo = null,
+                        preferredAudio = preferredAudio,
+                        precachedVideo = precachedVideo,
                         forceHighestBitrate = holder.isExplicitQualitySelection && holder.preferredQualityHeight > 0,
                     )
 
-                    if (!freshManifest.isLive && !wasLive && resumePos > 0L) {
+                    if (shouldResumePosition) {
                         activePlayer.setMediaSource(enrichedSource, resumePos)
                     } else {
                         activePlayer.setMediaSource(enrichedSource)
@@ -2453,22 +2400,53 @@ class KtuberMedia3Engine internal constructor(
         player: ExoPlayer,
         maxHeight: Int,
         preferredAudioLanguage: String?,
-        precachedShortsVideo: EngineStreamFormat?,
+        preferredAudio: EngineStreamFormat?,
+        precachedVideo: EngineStreamFormat? = null,
         forceHighestBitrate: Boolean = false,
-        coldFastStartMaxHeight: Int = 0,
     ) {
+        val manifest = holder.currentManifest
+        val profile = codecSelector.getCachedProfileOrFallback()
+        val wifi = unmeteredWifi()
+        val metered480 = !wifi && maxHeight == COLD_FAST_START_METERED_MAX_HEIGHT
+        val startupEnabled = manifest != null && !manifest.isLive && holder.currentRole != PlaybackRole.LIVE &&
+            !holder.isAudioOnly && holder.lastPlayRequest?.isAudioOnly != true &&
+            (!holder.isExplicitQualitySelection || metered480)
+        val networkCap = if (wifi) COLD_FAST_START_WIFI_MAX_HEIGHT else COLD_FAST_START_METERED_MAX_HEIGHT
+        val startupCap = if (maxHeight > 0) minOf(networkCap, maxHeight) else networkCap
+        val ranked = if (startupEnabled) {
+            dashBuilder.rankVideoStreams(manifest.videoStreams.filter(InMemoryDashBuilder::hasValidDashRanges), maxHeight, profile)
+        } else emptyList()
+        val cached = precachedVideo?.takeIf { video -> ranked.any { it.itag == video.itag } &&
+            (!metered480 || (video.fps ?: 0) <= COLD_FAST_START_MAX_FPS) }
+        val coldCandidates = ranked.filter {
+            HardwareCodecSelector.effectiveResolutionTier(it) in 1..startupCap &&
+                (it.fps ?: 0) <= COLD_FAST_START_MAX_FPS
+        }
+        val startupCandidate = cached ?: coldCandidates.filterNot(InMemoryDashBuilder::isHdrOrTenBitStream)
+            .ifEmpty { coldCandidates }.maxByOrNull(HardwareCodecSelector::effectiveResolutionTier)
+        holder.startupTrackSelectionFactory.hint = StartupAdaptiveTrackSelection.Hint(
+            preferredStartupFormatId = cached?.let(InMemoryDashBuilder::buildVideoFormatId),
+            coldFastStartMaxHeight = startupCap,
+            coldFastStartMaxFps = COLD_FAST_START_MAX_FPS,
+            enabled = startupEnabled,
+        )
+
         val builder = buildVideoParametersBuilder(
             currentParams = player.trackSelectionParameters,
-            manifest = holder.currentManifest,
+            manifest = manifest,
             maxHeight = maxHeight,
-            precachedShortsVideo = precachedShortsVideo,
             codecSelector = codecSelector,
-            forceHighestBitrate = forceHighestBitrate,
-            profile = codecSelector.getCachedProfileOrFallback(),
-            coldFastStartMaxHeight = coldFastStartMaxHeight,
+            forceHighestBitrate = forceHighestBitrate && !metered480,
+            profile = profile,
+            startupCandidate = startupCandidate,
         ).clearOverridesOfType(C.TRACK_TYPE_AUDIO)
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, holder.isAudioOnly)
 
+        if (preferredAudio != null) {
+            builder.setPreferredAudioMimeTypes(InMemoryDashBuilder.audioSampleMimeType(preferredAudio))
+        } else {
+            builder.setPreferredAudioMimeTypes()
+        }
         if (!preferredAudioLanguage.isNullOrBlank()) {
             builder.setPreferredAudioLanguage(preferredAudioLanguage)
         } else {
@@ -2482,14 +2460,12 @@ class KtuberMedia3Engine internal constructor(
         holder: SlotHolder,
         player: ExoPlayer,
         maxHeight: Int,
-        precachedShortsVideo: EngineStreamFormat?,
         forceHighestBitrate: Boolean = false,
     ) {
         val builder = buildVideoParametersBuilder(
             currentParams = player.trackSelectionParameters,
             manifest = holder.currentManifest,
             maxHeight = maxHeight,
-            precachedShortsVideo = precachedShortsVideo,
             codecSelector = codecSelector,
             forceHighestBitrate = forceHighestBitrate,
             profile = codecSelector.getCachedProfileOrFallback(),
@@ -2911,19 +2887,21 @@ class KtuberMedia3Engine internal constructor(
         return result
     }
 
-    private fun resolveInitialAudioTrack(
+    private fun initialAudioLanguage(
         manifest: EngineStreamManifest,
+        stream: EngineStreamFormat?,
         preferVietnameseAudio: Boolean,
-    ): EngineAudioTrack? {
-        return manifest.audioStreams
-            .filter { it.audioTrack != null }
-            .sortedWith(
-                compareByDescending<EngineStreamFormat> {
-                    InMemoryDashBuilder.audioPreferenceScore(it, preferVietnameseAudio)
-                }.thenByDescending { it.averageBitrate ?: it.bitrate },
-            )
-            .firstOrNull()
-            ?.audioTrack
+    ): String? = InMemoryDashBuilder.resolveAudioLanguageCode(stream?.audioTrack?.languageCode, stream?.audioTrack?.id)
+        ?: if (preferVietnameseAudio && hasVietnameseAudio(manifest)) "vi" else null
+
+    private fun findPrecachedStartupVideo(
+        manifest: EngineStreamManifest,
+        role: PlaybackRole,
+        preferredHeight: Int,
+    ): EngineStreamFormat? = when {
+        manifest.isLive || role == PlaybackRole.LIVE -> null
+        role == PlaybackRole.SHORTS && preferredHeight == 0 -> shortsPreloadController.findPrecachedVideoStream(manifest)
+        else -> watchPreloadController.findPrecachedVideoStream(manifest, preferredHeight)
     }
 
     private fun resolveDurationMs(manifest: EngineStreamManifest): Long {
@@ -3237,40 +3215,15 @@ class KtuberMedia3Engine internal constructor(
             }.getOrDefault(false)
         }
 
-        internal fun resolveColdFastStartCapHeight(
-            manifest: EngineStreamManifest,
-            isUnmeteredWifi: Boolean,
-            profile: HardwareCodecProfile,
-        ): Int {
-            if (manifest.isLive || manifest.videoStreams.isEmpty()) return 0
-            val target = if (isUnmeteredWifi) COLD_FAST_START_WIFI_MAX_HEIGHT else COLD_FAST_START_METERED_MAX_HEIGHT
-            return if (eligibleStartupVideos(manifest, profile).any {
-                    HardwareCodecSelector.effectiveResolutionTier(it) in 1..target
-                }) target else 0
-        }
-
-        private fun eligibleStartupVideos(
-            manifest: EngineStreamManifest,
-            profile: HardwareCodecProfile,
-        ): List<EngineStreamFormat> {
-            val candidates = if (InMemoryDashBuilder.hasDashCandidates(manifest)) {
-                manifest.videoStreams.filter(ShortsPreloadController::hasValidDashRanges)
-            } else {
-                manifest.videoStreams
-            }
-            return InMemoryDashBuilder.filterEligibleVideoStreams(candidates, profile)
-        }
-
-        /** Builds explicit quality, cached startup, cold Auto, or unconstrained Auto parameters. */
+        /** Startup can steer MIME/group preference, but only user quality can constrain the ladder. */
         internal fun buildVideoParametersBuilder(
             currentParams: androidx.media3.common.TrackSelectionParameters,
             manifest: EngineStreamManifest?,
             maxHeight: Int,
-            precachedShortsVideo: EngineStreamFormat?,
             codecSelector: HardwareCodecSelector,
             forceHighestBitrate: Boolean = maxHeight > 0,
             profile: HardwareCodecProfile = codecSelector.getProfile(),
-            coldFastStartMaxHeight: Int = 0,
+            startupCandidate: EngineStreamFormat? = null,
         ): androidx.media3.common.TrackSelectionParameters.Builder {
             val builder = currentParams.buildUpon()
                 .clearViewportSizeConstraints()
@@ -3278,78 +3231,25 @@ class KtuberMedia3Engine internal constructor(
                 .setMinVideoSize(0, 0)
                 .setMinVideoFrameRate(0)
                 .setMaxVideoFrameRate(Int.MAX_VALUE)
-            val eligibleVideos = manifest?.videoStreams
-                ?.let { InMemoryDashBuilder.filterEligibleVideoStreams(it, profile) }
-                .orEmpty()
-            val isPortraitVideo = eligibleVideos.isNotEmpty() && eligibleVideos.any(HardwareCodecSelector::isPortrait)
-
-            if (maxHeight > 0 && precachedShortsVideo == null) {
-                val mimes = codecSelector.preferredVideoMimeTypesForStreams(eligibleVideos, maxHeight, profile)
-                builder.setPreferredVideoMimeTypes(*mimes)
-                if (isPortraitVideo) {
+            val eligibleVideos = manifest?.videoStreams?.let { streams ->
+                val candidates = if (InMemoryDashBuilder.hasDashCandidates(manifest)) {
+                    streams.filter(InMemoryDashBuilder::hasValidDashRanges)
+                } else streams
+                InMemoryDashBuilder(codecSelector).rankVideoStreams(candidates, maxHeight, profile)
+            }.orEmpty()
+            if (maxHeight > 0) {
+                if (eligibleVideos.any(HardwareCodecSelector::isPortrait)) {
                     builder.setMaxVideoSize(maxHeight, Int.MAX_VALUE)
                 } else {
                     builder.setMaxVideoSize(Int.MAX_VALUE, maxHeight)
                 }
-                builder.setForceHighestSupportedBitrate(forceHighestBitrate)
-            } else if (precachedShortsVideo != null) {
-                val precachedFamily = HardwareCodecSelector.classifyCodec(
-                    precachedShortsVideo.codecs,
-                    precachedShortsVideo.mimeType,
-                )
-                val precachedMime = HardwareCodecSelector.familyToMimeType(precachedFamily)
-                val baseMimes = codecSelector.preferredVideoMimeTypes(0, profile).toList()
-                val orderedMimes = if (precachedMime != null) {
-                    (listOf(precachedMime) + baseMimes).distinct().toTypedArray()
-                } else {
-                    baseMimes.toTypedArray()
-                }
-                builder.setPreferredVideoMimeTypes(*orderedMimes)
-                val pw = precachedShortsVideo.width?.takeIf { it > 0 }
-                val ph = precachedShortsVideo.height?.takeIf { it > 0 }
-                if (pw != null && ph != null) {
-                    builder.setMinVideoSize(pw, ph)
-                    builder.setMaxVideoSize(pw, ph)
-                }
-                val pf = precachedShortsVideo.fps?.takeIf { it > 0 }
-                if (pf != null && pf <= 45) {
-                    // Prevent a non-cached 60fps variant at the same resolution from stealing
-                    // the 30fps SimpleCache Segment-0 hit before first-frame unpin.
-                    builder.setMaxVideoFrameRate(pf + 1)
-                } else if (pf != null && pf > 45) {
-                    // Prevent a non-cached 30fps variant at the same resolution from stealing
-                    // a cached 60fps stream before first-frame unpin (cleared back to 0 on unpin).
-                    builder.setMinVideoFrameRate((pf - 2).coerceAtLeast(1))
-                }
-                builder.setForceHighestSupportedBitrate(false)
-            } else {
-                val coldEligible = if (maxHeight == 0 && coldFastStartMaxHeight > 0 &&
-                    manifest != null && !manifest.isLive
-                ) {
-                    eligibleStartupVideos(manifest, profile).filter {
-                        HardwareCodecSelector.effectiveResolutionTier(it) in 1..coldFastStartMaxHeight
-                    }
-                } else {
-                    emptyList()
-                }
-                if (coldEligible.isNotEmpty()) {
-                    builder.setPreferredVideoMimeTypes(
-                        *codecSelector.preferredVideoMimeTypesForStreams(coldEligible, coldFastStartMaxHeight, profile),
-                    )
-                    if (coldEligible.any(HardwareCodecSelector::isPortrait)) {
-                        builder.setMaxVideoSize(coldFastStartMaxHeight, Int.MAX_VALUE)
-                    } else {
-                        builder.setMaxVideoSize(Int.MAX_VALUE, coldFastStartMaxHeight)
-                    }
-                    if (coldEligible.any { it.fps == null || it.fps <= COLD_FAST_START_MAX_FPS }) {
-                        builder.setMaxVideoFrameRate(COLD_FAST_START_MAX_FPS)
-                    }
-                } else {
-                    builder.setPreferredVideoMimeTypes(*codecSelector.preferredVideoMimeTypes(0, profile))
-                }
-                builder.setForceHighestSupportedBitrate(false)
             }
-            return builder
+            val baseMimes = codecSelector.preferredVideoMimeTypesForStreams(eligibleVideos, maxHeight, profile)
+            val startupMime = startupCandidate?.let {
+                HardwareCodecSelector.familyToMimeType(HardwareCodecSelector.classifyCodec(it.codecs, it.mimeType))
+            }
+            val mimes = (listOfNotNull(startupMime) + baseMimes).distinct().toTypedArray()
+            return builder.setPreferredVideoMimeTypes(*mimes).setForceHighestSupportedBitrate(forceHighestBitrate)
         }
     }
 }

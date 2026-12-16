@@ -4,12 +4,16 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -150,6 +154,69 @@ class ManifestCacheTest {
             assertEquals("CALL_1", first.clientUsed)
             watchResults.forEach { assertSame(first, it) }
             assertEquals("ANDROID_VR_1_65_10", shortsResult.clientUsed)
+        } finally {
+            flightScope.cancel()
+        }
+    }
+
+    @Test
+    fun lastCancelledWaiterAbortsFlightAndAllowsNewFetch() = runBlocking {
+        val cache = ManifestCache(clockMs = { 0L })
+        val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        try {
+            withTimeout(5_000) {
+                val first = async {
+                    cache.getOrFetch("orphan", PlaybackRole.WATCH, false, flightScope) {
+                        try {
+                            started.complete(Unit)
+                            awaitCancellation()
+                        } finally {
+                            cancelled.complete(Unit)
+                        }
+                    }
+                }
+                started.await()
+                val second = async(start = CoroutineStart.UNDISPATCHED) {
+                    cache.getOrFetch("orphan", PlaybackRole.WATCH, false, flightScope) { error("Not coalesced") }
+                }
+                first.cancelAndJoin()
+                second.cancelAndJoin()
+                cancelled.await()
+                assertNull(cache.get("orphan", PlaybackRole.WATCH))
+                val fresh = fakeManifest("orphan", 60_000L)
+                assertSame(fresh, cache.getOrFetch("orphan", PlaybackRole.WATCH, false, flightScope) { fresh })
+            }
+        } finally {
+            flightScope.cancel()
+        }
+    }
+
+    @Test
+    fun cancellingOneConsumerDoesNotAbortJoinedFlight() = runBlocking {
+        val cache = ManifestCache(clockMs = { 0L })
+        val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val started = CompletableDeferred<Unit>()
+        val result = CompletableDeferred<EngineStreamManifest>()
+        try {
+            withTimeout(5_000) {
+                val first = async {
+                    cache.getOrFetch("joined", PlaybackRole.WATCH, false, flightScope) {
+                        started.complete(Unit)
+                        result.await()
+                    }
+                }
+                started.await()
+                val second = async(start = CoroutineStart.UNDISPATCHED) {
+                    cache.getOrFetch("joined", PlaybackRole.WATCH, false, flightScope) { error("Not coalesced") }
+                }
+                first.cancelAndJoin()
+                val manifest = fakeManifest("joined", 60_000L)
+                result.complete(manifest)
+                assertSame(manifest, second.await())
+                assertSame(manifest, cache.get("joined", PlaybackRole.WATCH))
+            }
         } finally {
             flightScope.cancel()
         }

@@ -20,7 +20,6 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.test.core.app.ApplicationProvider
@@ -310,7 +309,8 @@ class MediaEngineCacheAndTrackSelectionTest {
     fun `DefaultTrackSelector picks 2160p VP9 when AV1 stops at 1080p, 2160p AV1 when both have 4K, and handles portrait Shorts`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context).build()
-        val trackSelector = DefaultTrackSelector(context, AdaptiveTrackSelection.Factory())
+        val startupFactory = StartupAdaptiveTrackSelection.Factory()
+        val trackSelector = DefaultTrackSelector(context, startupFactory)
         trackSelector.init({}, bandwidthMeter)
 
         val videoRendererCaps = object : RendererCapabilities {
@@ -349,11 +349,15 @@ class MediaEngineCacheAndTrackSelectionTest {
                 .map { set -> TrackGroup(*set.representations.map { it.format }.toTypedArray()) }
             val trackGroupArray = TrackGroupArray(*videoGroups.toTypedArray())
 
+            startupFactory.hint = StartupAdaptiveTrackSelection.Hint(
+                preferredStartupFormatId = precachedShorts?.let(InMemoryDashBuilder::buildVideoFormatId),
+                enabled = precachedShorts != null,
+            )
             val params = KtuberMedia3Engine.buildVideoParametersBuilder(
                 currentParams = currentParams,
                 manifest = manifest,
                 maxHeight = maxHeight,
-                precachedShortsVideo = precachedShorts,
+                startupCandidate = precachedShorts,
                 codecSelector = flagshipSelector,
             ).build()
             trackSelector.setParameters(params)
@@ -405,7 +409,7 @@ class MediaEngineCacheAndTrackSelectionTest {
         assertEquals(1080, pickedPortrait1080.width)
         assertEquals(1920, pickedPortrait1080.height)
 
-        // Precached Shorts Auto mode MUST lock onto precached 720x1280 (100% SimpleCache hit).
+        // Precached Shorts Auto mode starts at 720x1280 without locking the adaptive group.
         val pickedPrecachedShort = selectSingleVideoFormat(
             manifest = portraitManifest,
             maxHeight = 0,
@@ -414,7 +418,7 @@ class MediaEngineCacheAndTrackSelectionTest {
         assertEquals(720, pickedPrecachedShort.width)
         assertEquals(1280, pickedPrecachedShort.height)
 
-        // Switching from precached Short (720x1280) down to 480p MUST clear minVideoSize and pick 480x854!
+        // An explicit 480p selection still picks 480x854.
         val pickedDowngraded480 = selectSingleVideoFormat(
             manifest = portraitManifest,
             maxHeight = 480,
@@ -488,9 +492,10 @@ class MediaEngineCacheAndTrackSelectionTest {
             val headerBytes = (short720.indexRange!!.end + 1).toInt()
             cacheHead(manifest.videoId, headerBytes)
             assertNull("A cached index is not a cached media head", controller.findPrecachedVideoStream(manifest))
-            cacheHead(manifest.videoId, headerBytes + 64 * 1024 - 1)
+            val mediaBytes = 281_250 // 1.5 Mbps for 1.5 seconds
+            cacheHead(manifest.videoId, headerBytes + mediaBytes - 1)
             assertNull(controller.findPrecachedVideoStream(manifest))
-            cacheHead(manifest.videoId, headerBytes + 64 * 1024)
+            cacheHead(manifest.videoId, headerBytes + mediaBytes)
             assertEquals(247, controller.findPrecachedVideoStream(manifest)?.itag)
 
             val smallLength = headerBytes + 300

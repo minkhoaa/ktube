@@ -5,6 +5,8 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -19,10 +21,11 @@ internal class ManifestCache(
 ) {
     data class CacheKey(val videoId: String, val role: PlaybackRole)
 
-    private data class InFlightEntry(
-        val generation: Long,
-        val deferred: CompletableDeferred<EngineStreamManifest>,
-    )
+    private class InFlightEntry(val generation: Long) {
+        val deferred = CompletableDeferred<EngineStreamManifest>()
+        lateinit var job: Job
+        var waiterCount = 0 // guarded by lock
+    }
 
     private val lock = Any()
     private val generation = AtomicLong(0L)
@@ -121,67 +124,71 @@ internal class ManifestCache(
         flightScope: CoroutineScope,
         fetcher: suspend () -> EngineStreamManifest,
     ): EngineStreamManifest? {
-        val deferredToAwait: CompletableDeferred<EngineStreamManifest>
-        var shouldLaunch = false
-        val fetchGen: Long
-
-        synchronized(lock) {
-            fetchGen = generation.get()
-            val now = clockMs()
+        val entry = synchronized(lock) {
+            val fetchGen = generation.get()
             val cached = lru[key]
-            if (!forceRefresh && cached != null && now < cached.expiresAtMs) return cached
+            if (!forceRefresh && cached != null && clockMs() < cached.expiresAtMs) return cached
             lru.remove(key)
             val existing = inFlight[key]
-            if (!forceRefresh && existing != null && existing.generation == fetchGen) {
-                deferredToAwait = existing.deferred
+            val flight = if (!forceRefresh && existing != null && existing.generation == fetchGen) {
+                existing
             } else {
-                deferredToAwait = CompletableDeferred()
-                inFlight[key] = InFlightEntry(fetchGen, deferredToAwait)
-                shouldLaunch = true
-            }
-        }
-
-        if (shouldLaunch) {
-            val job = flightScope.launch {
-                try {
-                    val manifest = fetcher()
-                    synchronized(lock) {
-                        // Guard against BOTH post-clearCache() stale results AND older fetches superseded
-                        // by a concurrent forceRefresh() for the same key.
-                        val isStillActiveFlight = inFlight[key]?.deferred === deferredToAwait
-                        if (isStillActiveFlight && generation.get() == fetchGen) {
-                            lru[key] = manifest
-                        }
-                        if (isStillActiveFlight) {
-                            inFlight.remove(key)
-                        }
-                    }
-                    deferredToAwait.complete(manifest)
-                } catch (t: Throwable) {
-                    synchronized(lock) {
-                        if (inFlight[key]?.deferred === deferredToAwait) {
-                            inFlight.remove(key)
-                        }
-                    }
-                    deferredToAwait.completeExceptionally(t)
+                InFlightEntry(fetchGen).also {
+                    inFlight[key] = it
+                    initializeFlight(key, it, flightScope, fetcher)
                 }
             }
-            job.invokeOnCompletion { cause ->
-                if (!deferredToAwait.isCompleted) {
-                    synchronized(lock) {
-                        if (inFlight[key]?.deferred === deferredToAwait) {
-                            inFlight.remove(key)
-                        }
-                    }
-                    deferredToAwait.completeExceptionally(
-                        cause ?: CancellationException("Manifest fetch scope cancelled"),
-                    )
-                }
-            }
+            flight.waiterCount++
+            flight
         }
 
-        val result = deferredToAwait.await()
-        return result.takeIf { generation.get() == fetchGen }
+        try {
+            entry.job.start()
+            val result = entry.deferred.await()
+            return result.takeIf { generation.get() == entry.generation }
+        } finally {
+            val orphaned = synchronized(lock) {
+                entry.waiterCount--
+                (entry.waiterCount == 0 && !entry.deferred.isCompleted).also { orphaned ->
+                    // A new caller must never join a flight we are about to cancel.
+                    if (orphaned && inFlight[key] === entry) inFlight.remove(key)
+                }
+            }
+            if (orphaned) entry.job.cancel()
+        }
+    }
+
+    private fun initializeFlight(
+        key: CacheKey,
+        entry: InFlightEntry,
+        scope: CoroutineScope,
+        fetcher: suspend () -> EngineStreamManifest,
+    ) {
+        entry.job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val manifest = fetcher()
+                synchronized(lock) {
+                    // A detached flight (network switch, force refresh or no consumers) cannot cache.
+                    if (inFlight[key] === entry) {
+                        lru[key] = manifest
+                        inFlight.remove(key)
+                    }
+                }
+                entry.deferred.complete(manifest)
+            } catch (t: Throwable) {
+                synchronized(lock) { if (inFlight[key] === entry) inFlight.remove(key) }
+                entry.deferred.completeExceptionally(t)
+            }
+        }
+        entry.job.invokeOnCompletion { cause ->
+            // Also handles cancellation before the lazy job ever ran.
+            if (!entry.deferred.isCompleted) {
+                synchronized(lock) { if (inFlight[key] === entry) inFlight.remove(key) }
+                entry.deferred.completeExceptionally(
+                    cause ?: CancellationException("Manifest fetch scope cancelled"),
+                )
+            }
+        }
     }
 
     companion object {

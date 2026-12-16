@@ -221,6 +221,8 @@ internal object InnerTubeParser {
             isVideo = isVideo,
             isAudio = isAudio,
             isProgressive = isProgressive,
+            audioChannels = obj.int("audioChannels")?.takeIf { it > 0 },
+            audioSampleRate = obj.int("audioSampleRate")?.takeIf { it > 0 },
         )
     }
 

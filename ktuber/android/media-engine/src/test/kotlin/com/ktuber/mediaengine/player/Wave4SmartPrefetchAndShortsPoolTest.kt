@@ -31,7 +31,6 @@ import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.RendererCapabilities
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.test.core.app.ApplicationProvider
@@ -51,10 +50,15 @@ import com.ktuber.mediaengine.potoken.PoTokenProvider
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -117,6 +121,8 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         private val recordedUris: MutableList<String>,
         private val onOpen: (String) -> Unit = {},
         private val resolveUri: (Uri) -> Uri = { it },
+        private val beforeRead: (Uri, Int) -> Unit = { _, _ -> },
+        private val maxReadBytes: Int = Int.MAX_VALUE,
     ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
         private var openedUri: Uri? = null
         private var activeBytes: ByteArray = ByteArray(0)
@@ -145,7 +151,8 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
             val rem = endExclusive - readPos
             if (rem <= 0) return C.RESULT_END_OF_INPUT
-            val n = minOf(length, rem)
+            beforeRead(checkNotNull(openedUri), readPos)
+            val n = minOf(length, rem, maxReadBytes)
             System.arraycopy(activeBytes, readPos, buffer, offset, n)
             readPos += n
             bytesTransferred(n)
@@ -437,13 +444,13 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 currentParams = TrackSelectionParameters.DEFAULT_WITHOUT_CONTEXT,
                 manifest = manifest1,
                 maxHeight = 1080,
-                precachedShortsVideo = explicitStartup,
+                startupCandidate = explicitStartup,
                 codecSelector = flagshipSelector,
                 forceHighestBitrate = false,
             ).build()
-            assertEquals(1080, pinned.minVideoHeight)
+            assertEquals(0, pinned.minVideoHeight)
             assertEquals(1080, pinned.maxVideoHeight)
-            assertEquals(31, pinned.maxVideoFrameRate)
+            assertEquals(Int.MAX_VALUE, pinned.maxVideoFrameRate)
             assertEquals(0L, simpleCache.getCachedBytes(InMemoryDashBuilder.buildCacheKey("liveVid001", sdr720p30), 0L, fullWindow))
         } finally {
             releasePrimaryOpen.countDown()
@@ -548,7 +555,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
     }
 
     @Test
-    fun `opening precached Watch video in Auto mode steers DefaultTrackSelector to cached 720p30 instead of 720p60 or 1080p and unpins after onRenderedFirstFrame`() = runBlocking {
+    fun `opening precached Watch video steers to cached 720p30 without changing parameters on first frame`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cacheDir = tempFolder.newFolder("cache_watch_steer")
         val mockHttpEngine = mock<UnifiedHttpEngine> {
@@ -560,11 +567,15 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         val v720p60 = makeVideoFormat(302, 1280, 720, "video/webm", "vp9", 2_400_000, fps = 60, qualityLabel = "720p60")
         val v1080p30 = makeVideoFormat(248, 1920, 1080, "video/webm", "vp9", 3_000_000, fps = 30, qualityLabel = "1080p")
         val v2160p30 = makeVideoFormat(313, 3840, 2160, "video/webm", "vp9", 14_000_000, fps = 30, qualityLabel = "2160p")
-        val audio = makeAudioFormat(140, "en.4", "en", isDefault = true)
+        val aac = makeAudioFormat(140, "vi.4", "vi", isDefault = true).copy(bitrate = 220_000)
+        val opus = makeAudioFormat(251, "vi.4", "vi", isDefault = true).copy(
+            mimeType = "audio/webm", codecs = "opus", audioChannels = 1, audioSampleRate = 48_000,
+        )
+        val opusLow = opus.copy(itag = 250, audioChannels = 2, audioSampleRate = null)
         val manifest = makeManifest(
             videoId = "watchSteer1",
             videos = listOf(v720p30, v720p60, v1080p30, v2160p30),
-            audios = listOf(audio),
+            audios = listOf(aac, opusLow, opus),
         ).copy(expiresAtMs = System.currentTimeMillis() + 3_600_000)
 
         val mockExtractor = mock<InnerTubeExtractor>()
@@ -589,7 +600,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             verify(mockExtractor, never()).getManifest("recentClip", PlaybackRole.WATCH, false)
             verify(mockExtractor, never()).getManifest("cacheMiss", PlaybackRole.WATCH, false)
             // Populate SimpleCache for itag 247 (720p30) using InMemoryDashBuilder.buildCacheKey.
-            val headBytes = ByteArray((v720p30.indexRange!!.end + 1 + 64 * 1024).toInt()) { it.toByte() }
+            val headBytes = ByteArray(386 * 1024) { it.toByte() }
             val cacheKey = InMemoryDashBuilder.buildCacheKey("watchSteer1", v720p30)
             val cacheDs = CacheDataSource.Factory()
                 .setCache(engine.simpleCache)
@@ -607,7 +618,9 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 null,
             ).cache()
 
-            // 1. Open in Auto mode -> MUST steer to exact cached 720p30 (1280x720, maxFrameRate <= 31)!
+            val cachedVideo = engine.watchPreloadController.findPrecachedVideoStream(manifest)
+            assertEquals(247, cachedVideo?.itag)
+            // Open in Auto mode without locking resolution or frame rate in the selector.
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -622,108 +635,89 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             verify(mockExtractor, never()).getCachedManifest("watchSteer1")
 
             val player = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN)!!
-            assertEquals(1280, player.trackSelectionParameters.minVideoWidth)
-            assertEquals(720, player.trackSelectionParameters.minVideoHeight)
-            assertEquals(1280, player.trackSelectionParameters.maxVideoWidth)
-            assertEquals(720, player.trackSelectionParameters.maxVideoHeight)
-            assertEquals(31, player.trackSelectionParameters.maxVideoFrameRate)
+            val beforeFrame = player.trackSelectionParameters
+            assertEquals(listOf(MimeTypes.AUDIO_OPUS), beforeFrame.preferredAudioMimeTypes)
+            assertEquals(251, engine.watchPreloadController.selectPreferredWatchAudio(manifest, true)?.itag)
+            assertEquals(251, engine.shortsPreloadController.selectPreferredShortsAudio(manifest, true)?.itag)
+            assertEquals(140, engine.watchPreloadController.selectPreferredWatchAudio(
+                manifest.copy(audioStreams = listOf(aac, opusLow)), true,
+            )?.itag)
+            assertEquals(0, beforeFrame.minVideoWidth)
+            assertEquals(0, beforeFrame.minVideoHeight)
+            assertEquals(Int.MAX_VALUE, beforeFrame.maxVideoWidth)
+            assertEquals(Int.MAX_VALUE, beforeFrame.maxVideoHeight)
+            assertEquals(Int.MAX_VALUE, beforeFrame.maxVideoFrameRate)
             verify(poTokenProvider, never()).refreshIfNeededAsync()
 
             // Verify real Media3 DefaultTrackSelector actually picks itag 247 (30fps), NOT itag 302 (60fps)!
             val bandwidthMeter = DefaultBandwidthMeter.Builder(context).build()
-            val trackSelector = DefaultTrackSelector(context, AdaptiveTrackSelection.Factory())
+            val startupFactory = StartupAdaptiveTrackSelection.Factory().apply {
+                hint = StartupAdaptiveTrackSelection.Hint(
+                    preferredStartupFormatId = cachedVideo?.let(InMemoryDashBuilder::buildVideoFormatId),
+                    coldFastStartMaxHeight = 720,
+                    enabled = true,
+                )
+            }
+            val trackSelector = DefaultTrackSelector(context, startupFactory)
             trackSelector.init({}, bandwidthMeter)
             val dash = InMemoryDashBuilder(flagshipSelector).build(manifest, 0, true, flagshipProfile)!!
-            val videoGroups = dash.getPeriod(0).adaptationSets
-                .filter { it.type == C.TRACK_TYPE_VIDEO }
-                .map { set -> TrackGroup(*set.representations.map { it.format }.toTypedArray()) }
-            val rendererCaps = object : RendererCapabilities {
-                override fun getName(): String = "TestVideo"
-                override fun getTrackType(): Int = C.TRACK_TYPE_VIDEO
-                override fun supportsFormat(format: Format): Int = RendererCapabilities.create(
-                    C.FORMAT_HANDLED,
-                    RendererCapabilities.ADAPTIVE_SEAMLESS,
-                    RendererCapabilities.TUNNELING_NOT_SUPPORTED,
-                    RendererCapabilities.HARDWARE_ACCELERATION_SUPPORTED,
-                    RendererCapabilities.DECODER_SUPPORT_PRIMARY,
-                )
+            val groups = dash.getPeriod(0).adaptationSets.map { set ->
+                TrackGroup(*set.representations.map { it.format }.toTypedArray())
+            }
+            val audioFormats = groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+                .flatMap { group -> (0 until group.length).map(group::getFormat) }.associateBy { it.id }
+            assertEquals(2, audioFormats.getValue("vi.4#140").channelCount)
+            assertEquals(44_100, audioFormats.getValue("vi.4#140").sampleRate)
+            assertEquals(48_000, audioFormats.getValue("vi.4#250").sampleRate)
+            fun rendererCaps(type: Int) = object : RendererCapabilities {
+                override fun getName(): String = "Test-$type"
+                override fun getTrackType(): Int = type
+                override fun supportsFormat(format: Format): Int = if (MimeTypes.getTrackType(format.sampleMimeType) == type) {
+                    RendererCapabilities.create(
+                        C.FORMAT_HANDLED,
+                        RendererCapabilities.ADAPTIVE_SEAMLESS,
+                        RendererCapabilities.TUNNELING_NOT_SUPPORTED,
+                        RendererCapabilities.HARDWARE_ACCELERATION_SUPPORTED,
+                        RendererCapabilities.DECODER_SUPPORT_PRIMARY,
+                    )
+                } else RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE)
 
                 override fun supportsMixedMimeTypeAdaptation(): Int = RendererCapabilities.ADAPTIVE_NOT_SUPPORTED
             }
             trackSelector.setParameters(player.trackSelectionParameters)
-            val sel = trackSelector.selectTracks(
-                arrayOf(rendererCaps),
-                TrackGroupArray(*videoGroups.toTypedArray()),
+            val selections = trackSelector.selectTracks(
+                arrayOf(rendererCaps(C.TRACK_TYPE_VIDEO), rendererCaps(C.TRACK_TYPE_AUDIO)),
+                TrackGroupArray(*groups.toTypedArray()),
                 MediaSource.MediaPeriodId(0),
                 Timeline.EMPTY,
-            ).selections[0]!!
-            assertEquals("Must select cached itag 247 (720p30), not uncached 720p60/1080p", "247", sel.selectedFormat.id)
+            ).selections
+            assertEquals("247", selections[0]!!.selectedFormat.id)
+            assertEquals(4, selections[0]!!.length())
+            val selectedAudio = selections[1]!!.selectedFormat
+            assertEquals("vi.4#251", selectedAudio.id)
+            assertEquals(1, selectedAudio.channelCount)
+            assertEquals(48_000, selectedAudio.sampleRate)
             trackSelector.release()
 
-            // 2. Fire onRenderedFirstFrame -> MUST unpin size AND frameRate immediately so ABR upgrades to 1080p/4K!
+            // The first frame must not invalidate the selector or recreate the sample stream.
             player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             verify(poTokenProvider).refreshIfNeededAsync()
-
-            assertEquals(0, player.trackSelectionParameters.minVideoWidth)
-            assertEquals(0, player.trackSelectionParameters.minVideoHeight)
-            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoWidth)
-            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoHeight)
-            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoFrameRate)
-            assertFalse(player.trackSelectionParameters.forceHighestSupportedBitrate)
+            assertSame(beforeFrame, player.trackSelectionParameters)
 
             engine.playVideo(PlayVideoRequest("main", "watchSteer1", autoPlay = false, startPositionMs = 15_500L))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(0, player.trackSelectionParameters.minVideoWidth)
-            assertEquals(0, player.trackSelectionParameters.minVideoHeight)
-            assertEquals(720, player.trackSelectionParameters.maxVideoHeight)
-            assertEquals(35, player.trackSelectionParameters.maxVideoFrameRate)
+            assertSame(player, engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN))
+            val coldParameters = player.trackSelectionParameters
+            assertEquals(Int.MAX_VALUE, coldParameters.maxVideoHeight)
+            assertEquals(Int.MAX_VALUE, coldParameters.maxVideoFrameRate)
             player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoHeight)
-            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoFrameRate)
+            assertSame(coldParameters, player.trackSelectionParameters)
         } finally {
             engine.releaseAll()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
-    }
-
-    @Test
-    fun `cold Auto prefers low fps within the network cap and leaves high-only ladders alone`() {
-        val p480 = makeVideoFormat(244, 854, 480, "video/webm", "vp9", 650_000)
-        val p720 = makeVideoFormat(302, 1280, 720, "video/webm", "vp9", 2_200_000, fps = 60)
-        val p1080 = makeVideoFormat(248, 1920, 1080, "video/webm", "vp9", 3_000_000)
-        val manifest = makeManifest("coldAuto", listOf(p480, p720, p1080))
-        fun cap(source: EngineStreamManifest, wifi: Boolean) =
-            KtuberMedia3Engine.resolveColdFastStartCapHeight(source, wifi, flagshipProfile)
-        fun parameters(source: EngineStreamManifest, startupCap: Int) = KtuberMedia3Engine.buildVideoParametersBuilder(
-            currentParams = TrackSelectionParameters.DEFAULT_WITHOUT_CONTEXT,
-            manifest = source,
-            maxHeight = 0,
-            precachedShortsVideo = null,
-            codecSelector = flagshipSelector,
-            coldFastStartMaxHeight = startupCap,
-        ).build()
-
-        val wifi = parameters(manifest, cap(manifest, true))
-        assertEquals(720, wifi.maxVideoHeight)
-        assertEquals(Int.MAX_VALUE, wifi.maxVideoWidth)
-        assertEquals(35, wifi.maxVideoFrameRate)
-        assertFalse(wifi.forceHighestSupportedBitrate)
-        assertEquals(480, parameters(manifest, cap(manifest, false)).maxVideoHeight)
-
-        val portrait60 = manifest.copy(videoStreams = listOf(p720.copy(width = 720, height = 1280)))
-        val portrait = parameters(portrait60, cap(portrait60, true))
-        assertEquals(720, portrait.maxVideoWidth)
-        assertEquals(Int.MAX_VALUE, portrait.maxVideoHeight)
-        assertEquals(Int.MAX_VALUE, portrait.maxVideoFrameRate)
-        assertEquals(0, cap(portrait60, false))
-
-        val highOnlyDash = manifest.copy(videoStreams = listOf(p480.copy(indexRange = null), p1080))
-        assertEquals(0, cap(highOnlyDash, true))
-        assertEquals(Int.MAX_VALUE, parameters(highOnlyDash, 720).maxVideoHeight)
-        assertEquals(0, cap(manifest.copy(isLive = true), true))
-        assertEquals(0, cap(manifest.copy(videoStreams = emptyList()), true))
     }
 
     // =========================================================================
@@ -1331,6 +1325,100 @@ class Wave4SmartPrefetchAndShortsPoolTest {
     }
 
     @Test
+    fun `Watch handoff lets the same primary video commit the full head`() = runBlocking {
+        checkWatchHandoff(secondary = false, sameVideo = true, timeout = false)
+    }
+
+    @Test
+    fun `Watch handoff cancels a timed out secondary writer and waits for its partial commit`() = runBlocking {
+        checkWatchHandoff(secondary = true, sameVideo = true, timeout = true)
+    }
+
+    @Test
+    fun `Watch handoff cancels a different video without waiting on its hole`() = runBlocking {
+        checkWatchHandoff(secondary = false, sameVideo = false, timeout = false)
+    }
+
+    private suspend fun checkWatchHandoff(secondary: Boolean, sameVideo: Boolean, timeout: Boolean) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = SimpleCache(tempFolder.newFolder(), LeastRecentlyUsedCacheEvictor(8L shl 20), StandaloneDatabaseProvider(context))
+        val first = makeVideoFormat(247, 1280, 720, "video/webm", "vp9", 500_000)
+        val second = first.copy(itag = 248, url = first.url.replace("itag=247", "itag=248"))
+        val activeVideo = if (secondary) second else first
+        val activeId = if (secondary) "second" else "first"
+        val cacheKey = InMemoryDashBuilder.buildCacheKey(activeId, activeVideo)
+        val partial = 64 * 1024
+        val payload = ByteArray(1024 * 1024)
+        val writerHasPartial = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        val blocked = AtomicBoolean(false)
+        val httpFactory = object : HttpDataSource.Factory {
+            override fun createDataSource(): HttpDataSource = FakeRangeHttpDataSource(
+                mediaBytesByItag = mapOf(first.itag to payload, second.itag to payload),
+                recordedUris = CopyOnWriteArrayList(),
+                beforeRead = { uri, position ->
+                    if (uri.getQueryParameter("itag") == activeVideo.itag.toString() && position >= partial &&
+                        blocked.compareAndSet(false, true)
+                    ) {
+                        writerHasPartial.countDown()
+                        check(releaseRead.await(5, TimeUnit.SECONDS))
+                    }
+                },
+                maxReadBytes = partial,
+            )
+            override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory = this
+        }
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("first", PlaybackRole.WATCH, false)).thenReturn(makeManifest("first", listOf(first)))
+        whenever(extractor.getManifest("second", PlaybackRole.WATCH, false)).thenReturn(makeManifest("second", listOf(second)))
+        val controller = WatchPreloadController(
+            context, extractor, mock { on { getMedia3DataSourceFactory(any()) } doReturn httpFactory },
+            mock(), cache, flagshipSelector, isUnmeteredWifiProvider = { true },
+        )
+        fun cachedBytes() = cache.getCachedBytes(cacheKey, 0, payload.size.toLong())
+        try {
+            assertTrue(controller.prefetchWatch(if (secondary) listOf("first", "second") else listOf("first")))
+            assertTrue(writerHasPartial.await(5, TimeUnit.SECONDS))
+            assertEquals(0L, cachedBytes())
+            val generation = controller.currentGeneration()
+            coroutineScope {
+                val handoff = async(start = CoroutineStart.UNDISPATCHED) {
+                    controller.handoffOrCancelForPlayback(
+                        if (sameVideo) activeId else "different",
+                        maxWaitMs = if (timeout) 20 else 2_000,
+                    )
+                }
+                if (!sameVideo) {
+                    assertTrue(handoff.isCompleted)
+                    assertTrue(controller.currentGeneration() > generation)
+                    assertEquals(0L, cachedBytes())
+                } else if (timeout) {
+                    withTimeout(2_000) {
+                        while (controller.currentGeneration() == generation) delay(1)
+                    }
+                    assertFalse(handoff.isCompleted)
+                } else {
+                    assertFalse(handoff.isCompleted)
+                    assertEquals(generation, controller.currentGeneration())
+                }
+                releaseRead.countDown()
+                handoff.await()
+            }
+            val fullBudget = if (secondary) 384L * 1024 else WatchPreloadController.computeVideoPrecacheBytes(activeVideo)
+            if (sameVideo && !timeout) {
+                assertEquals(fullBudget, cachedBytes())
+            } else {
+                if (!sameVideo) awaitCondition(2_000) { cachedBytes() > 0 }
+                assertTrue(cachedBytes() in partial.toLong() until fullBudget)
+            }
+        } finally {
+            releaseRead.countDown()
+            controller.release()
+            cache.release()
+        }
+    }
+
+    @Test
     fun `ShortsPreloadController treats missing fps with 720p60 label as high-fps, ignores non-DASH ranges in findPrecachedVideoStream, and isolates audio IO error`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cacheDir = tempFolder.newFolder("cache_shorts_edge_cases")
@@ -1416,29 +1504,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(expectedVideoBytes, simpleCache.getCachedBytes(videoKey, 0L, expectedVideoBytes))
             assertEquals(244, controller.findPrecachedVideoStream(manifest)?.itag)
 
-            // 4. Cached 60fps stream steers minVideoFrameRate >= 58 and unpins back to 0!
-            val defaultParams = DefaultTrackSelector.Parameters.Builder(context).build()
-            val v60 = makeVideoFormat(302, 1280, 720, "video/webm", "vp9", 2_400_000, fps = 60, qualityLabel = "720p60")
-            val pinned60 = KtuberMedia3Engine.buildVideoParametersBuilder(
-                currentParams = defaultParams,
-                manifest = manifest,
-                maxHeight = 0,
-                precachedShortsVideo = v60,
-                codecSelector = flagshipSelector,
-                profile = flagshipProfile,
-            ).build()
-            assertEquals(58, pinned60.minVideoFrameRate)
-            assertEquals(Int.MAX_VALUE, pinned60.maxVideoFrameRate)
-            val unpinned = KtuberMedia3Engine.buildVideoParametersBuilder(
-                currentParams = pinned60,
-                manifest = manifest,
-                maxHeight = 0,
-                precachedShortsVideo = null,
-                codecSelector = flagshipSelector,
-                profile = flagshipProfile,
-            ).build()
-            assertEquals(0, unpinned.minVideoFrameRate)
-            assertEquals(Int.MAX_VALUE, unpinned.maxVideoFrameRate)
         } finally {
             controller.release()
             simpleCache.release()

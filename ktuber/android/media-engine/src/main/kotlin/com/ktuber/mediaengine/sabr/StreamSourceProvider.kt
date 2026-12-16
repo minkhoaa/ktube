@@ -34,6 +34,13 @@ interface StreamSourceProvider {
 /** Fail fast on expired URLs so the engine can refresh the manifest immediately. */
 @OptIn(UnstableApi::class)
 internal object KtuberLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getFallbackSelectionFor(
+        fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
+        loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
+    ): LoadErrorHandlingPolicy.FallbackSelection? =
+        if (isExpiredUrl(loadErrorInfo.exception)) null
+        else super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
+
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         if (isExpiredUrl(loadErrorInfo.exception)) {
             return C.TIME_UNSET

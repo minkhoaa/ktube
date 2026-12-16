@@ -69,7 +69,7 @@ class HlsAndProgressiveStreamSourceProvider(
         val validAudios = manifest.audioStreams.filter { it.url.isNotBlank() }
         if (validVideos.isNotEmpty() && validAudios.isNotEmpty()) {
             val bestVideo = pickFallbackVideo(validVideos, preferredQualityHeightProvider())
-            val bestAudio = pickFallbackAudio(validAudios, preferVietnameseAudioProvider())
+            val bestAudio = InMemoryDashBuilder.selectPreferredAudio(manifest, preferVietnameseAudioProvider())
             if (bestVideo != null && bestAudio != null) {
                 val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory)
                     .setLoadErrorHandlingPolicy(KtuberLoadErrorHandlingPolicy)
@@ -143,17 +143,6 @@ class HlsAndProgressiveStreamSourceProvider(
         // Prefer <= 1080p for fast progressive-range start.
         return ranked.firstOrNull { HardwareCodecSelector.effectiveResolutionTier(it) in 480..1080 }
             ?: ranked.firstOrNull()
-    }
-
-    private fun pickFallbackAudio(
-        audios: List<EngineStreamFormat>,
-        preferVietnamese: Boolean,
-    ): EngineStreamFormat? {
-        return audios.sortedWith(
-            compareByDescending<EngineStreamFormat> {
-                InMemoryDashBuilder.audioPreferenceScore(it, preferVietnamese)
-            }.thenByDescending { it.averageBitrate ?: it.bitrate },
-        ).firstOrNull()
     }
 
     private fun buildMediaItem(videoId: String, stream: EngineStreamFormat): MediaItem {

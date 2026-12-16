@@ -61,7 +61,10 @@ class InnerTubeExtractor(
                 Log.i(TAG, "Network changed ($previous -> $handle); clearing IP-bound manifest cache")
                 activeTransportMask.set(UNSET_MASK)
                 activeIpFingerprint.set(null)
-                clearCache()
+                clearNetworkCaches()
+            } else if (previous == UNSET_HANDLE) {
+                // A probe attempted before connectivity was available should not be deduplicated.
+                httpEngine.resetPrewarmRateLimiter()
             }
         }
 
@@ -74,7 +77,7 @@ class InnerTubeExtractor(
             val prevMask = activeTransportMask.getAndSet(mask)
             if (prevMask != UNSET_MASK && prevMask != mask) {
                 Log.i(TAG, "Transport capabilities changed ($prevMask -> $mask); clearing manifest cache")
-                clearCache()
+                clearNetworkCaches()
             }
         }
 
@@ -88,7 +91,7 @@ class InnerTubeExtractor(
             val prev = activeIpFingerprint.getAndSet(addresses)
             if (prev != null && prev != addresses) {
                 Log.i(TAG, "Active network IP addresses changed; clearing IP-bound manifest cache")
-                clearCache()
+                clearNetworkCaches()
             }
         }
 
@@ -96,7 +99,7 @@ class InnerTubeExtractor(
             if (activeNetworkHandle.compareAndSet(network.networkHandle, UNSET_HANDLE)) {
                 activeTransportMask.set(UNSET_MASK)
                 activeIpFingerprint.set(null)
-                clearCache()
+                clearNetworkCaches()
             }
         }
     }
@@ -169,6 +172,11 @@ class InnerTubeExtractor(
 
     fun clearCache() {
         cache.clear()
+    }
+
+    private fun clearNetworkCaches() {
+        httpEngine.resetPrewarmRateLimiter()
+        clearCache()
     }
 
     fun release() {

@@ -504,6 +504,11 @@ class MediaEngineRedTeamFixesTest {
         val info403 = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(loadEvent, mediaLoad, ex403, 1)
         val ex503 = HttpDataSource.InvalidResponseCodeException(503, "Service Unavailable", null, emptyMap(), spec, ByteArray(0))
         val info503 = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(loadEvent, mediaLoad, ex503, 1)
+        val info410 = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(loadEvent, mediaLoad, ex410, 1)
+        val fallbacks = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FallbackOptions(2, 0, 5, 0)
+        assertNull(KtuberLoadErrorHandlingPolicy.getFallbackSelectionFor(fallbacks, info403))
+        assertNull(KtuberLoadErrorHandlingPolicy.getFallbackSelectionFor(fallbacks, info410))
+        assertNotNull(KtuberLoadErrorHandlingPolicy.getFallbackSelectionFor(fallbacks, info503))
         assertEquals(
             "HTTP 403 must fail fast (TIME_UNSET) into single-shot manifest refresh",
             C.TIME_UNSET,
@@ -1031,8 +1036,8 @@ class MediaEngineRedTeamFixesTest {
         )
 
         try {
-            // Include the header and enough media for playVideo to pin to 720x1280.
-            val headBytes = ByteArray(70 * 1024) { it.toByte() }
+            // Include the header and a bitrate-sized media head for the startup hint.
+            val headBytes = ByteArray(386 * 1024) { it.toByte() }
             val cacheKey = InMemoryDashBuilder.buildCacheKey("shortUnpin1", short720)
             val cacheDs = CacheDataSource.Factory()
                 .setCache(engine.simpleCache)
@@ -1062,21 +1067,17 @@ class MediaEngineRedTeamFixesTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             val player = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS)!!
-            // Before first frame: precache-pinned to exact 720x1280 for 100% SimpleCache hit!
-            assertEquals(720, player.trackSelectionParameters.minVideoWidth)
-            assertEquals(1280, player.trackSelectionParameters.minVideoHeight)
-            assertEquals(720, player.trackSelectionParameters.maxVideoWidth)
-            assertEquals(1280, player.trackSelectionParameters.maxVideoHeight)
+            assertEquals(247, engine.shortsPreloadController.findPrecachedVideoStream(shortsManifest)?.itag)
+            val startupParameters = player.trackSelectionParameters
+            assertEquals(0, startupParameters.minVideoWidth)
+            assertEquals(Int.MAX_VALUE, startupParameters.maxVideoWidth)
+            assertEquals(Int.MAX_VALUE, startupParameters.maxVideoHeight)
 
             // Fire onRenderedFirstFrame via real ExoPlayer AnalyticsCollector!
             player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // After first frame: hard size lock MUST be released for normal ABR!
-            assertEquals(0, player.trackSelectionParameters.minVideoWidth)
-            assertEquals(0, player.trackSelectionParameters.minVideoHeight)
-            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoWidth)
-            assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoHeight)
+            assertTrue(startupParameters === player.trackSelectionParameters)
             assertFalse(player.trackSelectionParameters.forceHighestSupportedBitrate)
             assertEquals(true, engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_SHORTS)?.get("isFirstFrameRendered"))
 
@@ -1096,7 +1097,7 @@ class MediaEngineRedTeamFixesTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             assertEquals(
-                "User-selected portrait 480p width cap must NOT be overwritten by first-frame unpin",
+                "User-selected portrait 480p width cap must survive the first-frame callback",
                 480,
                 player.trackSelectionParameters.maxVideoWidth,
             )
@@ -1384,7 +1385,6 @@ class MediaEngineRedTeamFixesTest {
                 currentParams = trackSelector.parameters,
                 manifest = manifest,
                 maxHeight = 2160,
-                precachedShortsVideo = null,
                 codecSelector = selector,
                 forceHighestBitrate = true,
                 profile = profileWithoutAv1Hdr,

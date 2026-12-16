@@ -259,13 +259,7 @@ class ShortsPreloadController(
             return preferred
         }
         val profile = codecSelector.getProfile()
-        val eligible = InMemoryDashBuilder.filterEligibleVideoStreams(dashVideos, profile)
-        val sdrFirst = eligible.filterNot(InMemoryDashBuilder::isHdrOrTenBitStream).ifEmpty { eligible }
-        val ranked = codecSelector.selectAndRankVideoStreams(
-            streams = sdrFirst,
-            targetHeight = PREFERRED_SHORTS_HEIGHT,
-            profile = profile,
-        )
+        val ranked = InMemoryDashBuilder(codecSelector).rankVideoStreams(dashVideos, PREFERRED_SHORTS_HEIGHT, profile)
         return ranked.firstOrNull { hasCachedHeadBytes(simpleCache, manifest.videoId, it) }
     }
 
@@ -281,7 +275,7 @@ class ShortsPreloadController(
         manifest: EngineStreamManifest,
         preferVietnameseAudio: Boolean,
     ): EngineStreamFormat? {
-        return selectPreferredPrecacheAudio(manifest, preferVietnameseAudio)
+        return InMemoryDashBuilder.selectPreferredAudio(manifest, preferVietnameseAudio)
     }
 
     fun cancelActivePreloads() {
@@ -367,12 +361,12 @@ class ShortsPreloadController(
             val initEndBytes = stream.initRange?.let { it.end + 1L } ?: 0L
             val indexEndBytes = stream.indexRange?.let { it.end + 1L } ?: 0L
             val headerBytes = maxOf(initEndBytes, indexEndBytes, 0L)
-            val minMediaBytes = 64L * 1024L
-            val requiredBytes = stream.contentLength?.takeIf { it > 0L }
-                ?.let { minOf(it, headerBytes + minMediaBytes) }
-                ?: (headerBytes + minMediaBytes)
+            val effectiveBitrate = (stream.bitrate.takeIf { it > 0 } ?: stream.averageBitrate ?: 0).toLong()
+            val mediaBytes = (effectiveBitrate * 1_500L / 8_000L).coerceIn(128L * 1024, 384L * 1024)
+            val headBytes = headerBytes + mediaBytes
+            val requiredBytes = stream.contentLength?.takeIf { it > 0L }?.let { minOf(it, headBytes) } ?: headBytes
             return runCatching {
-                simpleCache.getCachedBytes(cacheKey, 0L, requiredBytes) >= requiredBytes
+                simpleCache.isCached(cacheKey, 0L, requiredBytes)
             }.getOrDefault(false)
         }
 
@@ -389,13 +383,8 @@ class ShortsPreloadController(
             val profile = codecSelector.getProfile()
             val dashVideos = manifest.videoStreams.filter(::hasValidDashRanges)
             val baseCandidates = dashVideos.ifEmpty { manifest.videoStreams }
-            val eligible = InMemoryDashBuilder.filterEligibleVideoStreams(baseCandidates, profile)
-            val sdrFirst = eligible.filterNot(InMemoryDashBuilder::isHdrOrTenBitStream).ifEmpty { eligible }
-            val ranked = codecSelector.selectAndRankVideoStreams(
-                streams = sdrFirst,
-                targetHeight = targetHeight,
-                profile = profile,
-            )
+            val eligible = InMemoryDashBuilder(codecSelector).rankVideoStreams(baseCandidates, targetHeight, profile)
+            val ranked = eligible.filterNot(InMemoryDashBuilder::isHdrOrTenBitStream).ifEmpty { eligible }
             val tier480To720 = ranked.filter { HardwareCodecSelector.effectiveResolutionTier(it) in 480..720 }
             val tier480To720LowFps = tier480To720.filter(::isLowFpsStream)
             val tierUpTo1080 = ranked.filter { HardwareCodecSelector.effectiveResolutionTier(it) in 1..1080 }
@@ -406,21 +395,6 @@ class ShortsPreloadController(
                 ?: pickBestModernTier(tierUpTo1080LowFps, profile)
                 ?: pickBestModernTier(tierUpTo1080, profile)
                 ?: ranked.firstOrNull()
-        }
-
-        internal fun selectPreferredPrecacheAudio(
-            manifest: EngineStreamManifest,
-            preferVietnameseAudio: Boolean,
-        ): EngineStreamFormat? {
-            val candidates = manifest.audioStreams.filter {
-                it.url.isNotBlank() && it.initRange != null && it.indexRange != null
-            }.ifEmpty { manifest.audioStreams.filter { it.url.isNotBlank() } }
-
-            return candidates.sortedWith(
-                compareByDescending<EngineStreamFormat> {
-                    InMemoryDashBuilder.audioPreferenceScore(it, preferVietnameseAudio)
-                }.thenByDescending { it.averageBitrate ?: it.bitrate },
-            ).firstOrNull()
         }
 
         private fun pickBestModernTier(
