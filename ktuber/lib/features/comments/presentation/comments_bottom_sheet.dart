@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/comment_thread.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../providers/comments_provider.dart';
 import 'widgets/comment_composer.dart';
 import 'widgets/comment_tile.dart';
@@ -38,6 +39,9 @@ void showVideoComments(
       builder: (context, sheetRef, _) {
         final state = sheetRef.watch(commentsProvider);
         final actions = sheetRef.read(commentsProvider.notifier);
+        final userAvatar = sheetRef.watch(
+          authProvider.select((s) => s.userAvatar),
+        );
         if (state.videoId != videoId) return const SizedBox.shrink();
         return Padding(
           padding: EdgeInsets.only(
@@ -50,6 +54,7 @@ void showVideoComments(
             commentsDisabled: state.commentsDisabled,
             errorMessage: state.errorMessage,
             actions: actions,
+            userAvatar: userAvatar,
             replies: state.replies,
             hasMore: state.nextContinuationToken != null,
             onSortChanged: state.newestSortToken == null
@@ -72,6 +77,7 @@ class CommentsBottomSheet extends StatefulWidget {
   final String? errorMessage;
   final bool hasMore;
   final CommentsNotifier? actions;
+  final String? userAvatar;
   final Map<String, ReplyPage> replies;
   final List<CommentThread> comments;
   final bool isLoading;
@@ -90,6 +96,7 @@ class CommentsBottomSheet extends StatefulWidget {
     this.hasMore = false,
     this.errorMessage,
     this.actions,
+    this.userAvatar,
     this.replies = const {},
     this.onSortChanged,
     required this.onLoadMore,
@@ -301,6 +308,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
                             )),
                             comment: c,
                             actions: widget.actions,
+                            userAvatar: widget.userAvatar,
                             page: widget.replies[c.commentId],
                             onTimestampTap: widget.onTimestampTap,
                             load: widget.onLoadReplies,
@@ -348,6 +356,7 @@ class _CommentsBottomSheetState extends State<CommentsBottomSheet> {
             if (!widget.commentsDisabled && widget.actions != null)
               CommentComposer(
                 loggedIn: widget.actions!.loggedIn,
+                userAvatar: widget.userAvatar,
                 submit: widget.actions!.post,
               ),
           ],
@@ -364,10 +373,12 @@ class _Thread extends StatefulWidget {
     required this.onTimestampTap,
     required this.load,
     this.actions,
+    this.userAvatar,
     this.page,
   });
   final CommentThread comment;
   final CommentsNotifier? actions;
+  final String? userAvatar;
   final ReplyPage? page;
   final ValueChanged<Duration> onTimestampTap;
   final Future<List<CommentThread>> Function(String)? load;
@@ -466,6 +477,7 @@ class _ThreadState extends State<_Thread> {
                       widget.actions!.loadMoreReplies(widget.comment.commentId),
             composer: CommentComposer(
               loggedIn: widget.actions!.loggedIn,
+              userAvatar: widget.userAvatar,
               replyTo: (_target ?? widget.comment).authorName,
               submit: (text) => widget.actions!.post(
                 text,

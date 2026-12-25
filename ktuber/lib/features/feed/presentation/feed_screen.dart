@@ -30,7 +30,9 @@ final _recentAge = RegExp(
 );
 
 class FeedScreen extends ConsumerStatefulWidget {
-  static const Duration idlePrefetchDelay = Duration(milliseconds: 450);
+  // The initial viewport has just been laid out, not flung through a list.
+  static const initialPrefetchDelay = Duration(milliseconds: 48);
+  static const idlePrefetchDelay = Duration(milliseconds: 450);
   static const double estimatedCardHeight = 300.0;
 
   const FeedScreen({super.key});
@@ -74,6 +76,7 @@ class FeedScreen extends ConsumerStatefulWidget {
 class _FeedScreenState extends ConsumerState<FeedScreen> {
   late final ScrollController _scrollController;
   Timer? _idlePrefetchTimer;
+  double? _initialViewportHeight;
   RenderSliverMultiBoxAdaptor? _feedSliver;
   List<VideoItem> _currentVideos = const <VideoItem>[];
   String? _lastFeedSignature;
@@ -124,6 +127,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
   void _cancelIdlePrefetch() {
     _idlePrefetchTimer?.cancel();
     _idlePrefetchTimer = null;
+    _initialViewportHeight = null;
   }
 
   bool get _canInteractWithFeed =>
@@ -135,7 +139,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       !ref.read(playerExpandedProvider) &&
       !ref.read(isInPipModeProvider);
 
-  void _scheduleIdlePrefetch(List<VideoItem> videos) {
+  void _scheduleIdlePrefetch(List<VideoItem> videos, {bool initial = false}) {
     _cancelIdlePrefetch();
     if (!mounted || videos.isEmpty) return;
     if (_isSearchOpen ||
@@ -145,8 +149,15 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         ref.read(isInPipModeProvider)) {
       return;
     }
-    _idlePrefetchTimer = Timer(FeedScreen.idlePrefetchDelay, () {
+    if (initial && _scrollController.hasClients && _scrollController.position.hasViewportDimension) {
+      _initialViewportHeight = _scrollController.position.viewportDimension;
+    }
+    final delay = initial
+        ? FeedScreen.initialPrefetchDelay
+        : FeedScreen.idlePrefetchDelay;
+    _idlePrefetchTimer = Timer(delay, () {
       _idlePrefetchTimer = null;
+      _initialViewportHeight = null;
       _triggerViewportPrefetch();
     });
   }
@@ -304,10 +315,11 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       final signature =
           '${videos.length}:${Object.hashAll(videos.map((v) => v.id))}';
       if (signature != _lastFeedSignature) {
+        final initial = _lastFeedSignature == null;
         _lastFeedSignature = signature;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && _currentVideos.isNotEmpty) {
-            _scheduleIdlePrefetch(_currentVideos);
+          if (mounted && signature == _lastFeedSignature && _currentVideos.isNotEmpty) {
+            _scheduleIdlePrefetch(_currentVideos, initial: initial);
           }
         });
       }
@@ -322,6 +334,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
               return _handleScrollNotification(notification);
             }
             if (notification is ScrollMetricsNotification &&
+                notification.metrics.viewportDimension != _initialViewportHeight &&
                 notification.depth == 0 &&
                 notification.metrics.axis == Axis.vertical) {
               _scheduleIdlePrefetch(_currentVideos);
@@ -373,6 +386,8 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                         this.context,
                         video,
                         onHide: () => notifier.hide(video),
+                        onDontRecommend: () =>
+                            notifier.dontRecommendChannel(video),
                       ),
                     );
                   },

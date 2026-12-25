@@ -1,15 +1,18 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import '../../providers/comments_provider.dart';
 
 class CommentComposer extends StatefulWidget {
   final bool loggedIn;
   final String? replyTo;
+  final String? userAvatar;
   final Future<String?> Function(String) submit;
   const CommentComposer({
     super.key,
     required this.loggedIn,
     required this.submit,
     this.replyTo,
+    this.userAvatar,
   });
 
   @override
@@ -50,10 +53,25 @@ class _CommentComposerState extends State<CommentComposer> {
         ),
       );
     }
+    final hasAvatar = widget.userAvatar?.isNotEmpty == true;
     return Padding(
       padding: const EdgeInsets.only(left: 16, bottom: 4),
       child: Row(
         children: [
+          CircleAvatar(
+            radius: 16,
+            backgroundColor: const Color(0xff272727),
+            foregroundImage: hasAvatar
+                ? CachedNetworkImageProvider(widget.userAvatar!)
+                : null,
+            onForegroundImageError: hasAvatar ? (_, _) {} : null,
+            child: const Icon(
+              Icons.person_outline,
+              size: 18,
+              color: Colors.white70,
+            ),
+          ),
+          const SizedBox(width: 10),
           Expanded(
             child: TextField(
               controller: _text,

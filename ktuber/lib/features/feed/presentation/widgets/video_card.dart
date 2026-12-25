@@ -11,7 +11,16 @@ import '../../../history/providers/history_provider.dart';
 import '../../../channel/presentation/channel_screen.dart';
 import '../../../player/presentation/widgets/queue_bottom_sheet.dart';
 
-enum _Action { save, download, share, next, queue, channel, hide }
+enum _Action {
+  save,
+  download,
+  share,
+  next,
+  queue,
+  channel,
+  hide,
+  dontRecommend,
+}
 
 class VideoCard extends StatelessWidget {
   final VideoItem video;
@@ -19,6 +28,7 @@ class VideoCard extends StatelessWidget {
   final VoidCallback? onPointerDown;
   final VoidCallback? onMore;
   final VoidCallback Function()? onHide;
+  final VoidCallback Function()? onDontRecommend;
 
   const VideoCard({
     super.key,
@@ -27,6 +37,7 @@ class VideoCard extends StatelessWidget {
     this.onPointerDown,
     this.onMore,
     this.onHide,
+    this.onDontRecommend,
   });
 
   static bool isLive(VideoItem video) => video.isLive;
@@ -43,6 +54,7 @@ class VideoCard extends StatelessWidget {
     BuildContext context,
     VideoItem video, {
     VoidCallback Function()? onHide,
+    VoidCallback Function()? onDontRecommend,
   }) async {
     final action = await showModalBottomSheet<_Action>(
       context: context,
@@ -82,6 +94,13 @@ class VideoCard extends StatelessWidget {
                   ),
                 if (onHide != null)
                   (_Action.hide, Icons.not_interested, 'Không quan tâm'),
+                if (onDontRecommend != null &&
+                    video.dontRecommendChannelFeedbackToken?.isNotEmpty == true)
+                  (
+                    _Action.dontRecommend,
+                    Icons.do_not_disturb_on_outlined,
+                    'Không đề xuất kênh này',
+                  ),
               ])
                 ListTile(
                   textColor: const Color(0xFFF1F1F1),
@@ -107,6 +126,17 @@ class VideoCard extends StatelessWidget {
           ..showSnackBar(
             SnackBar(
               content: const Text('Đã ẩn video'),
+              action: SnackBarAction(label: 'Hoàn tác', onPressed: undo),
+            ),
+          );
+      case _Action.dontRecommend:
+        final messenger = ScaffoldMessenger.of(context);
+        final undo = onDontRecommend!();
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(
+              content: const Text('Đã ẩn video từ kênh này'),
               action: SnackBarAction(label: 'Hoàn tác', onPressed: undo),
             ),
           );
@@ -257,7 +287,13 @@ class VideoCard extends StatelessWidget {
               icon: const Icon(Icons.more_vert, size: 20),
               tooltip: 'Thao tác khác',
               onPressed:
-                  onMore ?? () => showActions(context, video, onHide: onHide),
+                  onMore ??
+                  () => showActions(
+                    context,
+                    video,
+                    onHide: onHide,
+                    onDontRecommend: onDontRecommend,
+                  ),
             ),
           ),
         ],
@@ -307,9 +343,8 @@ class _Thumbnail extends ConsumerWidget {
                     .round()
                     .clamp(160, 1280),
                 fit: BoxFit.cover,
-                fadeInDuration: MediaQuery.disableAnimationsOf(context)
-                    ? Duration.zero
-                    : const Duration(milliseconds: 150),
+                // Don't queue full-width alpha blends while Watch is starting.
+                fadeInDuration: Duration.zero,
                 fadeOutDuration: Duration.zero,
                 placeholder: (_, _) => const SizedBox.expand(),
                 errorWidget: (_, _, _) => missing,
@@ -424,6 +459,8 @@ class _Avatar extends StatelessWidget {
               : CachedNetworkImage(
                   imageUrl: url,
                   fit: BoxFit.cover,
+                  fadeInDuration: Duration.zero,
+                  fadeOutDuration: Duration.zero,
                   memCacheWidth: (36 * MediaQuery.devicePixelRatioOf(context))
                       .ceil(),
                   placeholder: (_, _) => fallback,

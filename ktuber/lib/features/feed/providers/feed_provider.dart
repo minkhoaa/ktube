@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/innertube/models/paged_result.dart';
 import '../../../core/innertube/models/video_item.dart';
@@ -39,7 +41,15 @@ class FeedState extends HomePage {
 
 class FeedNotifier extends StateNotifier<FeedState> {
   final Future<HomePage> Function({String? continuation}) _fetch;
-  FeedNotifier(this._fetch) : super(const FeedState()) {
+  final Future<void> Function(String feedbackToken)? _onNotInterested;
+  final Future<void> Function(String feedbackToken)? _onDontRecommendChannel;
+  FeedNotifier(
+    this._fetch, {
+    Future<void> Function(String feedbackToken)? onNotInterested,
+    Future<void> Function(String feedbackToken)? onDontRecommendChannel,
+  }) : _onNotInterested = onNotInterested,
+       _onDontRecommendChannel = onDontRecommendChannel,
+       super(const FeedState()) {
     reload();
   }
   int _generation = 0;
@@ -124,6 +134,10 @@ class FeedNotifier extends StateNotifier<FeedState> {
     }
 
     replace([...state.items]..removeAt(index));
+    final token = video.notInterestedFeedbackToken;
+    if (token != null && token.isNotEmpty && _onNotInterested != null) {
+      unawaited(_onNotInterested(token).catchError((_) {}));
+    }
     return () {
       if (mounted &&
           generation == _generation &&
@@ -134,10 +148,68 @@ class FeedNotifier extends StateNotifier<FeedState> {
       }
     };
   }
+
+  /// Sends "Don't recommend channel" feedback (when token exists) and removes
+  /// all videos from the same channel from the current feed, returning an undo
+  /// callback.
+  void Function() dontRecommendChannel(VideoItem video) {
+    final generation = _generation;
+    final channelId = video.channelId;
+    final removed = <(int, VideoItem)>[];
+    for (var i = 0; i < state.items.length; i++) {
+      final item = state.items[i];
+      final sameChannel =
+          channelId != null && channelId.isNotEmpty
+              ? item.channelId == channelId
+              : item.id == video.id;
+      if (sameChannel) removed.add((i, item));
+    }
+    if (removed.isEmpty) return () {};
+    void replace(List<VideoItem> items) {
+      state = state.update(
+        items: items,
+        loading: state.isLoading,
+        more: state.isLoadingMore,
+        error: state.errorMessage,
+      );
+    }
+
+    final removedIds = removed.map((e) => e.$2.id).toSet();
+    replace(state.items.where((v) => !removedIds.contains(v.id)).toList());
+    final token = video.dontRecommendChannelFeedbackToken;
+    if (token != null && token.isNotEmpty && _onDontRecommendChannel != null) {
+      unawaited(_onDontRecommendChannel(token).catchError((_) {}));
+    }
+    return () {
+      if (!mounted || generation != _generation) return;
+      final restored = [...state.items];
+      for (final (idx, item) in removed) {
+        if (!restored.any((v) => v.id == item.id)) {
+          restored.insert(idx.clamp(0, restored.length), item);
+        }
+      }
+      replace(restored);
+    };
+  }
 }
 
 final feedProvider = StateNotifierProvider<FeedNotifier, FeedState>((ref) {
-  // Home is personalised: sign-in and sign-out must refetch it.
-  ref.watch(authProvider.select((auth) => auth.isLoggedIn));
-  return FeedNotifier(ref.watch(innertubeClientProvider).getHomeFeedPage);
+  // Home is personalised: sign-in, account switch, and sign-out must refetch it.
+  ref.watch(
+    authProvider.select((auth) => (auth.isLoggedIn, auth.sessionRevision)),
+  );
+  final client = ref.watch(innertubeClientProvider);
+  return FeedNotifier(
+    client.getHomeFeedPage,
+    onNotInterested: (token) async {
+      if (client.isAuthenticated) {
+        await client.sendFeedback([token]);
+      }
+    },
+    onDontRecommendChannel: (token) async {
+      if (client.isAuthenticated) {
+        await client.sendFeedback([token]);
+      }
+    },
+  );
 });

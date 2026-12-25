@@ -1,7 +1,10 @@
-enum InnertubeClientType { web, ios, android, androidVr }
+enum InnertubeClientType { web, visionOs, iosProducer, ios, android, androidVr }
 
 class InnertubeContext {
   static const String baseUrl = 'https://www.youtube.com/youtubei/v1';
+
+  /// Baseline static client profile revision for cross-layer alignment (W3.6).
+  static const int defaultProfileRevision = 1;
 
   // Verified 2026 client versions from cross-client InnerTube matrix
   static const String webClientVersion = '2.20260312.01.00';
@@ -9,6 +12,17 @@ class InnertubeContext {
   static const String webUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+
+  static const String visionOsClientVersion = '1.02';
+  static const String visionOsClientNameId = '101';
+  static const String visionOsUserAgent =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 '
+      '(KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+
+  static const String iosProducerClientVersion = '0.147.945';
+  static const String iosProducerClientNameId = '92';
+  static const String iosProducerUserAgent =
+      'com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
 
   static const String iosClientVersion = '20.10.4';
   static const String iosClientNameId = '5';
@@ -36,6 +50,7 @@ class InnertubeContext {
     String gl = 'VN',
     String hl = 'vi',
     String? visitorData,
+    String? onBehalfOfUser,
   }) => {
     'client': {
       'clientName': 'WEB',
@@ -47,6 +62,8 @@ class InnertubeContext {
       if (visitorData != null && visitorData.isNotEmpty)
         'visitorData': visitorData,
     },
+    if (onBehalfOfUser != null && onBehalfOfUser.isNotEmpty)
+      'user': {'onBehalfOfUser': onBehalfOfUser},
   };
 
   static Map<String, dynamic> buildWebPayload({
@@ -54,9 +71,67 @@ class InnertubeContext {
     String hl = 'vi',
     Map<String, dynamic>? additional,
     String? visitorData,
+    String? onBehalfOfUser,
   }) {
     final payload = <String, dynamic>{
-      'context': webContext(gl: gl, hl: hl, visitorData: visitorData),
+      'context': webContext(
+        gl: gl,
+        hl: hl,
+        visitorData: visitorData,
+        onBehalfOfUser: onBehalfOfUser,
+      ),
+    };
+    if (additional != null) {
+      payload.addAll(additional);
+    }
+    return payload;
+  }
+
+  static Map<String, dynamic> buildVisionOsPayload({
+    Map<String, dynamic>? additional,
+    String? visitorData,
+  }) {
+    final client = <String, dynamic>{
+      'clientName': 'VISIONOS',
+      'clientVersion': visionOsClientVersion,
+      'deviceMake': 'Apple',
+      'deviceModel': 'RealityDevice17,1',
+      'osName': 'visionOS',
+      'osVersion': '26.5.23O471',
+      'hl': 'vi',
+      'gl': 'VN',
+      'utcOffsetMinutes': 420,
+      if (visitorData != null && visitorData.isNotEmpty)
+        'visitorData': visitorData,
+    };
+    final payload = <String, dynamic>{
+      'context': {'client': client},
+    };
+    if (additional != null) {
+      payload.addAll(additional);
+    }
+    return payload;
+  }
+
+  static Map<String, dynamic> buildIosProducerPayload({
+    Map<String, dynamic>? additional,
+    String? visitorData,
+  }) {
+    final client = <String, dynamic>{
+      'clientName': 'IOS_PRODUCER',
+      'clientVersion': iosProducerClientVersion,
+      'deviceMake': 'Apple',
+      'deviceModel': 'iPhone16,2',
+      'osName': 'iPhone',
+      'osVersion': '18.3.2.22D82',
+      'hl': 'vi',
+      'gl': 'VN',
+      'utcOffsetMinutes': 420,
+      if (visitorData != null && visitorData.isNotEmpty)
+        'visitorData': visitorData,
+    };
+    final payload = <String, dynamic>{
+      'context': {'client': client},
     };
     if (additional != null) {
       payload.addAll(additional);
@@ -153,6 +228,16 @@ class InnertubeContext {
           additional: additional,
           visitorData: visitorData,
         );
+      case InnertubeClientType.visionOs:
+        return buildVisionOsPayload(
+          additional: additional,
+          visitorData: visitorData,
+        );
+      case InnertubeClientType.iosProducer:
+        return buildIosProducerPayload(
+          additional: additional,
+          visitorData: visitorData,
+        );
       case InnertubeClientType.ios:
         return buildIosPayload(
           additional: additional,
@@ -175,6 +260,7 @@ class InnertubeContext {
     String? cookie,
     String? authorization,
     String? visitorData,
+    String? pageId,
   }) {
     return _applyCommonHeaders(
       {
@@ -185,6 +271,45 @@ class InnertubeContext {
         'X-YouTube-Client-Version': webClientVersion,
         'Origin': 'https://www.youtube.com',
         'Referer': 'https://www.youtube.com/',
+      },
+      cookie: cookie,
+      authorization: authorization,
+      visitorData: visitorData,
+      pageId: pageId,
+    );
+  }
+
+  static Map<String, String> buildVisionOsHeaders({
+    String? cookie,
+    String? authorization,
+    String? visitorData,
+  }) {
+    return _applyCommonHeaders(
+      {
+        'Content-Type': 'application/json',
+        'Accept-Encoding': 'gzip',
+        'User-Agent': visionOsUserAgent,
+        'X-YouTube-Client-Name': visionOsClientNameId,
+        'X-YouTube-Client-Version': visionOsClientVersion,
+      },
+      cookie: cookie,
+      authorization: authorization,
+      visitorData: visitorData,
+    );
+  }
+
+  static Map<String, String> buildIosProducerHeaders({
+    String? cookie,
+    String? authorization,
+    String? visitorData,
+  }) {
+    return _applyCommonHeaders(
+      {
+        'Content-Type': 'application/json',
+        'Accept-Encoding': 'gzip',
+        'User-Agent': iosProducerUserAgent,
+        'X-YouTube-Client-Name': iosProducerClientNameId,
+        'X-YouTube-Client-Version': iosProducerClientVersion,
       },
       cookie: cookie,
       authorization: authorization,
@@ -254,10 +379,24 @@ class InnertubeContext {
     String? cookie,
     String? authorization,
     String? visitorData,
+    String? pageId,
   }) {
     switch (clientType) {
       case InnertubeClientType.web:
         return buildWebHeaders(
+          cookie: cookie,
+          authorization: authorization,
+          visitorData: visitorData,
+          pageId: pageId,
+        );
+      case InnertubeClientType.visionOs:
+        return buildVisionOsHeaders(
+          cookie: cookie,
+          authorization: authorization,
+          visitorData: visitorData,
+        );
+      case InnertubeClientType.iosProducer:
+        return buildIosProducerHeaders(
           cookie: cookie,
           authorization: authorization,
           visitorData: visitorData,
@@ -302,6 +441,10 @@ class InnertubeContext {
     switch (clientType) {
       case InnertubeClientType.web:
         return 'WEB_$webClientVersion';
+      case InnertubeClientType.visionOs:
+        return 'VISIONOS_${visionOsClientVersion.replaceAll('.', '_')}';
+      case InnertubeClientType.iosProducer:
+        return 'IOS_PRODUCER_${iosProducerClientVersion.replaceAll('.', '_')}';
       case InnertubeClientType.ios:
         return 'IOS_${iosClientVersion.replaceAll('.', '_')}';
       case InnertubeClientType.android:
@@ -311,11 +454,20 @@ class InnertubeContext {
     }
   }
 
+  /// Stable key tying client metadata to an explicit profile revision (W3.6).
+  static String profileKey(
+    InnertubeClientType clientType, {
+    int profileRevision = defaultProfileRevision,
+    String gl = 'VN',
+    String hl = 'vi',
+  }) => '${clientLabel(clientType)}:$gl:$hl:r$profileRevision';
+
   static Map<String, String> _applyCommonHeaders(
     Map<String, String> headers, {
     String? cookie,
     String? authorization,
     String? visitorData,
+    String? pageId,
   }) {
     if (cookie != null && cookie.isNotEmpty) {
       headers['Cookie'] = cookie;
@@ -325,6 +477,9 @@ class InnertubeContext {
     }
     if (visitorData != null && visitorData.isNotEmpty) {
       headers['X-Goog-Visitor-Id'] = visitorData;
+    }
+    if (pageId != null && pageId.isNotEmpty) {
+      headers['X-Goog-PageId'] = pageId;
     }
     return headers;
   }

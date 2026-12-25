@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import '../../../core/innertube/innertube_context.dart';
 import '../providers/auth_provider.dart';
+import '../services/silent_cookie_refresher.dart';
 
 class GoogleLoginWebView extends ConsumerStatefulWidget {
   const GoogleLoginWebView({super.key});
@@ -14,7 +16,17 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
   late final WebViewController _controller;
   bool _isLoading = true;
   bool _loginHandled = false;
+  bool _isDesktopMode = false;
   String? _error;
+
+  String get _activeUserAgent =>
+      _isDesktopMode ? InnertubeContext.webUserAgent : kMobileChromeUserAgent;
+
+  Uri get _signInUri => Uri.parse(
+    _isDesktopMode
+        ? 'https://www.youtube.com/signin'
+        : 'https://m.youtube.com/signin',
+  );
 
   void _failed(String message) {
     if (!mounted) return;
@@ -30,9 +42,24 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
       _isLoading = true;
     });
     try {
-      await _controller.loadRequest(Uri.parse('https://m.youtube.com/signin'));
+      await _controller.loadRequest(_signInUri);
     } catch (_) {
       _failed('Không tải được trang đăng nhập.');
+    }
+  }
+
+  Future<void> _toggleDesktopMode() async {
+    if (_loginHandled) return;
+    setState(() {
+      _isDesktopMode = !_isDesktopMode;
+      _error = null;
+      _isLoading = true;
+    });
+    try {
+      await _controller.setUserAgent(_activeUserAgent);
+      await _controller.loadRequest(_signInUri);
+    } catch (_) {
+      _failed('Không thể chuyển đổi chế độ hiển thị.');
     }
   }
 
@@ -41,9 +68,7 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
     super.initState();
     _controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
-      ..setUserAgent(
-        'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Mobile Safari/537.36',
-      )
+      ..setUserAgent(_activeUserAgent)
       ..setNavigationDelegate(
         NavigationDelegate(
           onWebResourceError: (error) {
@@ -61,7 +86,9 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
           },
         ),
       );
-    _load();
+    enableAndroidThirdPartyCookies(_controller).whenComplete(() {
+      if (mounted) _load();
+    });
   }
 
   Future<void> _checkCookies(String url) async {
@@ -74,31 +101,18 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
     }
     try {
       final cookieManager = WebViewCookieManager();
-      final cookies = await cookieManager.getCookies(
-        domain: Uri.parse('https://www.youtube.com'),
-      );
+      final extracted = await collectYouTubeAuthCookies(cookieManager);
       if (_loginHandled || !mounted) return;
 
-      String sapisid = '';
-      final StringBuffer cookieBuffer = StringBuffer();
-
-      for (final c in cookies) {
-        cookieBuffer.write('${c.name}=${c.value}; ');
-        if (c.name == 'SAPISID' ||
-            (sapisid.isEmpty && c.name == '__Secure-3PAPISID')) {
-          sapisid = c.value;
-        }
-      }
-
-      if (sapisid.isNotEmpty) {
+      if (extracted != null) {
         if (_loginHandled || !mounted) return;
         _loginHandled = true;
         try {
           await ref
               .read(authProvider.notifier)
               .saveLoginSession(
-                sapisid: sapisid,
-                cookieString: cookieBuffer.toString(),
+                sapisid: extracted.sapisid,
+                cookieString: extracted.cookieString,
               );
           if (mounted) {
             final navigator = Navigator.of(context);
@@ -155,6 +169,17 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
               }
             },
           ),
+          actions: [
+            IconButton(
+              tooltip: _isDesktopMode
+                  ? 'Chuyển sang giao diện di động'
+                  : 'Chuyển sang giao diện máy tính',
+              icon: Icon(
+                _isDesktopMode ? Icons.phone_android : Icons.desktop_windows,
+              ),
+              onPressed: _toggleDesktopMode,
+            ),
+          ],
         ),
         body: Stack(
           children: [

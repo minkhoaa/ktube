@@ -8,6 +8,7 @@ class SecureAuthStore {
   static const String _keyCookieString = 'auth_cookie_string';
   static const String _keyUserName = 'auth_user_name';
   static const String _keyUserAvatar = 'auth_user_avatar';
+  static const String _keyPageId = 'auth_page_id';
 
   SecureAuthStore({FlutterSecureStorage? storage})
     : _storage = storage ?? const FlutterSecureStorage();
@@ -17,17 +18,28 @@ class SecureAuthStore {
     required String cookieString,
     String? userName,
     String? userAvatar,
+    String? pageId,
   }) async {
     await _storage.write(key: _keySapisid, value: sapisid);
     await _storage.write(key: _keyCookieString, value: cookieString);
     await _storage.write(key: _keyUserName, value: userName);
     await _storage.write(key: _keyUserAvatar, value: userAvatar);
+    await _storage.write(key: _keyPageId, value: pageId);
+  }
+
+  Future<void> savePageId(String? pageId) async {
+    if (pageId == null || pageId.isEmpty) {
+      await _storage.delete(key: _keyPageId);
+    } else {
+      await _storage.write(key: _keyPageId, value: pageId);
+    }
   }
 
   Future<String?> getSapisid() => _storage.read(key: _keySapisid);
   Future<String?> getCookieString() => _storage.read(key: _keyCookieString);
   Future<String?> getUserName() => _storage.read(key: _keyUserName);
   Future<String?> getUserAvatar() => _storage.read(key: _keyUserAvatar);
+  Future<String?> getPageId() => _storage.read(key: _keyPageId);
 
   Future<String?> getAuthorizationHeader() async {
     final sapisid = await getSapisid();
@@ -47,6 +59,7 @@ class SecureAuthStore {
         _keyCookieString,
         _keyUserName,
         _keyUserAvatar,
+        _keyPageId,
       ])
         _storage.delete(key: key),
     ]);

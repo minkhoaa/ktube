@@ -20,6 +20,8 @@ import 'models/watch_next_response.dart';
 import '../storage/sapisid_hasher.dart';
 import 'endpoints/account_endpoint.dart';
 import 'endpoints/comments_endpoint.dart';
+import 'endpoints/history_endpoint.dart';
+import 'endpoints/user_library_endpoint.dart';
 import 'models/channel_detail.dart';
 import 'models/playlist_detail.dart';
 import 'models/shorts_item.dart';
@@ -29,6 +31,7 @@ import 'endpoints/channel_endpoint.dart';
 import 'endpoints/playlist_endpoint.dart';
 import 'endpoints/shorts_endpoint.dart';
 import 'endpoints/live_chat_endpoint.dart';
+import 'playback_history_reporter.dart';
 
 final Converter<List<int>, Object?> _fusedUtf8JsonDecoder = utf8.decoder.fuse(
   const JsonDecoder(),
@@ -79,10 +82,22 @@ class InnertubeClient {
   final LinkedHashMap<String, StreamManifest> _manifestCache = LinkedHashMap();
   final Map<String, Future<StreamManifest>> _inFlightManifests = {};
   int _cacheEpoch = 0;
+  int _profileRevision = InnertubeContext.defaultProfileRevision;
 
   String? _sessionCookie;
   String? _sapisid;
+  String? _pageId;
   String? _visitorData;
+  Future<bool> Function()? _onSessionExpiredRefresh;
+
+  int get profileRevision => _profileRevision;
+  String? get activePageId => _pageId;
+
+  /// Registers a callback invoked when an authenticated request receives
+  /// [SessionExpired], allowing silent cookie refresh and a single retry.
+  void setSessionExpiredRefresher(Future<bool> Function()? refresher) {
+    _onSessionExpiredRefresh = refresher;
+  }
 
   InnertubeClient({
     http.Client? httpClient,
@@ -114,11 +129,23 @@ class InnertubeClient {
     return _decodeJsonMapSync(bodyBytes);
   }
 
-  void setAuthCredentials({String? cookie, String? sapisid}) {
+  void setAuthCredentials({String? cookie, String? sapisid, String? pageId}) {
     _sessionCookie = cookie;
     _sapisid = sapisid;
+    _pageId = (pageId != null && pageId.isNotEmpty) ? pageId : null;
     _visitorData = null;
+    bumpProfileRevision(clearVisitorData: false);
+  }
+
+  /// Advances client metadata profile ownership revision and invalidates
+  /// dependent manifest/in-flight metadata caches (W3.6).
+  int bumpProfileRevision({bool clearVisitorData = true}) {
+    _profileRevision++;
+    if (clearVisitorData) {
+      _visitorData = null;
+    }
     clearCache();
+    return _profileRevision;
   }
 
   String? _authorization(String? key) => key == null || key.isEmpty
@@ -131,6 +158,7 @@ class InnertubeClient {
   Future<AccountProfile> fetchAccountMenu({
     required String cookie,
     required String sapisid,
+    String? pageId,
   }) async => AccountEndpoint.parse(
     await _web(
       'account/account_menu',
@@ -138,9 +166,36 @@ class InnertubeClient {
       headers: InnertubeContext.buildWebHeaders(
         cookie: cookie,
         authorization: _authorization(sapisid),
+        pageId: pageId,
       ),
+      onBehalfOfUser: pageId,
+      allowSessionRetry: false,
     ),
   );
+
+  Future<List<AccountChannel>> fetchAccountsList({
+    String? cookie,
+    String? sapisid,
+  }) async {
+    final useCookie = cookie ?? _sessionCookie;
+    final useSapisid = sapisid ?? _sapisid;
+    if (useCookie == null ||
+        useCookie.isEmpty ||
+        useSapisid == null ||
+        useSapisid.isEmpty) {
+      return const [];
+    }
+    final json = await _web(
+      'account/accounts_list',
+      const {},
+      headers: InnertubeContext.buildWebHeaders(
+        cookie: useCookie,
+        authorization: _authorization(useSapisid),
+      ),
+      allowSessionRetry: false,
+    );
+    return AccountEndpoint.parseAccountsList(json);
+  }
 
   void setVisitorData(String? visitorData) {
     _visitorData = visitorData;
@@ -175,6 +230,7 @@ class InnertubeClient {
       cookie: _sessionCookie,
       authorization: _authorization(_sapisid),
       visitorData: _visitorData,
+      pageId: _pageId,
     );
   }
 
@@ -199,7 +255,10 @@ class InnertubeClient {
     String gl = 'VN',
     String hl = 'vi',
     Map<String, String>? headers,
+    String? onBehalfOfUser,
+    bool allowSessionRetry = true,
   }) async {
+    final effectiveOnBehalfOfUser = onBehalfOfUser ?? _pageId;
     final response = await _httpClient
         .post(
           InnertubeContext.endpointUri(path),
@@ -210,6 +269,7 @@ class InnertubeClient {
               visitorData: _visitorData,
               gl: gl,
               hl: hl,
+              onBehalfOfUser: effectiveOnBehalfOfUser,
             ),
           ),
         )
@@ -217,6 +277,19 @@ class InnertubeClient {
     final authenticated = headers != null || isAuthenticated;
     if (authenticated &&
         (response.statusCode == 401 || response.statusCode == 403)) {
+      if (allowSessionRetry &&
+          headers == null &&
+          _onSessionExpiredRefresh != null &&
+          await _onSessionExpiredRefresh!()) {
+        return _web(
+          path,
+          data,
+          gl: gl,
+          hl: hl,
+          onBehalfOfUser: onBehalfOfUser,
+          allowSessionRetry: false,
+        );
+      }
       throw const SessionExpired();
     }
     if (response.statusCode != 200) {
@@ -227,6 +300,19 @@ class InnertubeClient {
         (headers != null &&
             json['responseContext']?['mainAppWebResponseContext']?['loggedOut'] ==
                 true)) {
+      if (allowSessionRetry &&
+          headers == null &&
+          _onSessionExpiredRefresh != null &&
+          await _onSessionExpiredRefresh!()) {
+        return _web(
+          path,
+          data,
+          gl: gl,
+          hl: hl,
+          onBehalfOfUser: onBehalfOfUser,
+          allowSessionRetry: false,
+        );
+      }
       throw const SessionExpired();
     }
     if (json['alerts'] case List alerts) {
@@ -264,6 +350,289 @@ class InnertubeClient {
 
   Future<List<SubscribedChannel>> fetchSubscribedChannels() async =>
       isAuthenticated ? (await getSubscriptionsFeedPage()).channels : [];
+
+  /// Fetches one page of the user's complete subscribed channels list (`FEchannels`).
+  Future<PagedResult<SubscribedChannel>> getSubscribedChannelsPage({
+    String? continuation,
+  }) async {
+    if (!isAuthenticated) return const PagedResult(items: []);
+    final response = await _browse('FEchannels', continuation: continuation);
+    return UserLibraryEndpoint.parseSubscribedChannelsPage(response);
+  }
+
+  /// Paginates `FEchannels` (falling back to `/guide` when empty) to obtain all
+  /// subscribed channels for the signed-in account.
+  Future<List<SubscribedChannel>> fetchAllSubscribedChannels({
+    int maxPages = 5,
+  }) async {
+    if (!isAuthenticated) return const [];
+    final channels = <String, SubscribedChannel>{};
+    String? token;
+    final seenTokens = <String>{};
+    for (var pageIndex = 0; pageIndex < maxPages; pageIndex++) {
+      final page = await getSubscribedChannelsPage(continuation: token);
+      for (final ch in page.items) {
+        channels[ch.channelId] = ch;
+      }
+      final next = page.continuationToken;
+      if (next == null || next.isEmpty || !seenTokens.add(next)) break;
+      token = next;
+    }
+    if (channels.isEmpty) {
+      try {
+        final guide = await _web('guide', const {});
+        final parsed = UserLibraryEndpoint.parseSubscribedChannelsPage(guide);
+        for (final ch in parsed.items) {
+          channels[ch.channelId] = ch;
+        }
+      } catch (_) {}
+    }
+    return channels.values.toList();
+  }
+
+  /// Fetches a page of the signed-in user's YouTube Watch History (`FEhistory`).
+  Future<HistoryPageResult> getWatchHistoryPage({
+    String? continuation,
+    String? query,
+    int initialOffsetIndex = 0,
+  }) async {
+    if (!isAuthenticated) return const HistoryPageResult();
+    final response = await _web(
+      'browse',
+      continuation?.isNotEmpty == true
+          ? {'continuation': continuation}
+          : {
+              'browseId': 'FEhistory',
+              if (query != null && query.trim().isNotEmpty)
+                'query': query.trim(),
+            },
+    );
+    return HistoryEndpoint.parse(
+      response,
+      now: _clock(),
+      initialOffsetIndex: initialOffsetIndex,
+    );
+  }
+
+  /// Sends YouTube feedback tokens (`/feedback`) for actions such as removing
+  /// a video from watch history, pausing/clearing history, or "Not interested".
+  Future<void> sendFeedback(List<String> feedbackTokens) async {
+    final tokens = feedbackTokens.where((t) => t.trim().isNotEmpty).toList();
+    if (tokens.isEmpty) return;
+    await _mutate('feedback', {'feedbackTokens': tokens});
+  }
+
+  /// Fetches the signed-in user's playlists from `FEplaylist_aggregation`,
+  /// falling back to `FElibrary` on the first page if empty.
+  Future<PagedResult<RemotePlaylistSummary>> fetchUserPlaylistsPage({
+    String? continuation,
+  }) async {
+    if (!isAuthenticated) return const PagedResult(items: []);
+    final response = await _browse(
+      'FEplaylist_aggregation',
+      continuation: continuation,
+    );
+    final page = UserLibraryEndpoint.parseUserPlaylistsPage(response);
+    if (continuation == null && page.items.isEmpty) {
+      try {
+        final libResponse = await _browse('FElibrary');
+        return UserLibraryEndpoint.parseUserPlaylistsPage(libResponse);
+      } catch (_) {}
+    }
+    return page;
+  }
+
+  /// Creates a new playlist on the signed-in YouTube account and returns its
+  /// remote playlist ID (e.g. `PL...`).
+  Future<String> createRemotePlaylist(
+    String title, {
+    List<String> videoIds = const [],
+    String privacyStatus = 'PRIVATE',
+  }) async {
+    final cleanTitle = title.trim();
+    if (cleanTitle.isEmpty) {
+      throw ArgumentError('Playlist title cannot be empty');
+    }
+    final json = await _mutate('playlist/create', {
+      'title': cleanTitle,
+      'privacyStatus': privacyStatus,
+      if (videoIds.isNotEmpty) 'videoIds': videoIds,
+    });
+    final id = json['playlistId'] as String?;
+    if (id == null || id.isEmpty) {
+      throw StateError('YouTube did not return a playlistId.');
+    }
+    return id;
+  }
+
+  /// Deletes a user-owned playlist on YouTube.
+  Future<void> deleteRemotePlaylist(String playlistId) async {
+    await _mutate('playlist/delete', {'playlistId': playlistId});
+  }
+
+  /// Applies edit actions to a YouTube playlist (`WL` or `PL...`).
+  Future<Json> editRemotePlaylist(
+    String playlistId,
+    List<Map<String, dynamic>> actions,
+  ) async {
+    if (actions.isEmpty) return const {};
+    return _mutate('browse/edit_playlist', {
+      'playlistId': playlistId,
+      'actions': actions,
+    });
+  }
+
+  Future<void> addVideoToRemotePlaylist(
+    String playlistId,
+    String videoId,
+  ) async {
+    await editRemotePlaylist(playlistId, [
+      {'action': 'ACTION_ADD_VIDEO', 'addedVideoId': videoId},
+    ]);
+  }
+
+  Future<void> removeVideoFromRemotePlaylist(
+    String playlistId,
+    String videoId, {
+    String? setVideoId,
+  }) async {
+    await editRemotePlaylist(playlistId, [
+      if (setVideoId != null && setVideoId.isNotEmpty)
+        {'action': 'ACTION_REMOVE_VIDEO', 'setVideoId': setVideoId}
+      else
+        {
+          'action': 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID',
+          'removedVideoId': videoId,
+        },
+    ]);
+  }
+
+  Future<void> renameRemotePlaylist(String playlistId, String newTitle) async {
+    await editRemotePlaylist(playlistId, [
+      {'action': 'ACTION_SET_PLAYLIST_NAME', 'playlistName': newTitle.trim()},
+    ]);
+  }
+
+  Future<void> reorderRemotePlaylistVideo(
+    String playlistId, {
+    required String setVideoId,
+    String? movedAfterSetVideoId,
+  }) async {
+    await editRemotePlaylist(playlistId, [
+      {
+        'action': 'ACTION_MOVE_VIDEO_AFTER',
+        'setVideoId': setVideoId,
+        if (movedAfterSetVideoId != null && movedAfterSetVideoId.isNotEmpty)
+          'movedVideoIdSuccessor': movedAfterSetVideoId,
+      },
+    ]);
+  }
+
+  /// Fetches authenticated WEB `/player` tracking URLs (`playbackTracking`) so
+  /// [PlaybackHistoryReporter] can report watch history & resume progress back
+  /// to YouTube without affecting native Media3 playback sessions.
+  Future<PlaybackTrackingInfo?> fetchPlaybackTracking(
+    String videoId, {
+    required String cpn,
+  }) async {
+    if (!isAuthenticated) return null;
+    final json = await _web('player', {
+      'videoId': videoId,
+      'cpn': cpn,
+      'contentCheckOk': true,
+      'racyCheckOk': true,
+    });
+    final tracking = json['playbackTracking'];
+    if (tracking is! Map) return null;
+    final playbackUrl =
+        tracking['videostatsPlaybackUrl']?['baseUrl'] as String?;
+    final watchtimeUrl =
+        tracking['videostatsWatchtimeUrl']?['baseUrl'] as String?;
+    final lengthRaw = json['videoDetails']?['lengthSeconds'];
+    final lengthSec = lengthRaw == null
+        ? null
+        : double.tryParse(lengthRaw.toString());
+    return PlaybackTrackingInfo(
+      videoId: videoId,
+      cpn: cpn,
+      playbackUrl: playbackUrl,
+      watchtimeUrl: watchtimeUrl,
+      lengthSeconds: lengthSec,
+    );
+  }
+
+  Map<String, String> _trackingHeaders() => {
+    'User-Agent': InnertubeContext.webUserAgent,
+    'Origin': 'https://www.youtube.com',
+    'Referer': 'https://www.youtube.com/',
+    if (_sessionCookie != null && _sessionCookie!.isNotEmpty)
+      'Cookie': _sessionCookie!,
+  };
+
+  Future<void> reportPlaybackStart({
+    required String playbackUrl,
+    required String cpn,
+    required String videoId,
+    double? lengthSeconds,
+    double currentTimeSeconds = 0,
+  }) async {
+    if (!isAuthenticated || playbackUrl.isEmpty) return;
+    final base = Uri.tryParse(playbackUrl);
+    if (base == null || base.host.isEmpty) return;
+    final params = <String, String>{
+      ...base.queryParameters,
+      'ns': 'yt',
+      'el': 'detailpage',
+      'cpn': cpn,
+      'docid': videoId,
+      'ver': '2',
+      'c': 'WEB',
+      'cver': InnertubeContext.webClientVersion,
+      'cmt': currentTimeSeconds.toStringAsFixed(3),
+      if (lengthSeconds != null && lengthSeconds > 0)
+        'len': lengthSeconds.toStringAsFixed(3),
+    };
+    await _httpClient
+        .get(base.replace(queryParameters: params), headers: _trackingHeaders())
+        .timeout(_timeout);
+  }
+
+  Future<void> reportWatchtime({
+    required String watchtimeUrl,
+    required String cpn,
+    required String videoId,
+    required double startSeconds,
+    required double endSeconds,
+    double? lengthSeconds,
+    String state = 'playing',
+    bool isFinal = false,
+  }) async {
+    if (!isAuthenticated || watchtimeUrl.isEmpty) return;
+    final base = Uri.tryParse(watchtimeUrl);
+    if (base == null || base.host.isEmpty) return;
+    final st = startSeconds.clamp(0.0, double.infinity);
+    final et = endSeconds.clamp(st, double.infinity);
+    final params = <String, String>{
+      ...base.queryParameters,
+      'ns': 'yt',
+      'el': 'detailpage',
+      'cpn': cpn,
+      'docid': videoId,
+      'ver': '2',
+      'c': 'WEB',
+      'cver': InnertubeContext.webClientVersion,
+      'st': st.toStringAsFixed(3),
+      'et': et.toStringAsFixed(3),
+      'cmt': et.toStringAsFixed(3),
+      'state': state,
+      if (lengthSeconds != null && lengthSeconds > 0)
+        'len': lengthSeconds.toStringAsFixed(3),
+      if (isFinal) 'final': '1',
+    };
+    await _httpClient
+        .get(base.replace(queryParameters: params), headers: _trackingHeaders())
+        .timeout(_timeout);
+  }
 
   Future<SubscriptionsPage> getSubscriptionsFeedPage({
     String? continuation,
@@ -630,14 +999,30 @@ class InnertubeClient {
 
       final adaptiveFormats = streamingData['adaptiveFormats'];
       if (adaptiveFormats is List) {
+        final drcAudioStreams = <StreamFormat>[];
         for (final f in adaptiveFormats) {
           if (f is Map) {
-            final format = StreamFormat.fromJson(Map<String, dynamic>.from(f));
+            final map = Map<String, dynamic>.from(f);
+            final format = StreamFormat.fromJson(map);
             if (format.isVideo) {
               videoStreams.add(format);
             } else if (format.isAudio) {
-              audioStreams.add(format);
+              if (map['isDrc'] == true) {
+                drcAudioStreams.add(format);
+              } else {
+                audioStreams.add(format);
+              }
             }
+          }
+        }
+        // Keep DRC duplicates only when no non-DRC stream exists for that (itag, trackId).
+        final nonDrcKeys = audioStreams
+            .map((a) => '${a.itag}:${a.audioTrack?.id ?? ''}')
+            .toSet();
+        for (final drc in drcAudioStreams) {
+          final key = '${drc.itag}:${drc.audioTrack?.id ?? ''}';
+          if (nonDrcKeys.add(key)) {
+            audioStreams.add(drc);
           }
         }
       }
@@ -712,6 +1097,7 @@ class InnertubeClient {
       approxDurationMs: approxDurationMs,
       isLive: isLive,
       clientUsed: clientUsed,
+      profileRevision: _profileRevision,
       hlsManifestUrl: hlsManifestUrl,
       dashManifestUrl: dashManifestUrl,
       serverAbrStreamingUrl: serverAbrStreamingUrl,
@@ -728,7 +1114,8 @@ class InnertubeClient {
       (await getHomeFeedPage(continuation: continuation)).items;
 
   /// Fetch Player Manifest via direct `/player?prettyPrint=false` waterfall:
-  /// `IOS 20.10.4` -> `ANDROID 20.10.38` -> `ANDROID_VR 1.65.10`.
+  /// `VISIONOS 1.02` (when visitorData is present) -> `IOS_PRODUCER 0.147.945` ->
+  /// `ANDROID 20.10.38` -> `IOS 20.10.4` -> `ANDROID_VR 1.65.10`.
   /// Uses LRU (50 entries) + `expire=` TTL (minus 15 min) + single-flight dedup.
   Future<StreamManifest> getPlayerManifest(String videoId) {
     return getPlayerManifestWithOptions(videoId);
@@ -743,7 +1130,9 @@ class InnertubeClient {
     if (cleanedId.isEmpty) {
       throw ArgumentError('videoId must not be empty');
     }
-    final cacheKey = isShort ? '$cleanedId#short' : cleanedId;
+    final cacheKey = isShort
+        ? '$cleanedId#short#r$_profileRevision'
+        : '$cleanedId#r$_profileRevision';
 
     // 1. Check LRU + TTL cache (expire - 15 min)
     if (!forceRefresh) {
@@ -757,9 +1146,10 @@ class InnertubeClient {
     }
 
     final epoch = _cacheEpoch;
+    final revision = _profileRevision;
     final future = _fetchPlayerManifestWaterfall(cleanedId, isShort: isShort)
         .then((manifest) {
-          if (epoch == _cacheEpoch) {
+          if (epoch == _cacheEpoch && revision == _profileRevision) {
             _putCachedManifest(cacheKey, manifest);
           }
           return manifest;
@@ -800,15 +1190,20 @@ class InnertubeClient {
     String videoId, {
     required bool isShort,
   }) async {
-    final clients = isShort
+    final hasVisitorData = _visitorData != null && _visitorData!.isNotEmpty;
+    final clients = hasVisitorData
         ? const [
+            InnertubeClientType.visionOs,
+            InnertubeClientType.iosProducer,
             InnertubeClientType.android,
             InnertubeClientType.ios,
             InnertubeClientType.androidVr,
           ]
         : const [
-            InnertubeClientType.ios,
+            InnertubeClientType.iosProducer,
+            InnertubeClientType.visionOs,
             InnertubeClientType.android,
+            InnertubeClientType.ios,
             InnertubeClientType.androidVr,
           ];
 
@@ -929,6 +1324,7 @@ class InnertubeClient {
       approxDurationMs: manifest.approxDurationMs,
       isLive: manifest.isLive,
       clientUsed: manifest.clientUsed,
+      profileRevision: manifest.profileRevision,
       hlsManifestUrl: manifest.hlsManifestUrl,
       dashManifestUrl: manifest.dashManifestUrl,
       serverAbrStreamingUrl: manifest.serverAbrStreamingUrl,
@@ -945,8 +1341,9 @@ class InnertubeClient {
   }
 
   Future<List<CaptionLine>> fetchCaptionLines(String url) async {
+    // W3.6: Never leak auth credentials/cookies/visitorData through caption fetches.
     final response = await _httpClient
-        .get(Uri.parse(url), headers: _getHeaders(InnertubeClientType.web))
+        .get(Uri.parse(url), headers: InnertubeContext.buildWebHeaders())
         .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       throw Exception('Failed to load captions');
@@ -1008,15 +1405,31 @@ class InnertubeClient {
     filter: filter,
   )).items.map((r) => r.video).whereType<VideoItem>().toList();
 
-  // Live search suggestions (explicit UTF-8 output + gzip & charset handling)
+  // Live search suggestions (explicit UTF-8 output + gzip & charset handling).
+  // When signed in, attaches session cookies for personalized suggestions with
+  // automatic anonymous fallback.
   Future<List<String>> getSearchSuggestions(String query) async {
     if (query.trim().isEmpty) return [];
     final url = Uri.parse(
       'https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&hl=vi&gl=VN&ie=utf-8&oe=utf-8&q=${Uri.encodeComponent(query)}&ds=yt',
     );
-    final res = await _httpClient
-        .get(url, headers: const {'Accept-Encoding': 'gzip'})
+    var res = await _httpClient
+        .get(
+          url,
+          headers: {
+            'Accept-Encoding': 'gzip',
+            if (isAuthenticated &&
+                _sessionCookie != null &&
+                _sessionCookie!.isNotEmpty)
+              'Cookie': _sessionCookie!,
+          },
+        )
         .timeout(_timeout);
+    if (res.statusCode != 200 && isAuthenticated) {
+      res = await _httpClient
+          .get(url, headers: const {'Accept-Encoding': 'gzip'})
+          .timeout(_timeout);
+    }
     if (res.statusCode != 200) {
       throw HttpException('Suggestions HTTP ${res.statusCode}');
     }
@@ -1169,28 +1582,20 @@ class InnertubeClient {
     );
   }
 
-  // Fetch Playlist Details via WEB /browse
-  Future<PlaylistDetail> fetchPlaylist(String playlistId) async {
+  // Fetch Playlist Details via WEB /browse (supports pagination via continuation)
+  Future<PlaylistDetail> fetchPlaylistPage(
+    String playlistId, {
+    String? continuation,
+  }) async {
     final browseId = playlistId.startsWith('VL') ? playlistId : 'VL$playlistId';
-    final payload = InnertubeContext.buildWebPayload(
-      additional: {'browseId': browseId},
-      visitorData: _visitorData,
-    );
+    final json = await _browse(browseId, continuation: continuation);
+    return PlaylistEndpoint.parsePlaylistJson(json, playlistId);
+  }
 
+  // Fetch Playlist Details via WEB /browse (lenient wrapper returning empty detail on error)
+  Future<PlaylistDetail> fetchPlaylist(String playlistId) async {
     try {
-      final res = await _httpClient
-          .post(
-            InnertubeContext.endpointUri('browse'),
-            headers: _getHeaders(InnertubeClientType.web),
-            body: jsonEncode(payload),
-          )
-          .timeout(_timeout);
-
-      if (res.statusCode == 200) {
-        final json = await _decodeResponseJson(res.bodyBytes);
-        _captureVisitorData(json);
-        return PlaylistEndpoint.parsePlaylistJson(json, playlistId);
-      }
+      return await fetchPlaylistPage(playlistId);
     } catch (_) {}
 
     return PlaylistDetail(id: playlistId, title: '', author: '');

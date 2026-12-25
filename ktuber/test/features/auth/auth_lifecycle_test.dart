@@ -10,6 +10,7 @@ import 'package:ktuber/core/innertube/endpoints/account_endpoint.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/storage/sapisid_hasher.dart';
 import 'package:ktuber/core/storage/secure_auth_store.dart';
+import 'package:ktuber/core/player/ktuber_player_service.dart';
 import 'package:ktuber/features/auth/presentation/google_login_webview.dart';
 import 'package:ktuber/features/auth/providers/auth_provider.dart';
 import 'package:ktuber/features/feed/providers/feed_provider.dart';
@@ -69,7 +70,7 @@ class _Backend {
 }
 
 class _MemoryStore extends SecureAuthStore {
-  String? sapisid, cookie, name, avatar;
+  String? sapisid, cookie, name, avatar, pageId;
   int clears = 0;
 
   _MemoryStore({this.sapisid, this.cookie});
@@ -79,22 +80,28 @@ class _MemoryStore extends SecureAuthStore {
   @override
   Future<String?> getCookieString() async => cookie;
   @override
+  Future<String?> getPageId() async => pageId;
+  @override
+  Future<void> savePageId(String? pageId) async => this.pageId = pageId;
+  @override
   Future<void> saveAuthSession({
     required String sapisid,
     required String cookieString,
     String? userName,
     String? userAvatar,
+    String? pageId,
   }) async {
     this.sapisid = sapisid;
     cookie = cookieString;
     name = userName;
     avatar = userAvatar;
+    this.pageId = pageId;
   }
 
   @override
   Future<void> clear() async {
     clears++;
-    sapisid = cookie = name = avatar = null;
+    sapisid = cookie = name = avatar = pageId = null;
   }
 }
 
@@ -222,7 +229,7 @@ void main() {
       expect(state.userName, 'Khoa');
       expect(state.userAvatar, 'https://img/large');
       expect(client.isAuthenticated, isTrue);
-      expect(backend.requests.single.path, 'account/account_menu');
+      expect(backend.requests.first.path, 'account/account_menu');
     });
 
     test('nothing stored resolves to a clean signed-out state', () async {
@@ -321,6 +328,41 @@ void main() {
         backend.requests.last.headers.containsKey('Authorization'),
         isFalse,
       );
+    });
+
+    test('W2.7: logout and account switch reset native playback identity non-blockingly', () async {
+      final spy = _IdentityResetSpyService();
+      addTearDown(spy.dispose);
+      final c = ProviderContainer(
+        overrides: [
+          secureAuthStoreProvider.overrideWithValue(_MemoryStore()),
+          innertubeClientProvider.overrideWithValue(client),
+          clearLoginCookiesProvider.overrideWithValue(() async {
+            cookieClears++;
+          }),
+          playerServiceProvider.overrideWithValue(spy),
+        ],
+      );
+      addTearDown(c.dispose);
+      c.read(authProvider);
+      await settle();
+
+      await c
+          .read(authProvider.notifier)
+          .saveLoginSession(sapisid: 'KEY', cookieString: 'SID=1');
+      expect(spy.resets, 0);
+
+      // Switching to another account clears account-scoped native playback state.
+      await c
+          .read(authProvider.notifier)
+          .saveLoginSession(sapisid: 'KEY_2', cookieString: 'SID=2');
+      await settle();
+      expect(spy.resets, 1);
+
+      await c.read(authProvider.notifier).logout();
+      await settle();
+      expect(spy.resets, 2);
+      expect(c.read(authProvider).isLoggedIn, isFalse);
     });
   });
 
@@ -504,4 +546,17 @@ class _Cookies extends PlatformWebViewCookieManager {
   _Cookies(super.params) : super.implementation();
   @override
   Future<List<WebViewCookie>> getCookies(Uri url) async => const [];
+}
+
+class _IdentityResetSpyService extends KtuberPlayerService {
+  int resets = 0;
+
+  @override
+  Future<bool> resetPlaybackIdentityContext() async {
+    resets++;
+    return true;
+  }
+
+  @override
+  Future<void> dispose() async {}
 }

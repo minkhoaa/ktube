@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/innertube/models/user_playlist.dart';
 import '../../../../core/innertube/models/video_item.dart';
+import '../../../auth/providers/auth_provider.dart';
 import '../../providers/user_playlists_provider.dart';
 
 class SaveToPlaylistBottomSheet extends ConsumerStatefulWidget {
@@ -28,6 +29,13 @@ class _SaveToPlaylistBottomSheetState
   final _titleController = TextEditingController();
   bool _showCreate = false;
   bool _saving = false;
+  String _privacyStatus = 'PRIVATE';
+
+  static const _privacyOptions = <(String, String)>[
+    ('PRIVATE', 'Riêng tư'),
+    ('UNLISTED', 'Không công khai'),
+    ('PUBLIC', 'Công khai'),
+  ];
 
   @override
   void dispose() {
@@ -46,10 +54,14 @@ class _SaveToPlaylistBottomSheetState
             title,
             withVideoId: widget.videoId,
             video: widget.video,
+            privacyStatus: _privacyStatus,
           );
       if (mounted) {
         _titleController.clear();
-        setState(() => _showCreate = false);
+        setState(() {
+          _showCreate = false;
+          _privacyStatus = 'PRIVATE';
+        });
       }
     } catch (_) {
       if (mounted) {
@@ -65,6 +77,7 @@ class _SaveToPlaylistBottomSheetState
   @override
   Widget build(BuildContext context) {
     final playlists = ref.watch(userPlaylistsProvider);
+    final isLoggedIn = ref.watch(authProvider.select((s) => s.isLoggedIn));
     return SafeArea(
       child: Padding(
         padding: EdgeInsets.only(
@@ -135,7 +148,7 @@ class _SaveToPlaylistBottomSheetState
                     ? null
                     : () => setState(() => _showCreate = !_showCreate),
               ),
-              if (_showCreate)
+              if (_showCreate) ...[
                 Row(
                   children: [
                     Expanded(
@@ -162,6 +175,29 @@ class _SaveToPlaylistBottomSheetState
                     ),
                   ],
                 ),
+                if (isLoggedIn)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      children: [
+                        for (final (value, label) in _privacyOptions)
+                          ChoiceChip(
+                            label: Text(label),
+                            selected: _privacyStatus == value,
+                            onSelected: _saving
+                                ? null
+                                : (selected) {
+                                    if (selected) {
+                                      setState(() => _privacyStatus = value);
+                                    }
+                                  },
+                          ),
+                      ],
+                    ),
+                  ),
+              ],
             ],
           ),
         ),

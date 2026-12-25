@@ -2,9 +2,11 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/navigation/tab_reselect.dart';
+import '../../../core/innertube/endpoints/account_endpoint.dart';
 import '../../../core/innertube/models/user_playlist.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/personalization_sync_provider.dart';
 import '../../auth/presentation/google_login_webview.dart';
 import '../../history/presentation/history_screen.dart';
 import '../../history/providers/history_provider.dart';
@@ -140,10 +142,15 @@ class LibraryScreen extends ConsumerWidget {
       ),
       body: SafeArea(
         top: false,
-        child: ListView(
-          primary: true,
-          padding: const EdgeInsets.only(bottom: 16),
-          children: [
+        child: RefreshIndicator(
+          color: const Color(0xffff0033),
+          onRefresh: () =>
+              ref.read(personalizationSyncProvider.notifier).syncAll(force: true),
+          child: ListView(
+            primary: true,
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.only(bottom: 16),
+            children: [
             const _Profile(),
             _Section(
               title: 'Lịch sử xem',
@@ -151,7 +158,9 @@ class LibraryScreen extends ConsumerWidget {
               count: history.length,
               emptyLabel: 'Chưa có video đã xem',
               itemBuilder: (_, i) {
-                final video = history[i].video;
+                final item = history[i];
+                final video = item.video;
+                final progress = item.watchProgress;
                 return WatchedVideoTap(
                   key: ValueKey(video.id),
                   video: video,
@@ -159,6 +168,14 @@ class LibraryScreen extends ConsumerWidget {
                     thumb: LibraryThumbnail(
                       url: video.thumbnailUrl,
                       badge: video.duration,
+                      progress: progress > 0
+                          ? LinearProgressIndicator(
+                              value: progress,
+                              minHeight: 3,
+                              color: const Color(0xFFFF0033),
+                              backgroundColor: Colors.white38,
+                            )
+                          : null,
                     ),
                     title: video.title,
                     metadata: video.author,
@@ -173,11 +190,13 @@ class LibraryScreen extends ConsumerWidget {
               emptyLabel: 'Chưa có danh sách phát',
               itemBuilder: (_, i) {
                 final list = lists[i];
+                final thumbUrl =
+                    cover(list)?.thumbnailUrl ?? list.thumbnailUrl;
                 return InkWell(
                   onTap: () => openList(list),
                   child: _Preview(
                     thumb: LibraryThumbnail(
-                      url: cover(list)?.thumbnailUrl,
+                      url: thumbUrl,
                       fallback: list.id == 'watch_later'
                           ? Icons.schedule
                           : list.id == 'liked_videos'
@@ -220,6 +239,7 @@ class LibraryScreen extends ConsumerWidget {
               const SettingsScreen(),
             ),
           ],
+          ),
         ),
       ),
     );
@@ -231,6 +251,7 @@ class _Profile extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final auth = ref.watch(authProvider);
+    final sync = auth.isLoggedIn ? ref.watch(personalizationSyncProvider) : null;
     final hasPhoto = auth.isLoggedIn && auth.userAvatar?.isNotEmpty == true;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
@@ -267,57 +288,207 @@ class _Profile extends ConsumerWidget {
                     fontWeight: FontWeight.w700,
                   ),
                 ),
-                const SizedBox(height: 4),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    minimumSize: const Size(44, 36),
-                    backgroundColor: auth.isLoggedIn
-                        ? Theme.of(context).colorScheme.surfaceContainer
-                        : Theme.of(context).colorScheme.onSurface,
-                    foregroundColor: auth.isLoggedIn
-                        ? Theme.of(context).colorScheme.onSurface
-                        : Theme.of(context).scaffoldBackgroundColor,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 6,
-                    ),
+                if (auth.isLoggedIn &&
+                    auth.channelHandle?.isNotEmpty == true) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    auth.channelHandle!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13, color: libraryMuted),
                   ),
-                  onPressed: () async {
-                    if (auth.isLoggedIn) {
-                      try {
-                        await ref.read(authProvider.notifier).logout();
-                      } catch (_) {
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                'Không thể xóa hết dữ liệu đăng nhập.',
-                              ),
+                ],
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        minimumSize: const Size(44, 36),
+                        backgroundColor: auth.isLoggedIn
+                            ? Theme.of(context).colorScheme.surfaceContainer
+                            : Theme.of(context).colorScheme.onSurface,
+                        foregroundColor: auth.isLoggedIn
+                            ? Theme.of(context).colorScheme.onSurface
+                            : Theme.of(context).scaffoldBackgroundColor,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                      ),
+                      onPressed: () async {
+                        if (auth.isLoggedIn) {
+                          try {
+                            await ref.read(authProvider.notifier).logout();
+                          } catch (_) {
+                            if (context.mounted) {
+                              ScaffoldMessenger.of(context).showSnackBar(
+                                const SnackBar(
+                                  content: Text(
+                                    'Không thể xóa hết dữ liệu đăng nhập.',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                        } else if (ModalRoute.of(context)?.isCurrent != false) {
+                          Navigator.of(context, rootNavigator: true).push(
+                            MaterialPageRoute<bool>(
+                              builder: (_) => const GoogleLoginWebView(),
+                              fullscreenDialog: true,
                             ),
                           );
                         }
-                      }
-                    } else if (ModalRoute.of(context)?.isCurrent != false) {
-                      Navigator.of(context, rootNavigator: true).push(
-                        MaterialPageRoute<bool>(
-                          builder: (_) => const GoogleLoginWebView(),
-                          fullscreenDialog: true,
+                      },
+                      child: Text(
+                        auth.isLoggedIn ? 'Đăng xuất' : 'Đăng nhập',
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
                         ),
-                      );
-                    }
-                  },
-                  child: Text(
-                    auth.isLoggedIn ? 'Đăng xuất' : 'Đăng nhập',
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+                      ),
                     ),
-                  ),
+                    if (auth.isLoggedIn && auth.availableChannels.length >= 2)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(44, 36),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          side: BorderSide(
+                            color: Theme.of(context).dividerColor,
+                          ),
+                          foregroundColor: Theme.of(
+                            context,
+                          ).colorScheme.onSurface,
+                        ),
+                        onPressed: () => _showChannelSwitcher(
+                          context,
+                          ref,
+                          auth.availableChannels,
+                        ),
+                        icon: const Icon(
+                          Icons.switch_account_outlined,
+                          size: 16,
+                        ),
+                        label: const Text(
+                          'Chuyển kênh',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    if (auth.isLoggedIn && sync != null)
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size(44, 36),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          side: BorderSide(
+                            color: Theme.of(context).dividerColor,
+                          ),
+                          foregroundColor: Theme.of(
+                            context,
+                          ).colorScheme.onSurface,
+                        ),
+                        onPressed: sync.isSyncing
+                            ? null
+                            : () => ref
+                                  .read(personalizationSyncProvider.notifier)
+                                  .syncAll(force: true),
+                        icon: sync.isSyncing
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : const Icon(Icons.sync_rounded, size: 16),
+                        label: Text(
+                          sync.isSyncing
+                              ? 'Đang đồng bộ...'
+                              : sync.errorMessage != null
+                              ? 'Thử đồng bộ lại'
+                              : 'Đồng bộ',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                  ],
                 ),
               ],
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  void _showChannelSwitcher(
+    BuildContext context,
+    WidgetRef ref,
+    List<AccountChannel> channels,
+  ) {
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      backgroundColor: const Color(0xff212121),
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.only(bottom: 12),
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 4, 16, 12),
+              child: Text(
+                'Chọn kênh YouTube',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+              ),
+            ),
+            for (final ch in channels)
+              ListTile(
+                leading: CircleAvatar(
+                  radius: 20,
+                  backgroundColor: const Color(0xff2f2f2f),
+                  foregroundImage: ch.userAvatar?.isNotEmpty == true
+                      ? CachedNetworkImageProvider(ch.userAvatar!)
+                      : null,
+                  onForegroundImageError: ch.userAvatar?.isNotEmpty == true
+                      ? (_, _) {}
+                      : null,
+                  child: const Icon(Icons.person_outline, size: 20),
+                ),
+                title: Text(
+                  ch.userName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                subtitle: Text(
+                  [
+                    if (ch.channelHandle?.isNotEmpty == true) ch.channelHandle!,
+                    if (ch.subscriberCountText?.isNotEmpty == true)
+                      ch.subscriberCountText!,
+                  ].join(' · '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: libraryMuted, fontSize: 12),
+                ),
+                trailing: ch.isSelected
+                    ? const Icon(Icons.check_rounded, color: Color(0xffff0033))
+                    : null,
+                onTap: () async {
+                  Navigator.pop(sheet);
+                  await ref.read(authProvider.notifier).switchChannel(ch);
+                },
+              ),
+          ],
+        ),
       ),
     );
   }
