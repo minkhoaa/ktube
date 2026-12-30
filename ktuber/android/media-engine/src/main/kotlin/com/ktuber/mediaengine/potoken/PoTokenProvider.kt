@@ -18,6 +18,7 @@ import android.webkit.WebViewClient
 import com.ktuber.mediaengine.extractor.MiniJson
 import com.ktuber.mediaengine.transport.TransportRequestPolicy
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
+import com.ktuber.mediaengine.upstream.YouTubeUrlRewriter
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -52,6 +53,7 @@ class PoTokenProvider(
     private val identityGeneration = AtomicLong()
     private var lastResetGeneration = 0L
     @Volatile internal var onIdentityChanged: (() -> Unit)? = null
+    @Volatile internal var onRejectedVisitorDataInvalidated: (() -> Unit)? = null
 
     val credentialState: CredentialState get() = when {
         released.get() -> CredentialState.UNAVAILABLE
@@ -216,6 +218,44 @@ class PoTokenProvider(
             }
             onIdentityChanged?.invoke()
             getOrOpenSharedPreferencesOnIo()?.edit()?.clear()?.apply()
+        }
+    }
+
+    internal fun invalidateRejectedVisitorData(rejectedVisitorData: String?) {
+        val rejected = rejectedVisitorData?.trim()?.takeIf { it.isNotBlank() } ?: return
+        val invalidatedGeneration: Long
+        synchronized(identityLock) {
+            val current = cache.getStaleVisitorDataOrNull() ?: cache.getValidToken()?.visitorData
+            if (current == null || !YouTubeUrlRewriter.visitorDataMatches(current, rejected)) return
+            lastResetGeneration = identityGeneration.incrementAndGet()
+            invalidatedGeneration = lastResetGeneration
+            cache.clear()
+            consecutiveFailures.set(0)
+            nextAllowedRetryAtMs.set(0L)
+            nextVisitorDataBgRetryAtMs.set(0L)
+            synchronized(visitorDataFlightLock) {
+                inFlightVisitorData?.complete(null)
+                inFlightVisitorData = null
+            }
+            onRejectedVisitorDataInvalidated?.invoke()
+        }
+        if (!released.get()) {
+            scope.launch {
+                synchronized(identityLock) {
+                    if (identityGeneration.get() != invalidatedGeneration) return@synchronized
+                    runCatching {
+                        getOrOpenSharedPreferencesOnIo()?.edit()
+                            ?.remove(KEY_VISITOR_DATA)
+                            ?.remove(KEY_VISITOR_DATA_AT)
+                            ?.remove(KEY_PO_TOKEN)
+                            ?.remove(KEY_PO_TOKEN_VD)
+                            ?.remove(KEY_PO_TOKEN_AT)
+                            ?.remove(KEY_PO_TOKEN_EXP)
+                            ?.remove(KEY_PO_TOKEN_SOURCE)
+                            ?.apply()
+                    }
+                }
+            }
         }
     }
 

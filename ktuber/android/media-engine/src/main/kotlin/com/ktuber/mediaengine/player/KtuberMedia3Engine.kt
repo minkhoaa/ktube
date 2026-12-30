@@ -382,6 +382,9 @@ class KtuberMedia3Engine internal constructor(
         var behindLiveRecoveryAttempts = 0
         var presentationFailoverAttempts = 0
         var refreshAttempted = false
+        var refreshAttempts = 0
+        var refreshExhausted = false
+        var recoveryResumePositionMs: Long? = null
         var lastLoadResource: String? = null
         var terminalErrorCode: String? = null
         var selectedQualityLabel: String = QUALITY_AUTO
@@ -440,6 +443,9 @@ class KtuberMedia3Engine internal constructor(
             behindLiveRecoveryAttempts = 0
             presentationFailoverAttempts = 0
             refreshAttempted = false
+            refreshAttempts = 0
+            refreshExhausted = false
+            recoveryResumePositionMs = null
             lastLoadResource = null
             pendingSeekMs = null
             lastExplicitSeekTargetMs = null
@@ -497,6 +503,7 @@ class KtuberMedia3Engine internal constructor(
     private var retained: RetainedMain? = null
     private var flutterAttachments = 0
     private var backgroundAuthorized = false
+    @Volatile private var watchForeground = false
 
     private fun revokeRetention() {
         if (retained != null) extractor.onValidatedNetwork = null
@@ -533,6 +540,7 @@ class KtuberMedia3Engine internal constructor(
         if (flutterAttachments == 0) return
         flutterAttachments--
         if (flutterAttachments != 0) return
+        watchForeground = false
         val holder = slots[SLOT_MAIN] ?: return
         if (backgroundAuthorized && authorized() && holder.startupConfirmed &&
             !holder.isOfflinePlayback && holder.terminalErrorMessage == null &&
@@ -649,7 +657,79 @@ class KtuberMedia3Engine internal constructor(
         }
     }
 
+    fun setWatchForeground(visible: Boolean) {
+        watchForeground = visible
+        postOrRunOnMain {
+            val holder = slots[SLOT_MAIN] ?: return@postOrRunOnMain
+            if (!visible) {
+                holder.player?.let { player ->
+                    if (canConfirmBackgroundWithoutSurface(holder, player)) {
+                        confirmRecoveryIfPlaying(holder, player)
+                    }
+                }
+            }
+            updateStartupWatchdog(holder)
+        }
+    }
+
     fun isBackgroundPlaybackEnabled(): Boolean = wakeMode != C.WAKE_MODE_NONE
+
+    fun foregroundRetentionPhase(slot: String = SLOT_MAIN): ForegroundRetentionPhase {
+        if (!isBackgroundPlaybackEnabled()) return ForegroundRetentionPhase.NONE
+        val holder = slots[normalizeSlot(slot)] ?: return ForegroundRetentionPhase.NONE
+        if (holder.isStandby || holder.terminalErrorMessage != null || holder.currentVideoId == null) {
+            return ForegroundRetentionPhase.NONE
+        }
+        if ((holder.isPreparingNewSource || holder.awaitingRecoveryPlayback) && playbackIntent(holder)) {
+            return ForegroundRetentionPhase.RECOVERY_OR_PREPARING
+        }
+        val player = holder.player ?: return ForegroundRetentionPhase.NONE
+        if (player.playbackState == Player.STATE_IDLE &&
+            player.playWhenReady &&
+            !holder.pausedWhilePreparing
+        ) {
+            val error = player.playerError
+            if (error != null && canRecoverFromError(holder, player, error)) {
+                return ForegroundRetentionPhase.RECOVERY_OR_PREPARING
+            }
+        }
+        if (player.playbackState == Player.STATE_ENDED &&
+            player.playWhenReady &&
+            !holder.pausedWhilePreparing
+        ) {
+            return ForegroundRetentionPhase.AUTO_ADVANCE
+        }
+        return ForegroundRetentionPhase.NONE
+    }
+
+    private fun canRecoverFromError(
+        holder: SlotHolder,
+        player: ExoPlayer,
+        error: PlaybackException,
+    ): Boolean {
+        if (holder.isOfflinePlayback || holder.currentManifest == null || holder.lastPlayRequest == null) {
+            return false
+        }
+        if (error.causeChain().any { it is InnerTubeException || it is CancellationException }) {
+            return false
+        }
+        val behind = error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW
+        if (behind && isLiveSource(holder, player)) {
+            return holder.behindLiveRecoveryAttempts == 0 ||
+                (holder.behindLiveRecoveryAttempts == 1 && !holder.refreshAttempted)
+        }
+        val rejected = KtuberLoadErrorHandlingPolicy.isExpiredUrl(error)
+        if (rejected && isSourceRejection(error)) {
+            return canRetryClientRefresh(holder) || canFailOverToHlsOnRejection(holder)
+        }
+        return !rejected && isPresentationFailure(holder, error) && canFailOver(holder)
+    }
+
+    enum class ForegroundRetentionPhase(val graceMs: Long) {
+        NONE(0L),
+        AUTO_ADVANCE(AUTO_ADVANCE_FOREGROUND_GRACE_MS),
+        RECOVERY_OR_PREPARING(RECOVERY_FOREGROUND_GRACE_MS),
+    }
 
     fun getCacheSizeBytes(): Long = simpleCache.cacheSpace
 
@@ -1969,8 +2049,7 @@ class KtuberMedia3Engine internal constructor(
 
                     player.repeatMode = if (request.loop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                     installSource(holder, player, enrichedSource, request.startPositionMs.coerceAtLeast(0L))
-                    player.playWhenReady = effectiveAutoPlay
-                    player.prepare()
+                    preparePlayerWithPlayWhenReady(player, effectiveAutoPlay)
 
                     rebindEffects(holder, player.audioSessionId)
                     startProgressTickerOnMain(holder)
@@ -2144,8 +2223,7 @@ class KtuberMedia3Engine internal constructor(
                 installSource(holder, player, enrichedSource, request.startPositionMs.takeIf { it > 0L }, resolved)
                 holder.pausedWhilePreparing = false
                 holder.resumedWhilePreparing = false
-                player.playWhenReady = effectiveAutoPlay
-                player.prepare()
+                preparePlayerWithPlayWhenReady(player, effectiveAutoPlay)
                 updateStartupWatchdog(holder)
 
                 rebindEffects(holder, player.audioSessionId)
@@ -2464,9 +2542,10 @@ class KtuberMedia3Engine internal constructor(
 
     fun seekTo(slot: String, positionMs: Long): Boolean = runActiveSlotCommandOnMain(normalizeSlot(slot)) { holder ->
         if (holder.slot == SLOT_MAIN) cancelSeekPreview()
-        holder.recoveryBaselineMs = null
         val requested = positionMs.coerceAtLeast(0L)
         if (holder.isPreparingNewSource) {
+            holder.recoveryBaselineMs = null
+            holder.recoveryResumePositionMs = null
             holder.pendingSeekMs = requested
             holder.lastExplicitSeekTargetMs = requested
             holder.lastPlayingProgressSampleMs = null
@@ -2481,6 +2560,8 @@ class KtuberMedia3Engine internal constructor(
             val isPlaceholder = index in 0 until timeline.windowCount &&
                 timeline.getWindow(index, Timeline.Window()).isPlaceholder
             if (isPlaceholder) {
+                holder.recoveryBaselineMs = null
+                holder.recoveryResumePositionMs = null
                 holder.pendingSeekMs = requested
                 holder.lastExplicitSeekTargetMs = requested
                 holder.lastPlayingProgressSampleMs = null
@@ -2491,6 +2572,8 @@ class KtuberMedia3Engine internal constructor(
         }
         if (!window.isSeekable) return@runActiveSlotCommandOnMain false
         val clamped = clampVodPosition(requested, window.durationMs)
+        holder.recoveryBaselineMs = null
+        holder.recoveryResumePositionMs = null
         holder.lastExplicitSeekTargetMs = clamped
         holder.lastPlayingProgressSampleMs = null
         holder.isRefreshingPausedFrame = false
@@ -3080,12 +3163,32 @@ class KtuberMedia3Engine internal constructor(
                 player?.isCurrentMediaItemLive == true)
     }
 
-    private fun confirmRecoveryIfPlaying(holder: SlotHolder, player: ExoPlayer) {
-        val backgroundReadyNoSurface = holder.slot == SLOT_MAIN &&
+    private fun canConfirmBackgroundWithoutSurface(holder: SlotHolder, player: ExoPlayer): Boolean =
+        holder.slot == SLOT_MAIN &&
+            !watchForeground &&
+            isBackgroundPlaybackEnabled() &&
             holder.attachedSurface?.isValid != true &&
             !holder.isAudioOnly &&
             player.playbackState == Player.STATE_READY &&
             player.playWhenReady
+
+    private fun preparePlayerWithPlayWhenReady(player: ExoPlayer, desiredPlayWhenReady: Boolean) {
+        if (!desiredPlayWhenReady) {
+            if (player.playWhenReady) {
+                player.playWhenReady = false
+            }
+            player.prepare()
+            return
+        }
+        val wasPlayWhenReady = player.playWhenReady
+        player.prepare()
+        if (!wasPlayWhenReady && !player.playWhenReady) {
+            player.playWhenReady = true
+        }
+    }
+
+    private fun confirmRecoveryIfPlaying(holder: SlotHolder, player: ExoPlayer) {
+        val backgroundReadyNoSurface = canConfirmBackgroundWithoutSurface(holder, player)
         if (!player.isPlaying || holder.isPreparingNewSource || holder.terminalErrorMessage != null ||
             holder.isStandby || (!holder.isAudioOnly && !holder.isFirstFrameRendered && !backgroundReadyNoSurface) ||
             !matchesPreparedVideo(holder, player) || (holder.awaitingRecoveryPlayback && !holder.recoveryPlaying)
@@ -3103,6 +3206,9 @@ class KtuberMedia3Engine internal constructor(
         holder.activeRecoveryReason = null
         holder.attemptedClientsForFailure.clear()
         holder.refreshAttempted = false
+        holder.refreshAttempts = 0
+        holder.refreshExhausted = false
+        holder.recoveryResumePositionMs = null
         holder.behindLiveRecoveryAttempts = 0
     }
 
@@ -3217,6 +3323,15 @@ class KtuberMedia3Engine internal constructor(
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (holder.playerListener !== this || player.playWhenReady != playWhenReady ||
                     !matchesPreparedVideo(holder, player) || holder.terminalErrorMessage != null) return
+                if (!playWhenReady && reason != Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) {
+                    Log.w(
+                        TAG,
+                        "Playback playWhenReady cleared on ${holder.slot}: videoId=${holder.currentVideoId} " +
+                            "gen=${holder.playGeneration} attempt=${holder.sourceAttemptId} " +
+                            "reason=$reason state=${player.playbackState} posMs=${player.currentPosition} " +
+                            "bufMs=${player.bufferedPosition} recovering=${holder.awaitingRecoveryPlayback}",
+                    )
+                }
                 if (holder.isPreparingNewSource && holder.awaitingRecoveryPlayback) {
                     holder.pausedWhilePreparing = !playWhenReady
                     holder.resumedWhilePreparing = playWhenReady
@@ -3227,6 +3342,26 @@ class KtuberMedia3Engine internal constructor(
                         isActivePlaybackSession() && player.playbackState == Player.STATE_BUFFERING &&
                         !holder.isRefreshingPausedFrame)) {
                     emitState(holder, STATUS_LOADING, null)
+                } else if (isActivePlaybackSession() && !holder.isStandby &&
+                    !holder.isRefreshingPausedFrame && player.playbackState == Player.STATE_READY) {
+                    emitDerivedState(holder, player)
+                }
+            }
+
+            override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                if (!isActivePlaybackSession() || holder.isStandby) return
+                if (playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+                    Log.w(
+                        TAG,
+                        "Playback suppressed on ${holder.slot}: videoId=${holder.currentVideoId} " +
+                            "gen=${holder.playGeneration} attempt=${holder.sourceAttemptId} " +
+                            "suppression=$playbackSuppressionReason state=${player.playbackState} " +
+                            "posMs=${player.currentPosition} bufMs=${player.bufferedPosition}",
+                    )
+                }
+                updateStartupWatchdog(holder)
+                if (!holder.isRefreshingPausedFrame && player.playbackState == Player.STATE_READY) {
+                    emitDerivedState(holder, player)
                 }
             }
 
@@ -3313,8 +3448,15 @@ class KtuberMedia3Engine internal constructor(
                                 recoverLiveWindowOnMain(holder, player, error)
                                 return
                             }
-                            rejected && !holder.refreshAttempted && isSourceRejection(error) -> {
+                            rejected && isSourceRejection(error) && canRetryClientRefresh(holder) -> {
                                 recoverExpiredUrlOnMain(holder, player, error)
+                                return
+                            }
+                            rejected && isSourceRejection(error) && canFailOverToHlsOnRejection(holder) -> {
+                                replaceSourceOnMain(
+                                    holder, player, RecoveryReason.HTTP_403_410, error,
+                                    refresh = false, hlsOnlyFallback = true,
+                                )
                                 return
                             }
                             !rejected && isPresentationFailure(holder, error) &&
@@ -3723,6 +3865,15 @@ class KtuberMedia3Engine internal constructor(
         else -> false
     }
 
+    private fun canRetryClientRefresh(holder: SlotHolder): Boolean =
+        !holder.refreshExhausted && holder.refreshAttempts < MAX_403_REFRESH_ATTEMPTS
+
+    private fun canFailOverToHlsOnRejection(holder: SlotHolder): Boolean =
+        holder.presentationFailoverAttempts < MAX_PRESENTATION_FAILOVERS &&
+            VOD_HLS_CANDIDATE_ID in holder.remainingCandidateIds &&
+            VOD_HLS_CANDIDATE_ID !in holder.attemptedCandidateIds &&
+            !holder.currentManifest?.hlsManifestUrl.isNullOrBlank()
+
     private fun canFailOver(holder: SlotHolder): Boolean =
         holder.presentationFailoverAttempts < MAX_PRESENTATION_FAILOVERS &&
             holder.remainingCandidateIds.any { it !in holder.attemptedCandidateIds }
@@ -3814,9 +3965,15 @@ class KtuberMedia3Engine internal constructor(
             holder.pausedWhilePreparing = false
             holder.resumedWhilePreparing = false
             try {
-                player.playWhenReady = resume
+                if (!resume && player.playWhenReady) {
+                    player.playWhenReady = false
+                }
+                val wasPlayWhenReady = player.playWhenReady
                 player.seekToDefaultPosition()
                 player.prepare()
+                if (resume && !wasPlayWhenReady && !player.playWhenReady) {
+                    player.playWhenReady = true
+                }
                 updateStartupWatchdog(holder)
                 return
             } catch (_: IllegalStateException) {
@@ -3834,7 +3991,13 @@ class KtuberMedia3Engine internal constructor(
         player: ExoPlayer,
         originalError: PlaybackException,
     ) {
-        holder.currentManifest?.let { holder.attemptedClientsForFailure += it.clientUsed }
+        val manifest = holder.currentManifest
+        if (manifest != null) {
+            holder.attemptedClientsForFailure += manifest.clientUsed
+            if (KtuberLoadErrorHandlingPolicy.extractHttpStatusCode(originalError) == 403) {
+                extractor.recordClientMediaRejection(manifest.clientUsed, manifest.visitorDataUsed)
+            }
+        }
         replaceSourceOnMain(holder, player, RecoveryReason.HTTP_403_410, originalError, refresh = true)
     }
 
@@ -3844,6 +4007,7 @@ class KtuberMedia3Engine internal constructor(
         reason: RecoveryReason,
         originalError: PlaybackException?,
         refresh: Boolean,
+        hlsOnlyFallback: Boolean = false,
     ) {
         val videoId = holder.currentVideoId ?: return
         val request = holder.lastPlayRequest ?: return
@@ -3854,14 +4018,32 @@ class KtuberMedia3Engine internal constructor(
         val failedAttempt = holder.sourceAttemptId
         val previousEpoch = holder.sourceNetworkEpoch
         val previousCandidate = holder.activeCandidateId
+        val previousPresentation = holder.activePresentationType
         val excluded = holder.attemptedCandidateIds.toSet()
         val alternatives = holder.remainingCandidateIds
         val rejectedClients = holder.attemptedClientsForFailure.toSet()
         val failedMimes = holder.failedVideoMimes.toSet()
         val preferredQualityHeight = holder.preferredQualityHeight
         val preferVietnameseAudio = holder.preferVietnameseAudio
-        val resumePos = if (isLiveSource(holder, player)) 0L else player.currentPosition.coerceAtLeast(0L)
-        if (refresh) holder.refreshAttempted = true else holder.presentationFailoverAttempts++
+        val liveSource = isLiveSource(holder, player)
+        val observedPos = if (liveSource) 0L else player.currentPosition.coerceAtLeast(0L)
+        val resumePos = if (liveSource) {
+            0L
+        } else {
+            val candidate = if (holder.awaitingRecoveryPlayback) {
+                maxOf(observedPos, holder.recoveryResumePositionMs ?: 0L)
+            } else {
+                observedPos
+            }
+            holder.recoveryResumePositionMs = candidate.takeIf { it > 0L }
+            candidate
+        }
+        if (refresh) {
+            holder.refreshAttempted = true
+            if (reason == RecoveryReason.HTTP_403_410) holder.refreshAttempts++
+        } else {
+            holder.presentationFailoverAttempts++
+        }
         holder.standbyUpstream = null
         beginRecovery(holder, player, reason, originalError)
         if (holder.playGeneration != generation || !matchesPreparedVideo(holder, player)) return
@@ -3900,17 +4082,31 @@ class KtuberMedia3Engine internal constructor(
                 )
                 val rotate = reason == RecoveryReason.HTTP_403_410
                 val clientChanged = freshManifest.clientUsed != previous.clientUsed
+                val returnedAlreadyRejectedClient = rotate && refresh && freshManifest.clientUsed in rejectedClients
+                val skipMergedDirectOnSameClient403 = returnedAlreadyRejectedClient &&
+                    previousPresentation == PresentationType.VOD_IN_MEMORY_DASH &&
+                    !freshManifest.hlsManifestUrl.isNullOrBlank()
                 val renewed = rotate && (clientChanged ||
                     freshManifest.fetchedAtMs != previous.fetchedAtMs || extractor.networkEpoch != previousEpoch ||
                     freshManifest.hlsManifestUrl != previous.hlsManifestUrl ||
                     freshManifest.dashManifestUrl != previous.dashManifestUrl ||
                     freshManifest.videoStreams != previous.videoStreams || freshManifest.audioStreams != previous.audioStreams ||
                     freshManifest.progressiveStreams != previous.progressiveStreams)
+                val excludedForResolve = when {
+                    refresh && (!rotate || clientChanged) -> excluded - setOfNotNull(previousCandidate)
+                    skipMergedDirectOnSameClient403 -> excluded + VOD_MERGED_PROGRESSIVE_CANDIDATE_ID
+                    else -> excluded
+                }
+                val eligibleForResolve = when {
+                    hlsOnlyFallback -> setOf(VOD_HLS_CANDIDATE_ID)
+                    refresh || retry || failedMimes.isNotEmpty() -> null
+                    else -> alternatives
+                }
                 val resolved = buildStreamSourceResolver(preferredQualityHeight, preferVietnameseAudio, role = role).resolve(
                     freshManifest, dataSourceFactory,
-                    excludedCandidateIds = if (refresh && (!rotate || clientChanged)) excluded - setOfNotNull(previousCandidate) else excluded,
-                    eligibleCandidateIds = if (refresh || retry || failedMimes.isNotEmpty()) null else alternatives,
-                    freshEquivalentId = previousCandidate.takeIf { renewed },
+                    excludedCandidateIds = excludedForResolve,
+                    eligibleCandidateIds = eligibleForResolve,
+                    freshEquivalentId = if (hlsOnlyFallback) null else previousCandidate.takeIf { renewed },
                     excludedVideoMimes = failedMimes,
                 ) ?: throw IllegalStateException("No untried playable presentation")
                 ensureActive()
@@ -3933,6 +4129,9 @@ class KtuberMedia3Engine internal constructor(
                         return@withContext
                     }
                     validateForInstall(freshManifest, videoId)
+                    if (returnedAlreadyRejectedClient) {
+                        holder.refreshExhausted = true
+                    }
                     val effectivePlayWhenReady = (player.playWhenReady || holder.resumedWhilePreparing) && !holder.pausedWhilePreparing
                     if (effectivePlayWhenReady) {
                         pauseOtherSlotsOnMain(activeSlot = slot)
@@ -4001,8 +4200,7 @@ class KtuberMedia3Engine internal constructor(
                     }
                     holder.pausedWhilePreparing = false
                     holder.resumedWhilePreparing = false
-                    player.playWhenReady = effectivePlayWhenReady
-                    player.prepare()
+                    preparePlayerWithPlayWhenReady(player, effectivePlayWhenReady)
                     updateStartupWatchdog(holder)
                     if (holder.terminalErrorMessage == null) startProgressTickerOnMain(holder)
                 }
@@ -4947,6 +5145,11 @@ class KtuberMedia3Engine internal constructor(
         internal const val COLD_FAST_START_MAX_FPS = 35
 
         private const val MAX_PRESENTATION_FAILOVERS = 3
+        private const val MAX_403_REFRESH_ATTEMPTS = 3
+        private const val RECOVERY_FOREGROUND_GRACE_MS = 15_000L
+        private const val AUTO_ADVANCE_FOREGROUND_GRACE_MS = 10_000L
+        private const val VOD_HLS_CANDIDATE_ID = "HlsAndProgressive:VOD_HLS"
+        private const val VOD_MERGED_PROGRESSIVE_CANDIDATE_ID = "HlsAndProgressive:VOD_MERGED_PROGRESSIVE"
         private const val PROGRESS_INTERVAL_MS = 250L
 
         internal fun isShortsFamilySlot(slot: String): Boolean {

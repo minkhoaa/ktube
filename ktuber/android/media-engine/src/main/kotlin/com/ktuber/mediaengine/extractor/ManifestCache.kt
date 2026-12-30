@@ -15,7 +15,7 @@ internal class ManifestCache(
 ) {
     data class CacheKey(val videoId: String, val role: PlaybackRole, val intent: PlaybackIntent = PlaybackIntent.VIDEO_AUDIO)
 
-    private class InFlightEntry(val generation: Long) {
+    private class InFlightEntry(val generation: Long, val clientEpoch: Long) {
         val deferred = CompletableDeferred<EngineStreamManifest>()
         lateinit var job: Job
         var waiterCount = 0
@@ -23,6 +23,8 @@ internal class ManifestCache(
 
     private val lock = Any()
     private val generation = AtomicLong(0L)
+    private var clientInvalidationEpoch = 0L
+    private val invalidatedClientEpoch = HashMap<String, Long>()
 
     private val lru = object : LinkedHashMap<CacheKey, EngineStreamManifest>(
         maxEntries + 4,
@@ -84,6 +86,28 @@ internal class ManifestCache(
         }
     }
 
+    fun invalidateClient(clientUsed: String) {
+        val normalized = ClientConfigStore.resolveClientName(clientUsed)
+        synchronized(lock) {
+            clientInvalidationEpoch++
+            invalidatedClientEpoch[normalized] = clientInvalidationEpoch
+            val iterator = lru.entries.iterator()
+            while (iterator.hasNext()) {
+                val cached = iterator.next().value
+                if (cached.clientUsed == clientUsed ||
+                    ClientConfigStore.resolveClientName(cached.clientUsed) == normalized
+                ) {
+                    iterator.remove()
+                }
+            }
+        }
+    }
+
+    private fun isClientInvalidatedSince(clientUsed: String, sinceEpoch: Long): Boolean {
+        val normalized = ClientConfigStore.resolveClientName(clientUsed)
+        return (invalidatedClientEpoch[normalized] ?: 0L) > sinceEpoch
+    }
+
     fun size(): Int = synchronized(lock) { lru.size }
 
     fun clear() {
@@ -124,15 +148,21 @@ internal class ManifestCache(
     ): EngineStreamManifest? {
         val entry = synchronized(lock) {
             val fetchGen = generation.get()
+            val startClientEpoch = clientInvalidationEpoch
             val cached = lru[key]
-            val excludedHit = cached != null && cached.clientUsed in excludedClients
+            val excludedHit = cached != null && (
+                cached.clientUsed in excludedClients ||
+                    ClientConfigStore.resolveClientName(cached.clientUsed) in excludedClients
+                )
             if (!forceRefresh && !excludedHit && cached != null && cached.isReusable(clockMs())) return cached
             lru.remove(key)
             val existing = inFlight[key]
-            val flight = if (!forceRefresh && excludedClients.isEmpty() && existing != null && existing.generation == fetchGen) {
+            val flight = if (!forceRefresh && excludedClients.isEmpty() && existing != null &&
+                existing.generation == fetchGen && existing.clientEpoch == startClientEpoch
+            ) {
                 existing
             } else {
-                InFlightEntry(fetchGen).also {
+                InFlightEntry(fetchGen, startClientEpoch).also {
                     inFlight[key] = it
                     initializeFlight(key, it, flightScope, fetcher)
                 }
@@ -149,7 +179,15 @@ internal class ManifestCache(
                 if (generation.get() != entry.generation) return null
                 throw failure
             }
-            return result.takeIf { generation.get() == entry.generation }
+            return synchronized(lock) {
+                if (generation.get() != entry.generation ||
+                    isClientInvalidatedSince(result.clientUsed, entry.clientEpoch)
+                ) {
+                    null
+                } else {
+                    result
+                }
+            }
         } finally {
             val orphaned = synchronized(lock) {
                 entry.waiterCount--
@@ -172,8 +210,9 @@ internal class ManifestCache(
                 val manifest = fetcher()
                 if (manifest.videoId != key.videoId) throw IOException("Response video identity mismatch")
                 synchronized(lock) {
+                    val clientInvalidated = isClientInvalidatedSince(manifest.clientUsed, entry.clientEpoch)
                     if (inFlight[key] === entry) {
-                        if (manifest.isReusable(clockMs())) lru[key] = manifest
+                        if (!clientInvalidated && manifest.isReusable(clockMs())) lru[key] = manifest
                         inFlight.remove(key)
                     }
                 }

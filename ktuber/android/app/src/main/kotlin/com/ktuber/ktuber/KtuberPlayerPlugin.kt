@@ -58,11 +58,22 @@ class KtuberPlayerPlugin(
     private class SlotSurfaceEntry(
         @Volatile var slot: String,
         val producer: TextureRegistry.SurfaceProducer,
-        @Volatile var currentSurface: Surface? = null,
-        @Volatile var surfaceEpoch: Long = 0L,
+        val surfaceState: SlotSurfaceState<Surface> = SlotSurfaceState(Surface::isValid),
         var width: Int = 0,
         var height: Int = 0,
-    )
+    ) {
+        var currentSurface: Surface?
+            get() = surfaceState.currentSurface
+            set(value) {
+                surfaceState.currentSurface = value
+            }
+
+        var surfaceEpoch: Long
+            get() = surfaceState.surfaceEpoch
+            set(value) {
+                surfaceState.surfaceEpoch = value
+            }
+    }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pluginScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -97,6 +108,7 @@ class KtuberPlayerPlugin(
 
     fun setWatchForeground(visible: Boolean) {
         watchForeground = visible
+        engine?.setWatchForeground(visible)
         if (!visible) {
             touches.clear()
             acceptedTap = null
@@ -175,6 +187,7 @@ class KtuberPlayerPlugin(
         val sharedEngine = KtuberEngineHolder.getOrCreate(context)
         engine = sharedEngine
         sharedEngine.onFlutterAttached()
+        sharedEngine.setWatchForeground(watchForeground)
         sharedEngine.addListener(this)
 
         methodChannel = MethodChannel(binding.binaryMessenger, METHOD_CHANNEL).also {
@@ -217,9 +230,7 @@ class KtuberPlayerPlugin(
         engine?.releaseStandbyShorts()
 
         for ((slot, entry) in slotSurfaces) {
-            val capturedSurface = entry.currentSurface
-            entry.surfaceEpoch++
-            entry.currentSurface = null
+            val capturedSurface = entry.surfaceState.release()
             engine?.clearVideoSurface(slot, capturedSurface)
             engine?.setSlotTextureId(slot, null)
             runCatching { entry.producer.release() }
@@ -799,15 +810,7 @@ class KtuberPlayerPlugin(
         }
 
         slotSurfaces[slot]?.let { entry ->
-            val validSurface = entry.currentSurface?.takeIf { it.isValid }
-                ?: runCatching { entry.producer.surface }.getOrNull()?.takeIf { it.isValid }
-            if (validSurface != null) {
-                if (entry.currentSurface !== validSurface) entry.surfaceEpoch++
-                entry.currentSurface = validSurface
-                currentEngine.setVideoSurface(slot, validSurface, textureId = entry.producer.id())
-            } else {
-                currentEngine.setSlotTextureId(slot, entry.producer.id())
-            }
+            syncAttachableSurfaceOnMain(slot, entry, currentEngine)
         }
 
         val gesture = if (slot == KtuberMedia3Engine.SLOT_MAIN) {
@@ -868,6 +871,7 @@ class KtuberPlayerPlugin(
                 } else {
                     val epoch = ++watchEpoch
                     pendingAlternate = null
+                    mainHandler.removeCallbacks(expireWatch)
                     mainHandler.removeCallbacks(expireQuickReturn)
                     runCatching {
                         val retained = currentEngine.retainedWatch(
@@ -1000,16 +1004,7 @@ class KtuberPlayerPlugin(
             )
         }
         slotSurfaces[standbySlot]?.let { standbyEntry ->
-            val validSurface = standbyEntry.currentSurface?.takeIf { it.isValid }
-                ?: runCatching { standbyEntry.producer.surface }.getOrNull()?.takeIf { it.isValid }
-            if (validSurface != null) {
-                if (standbyEntry.currentSurface !== validSurface) standbyEntry.surfaceEpoch++
-                standbyEntry.currentSurface = validSurface
-                currentEngine.setVideoSurface(standbySlot, validSurface, textureId = standbyEntry.producer.id())
-            } else {
-                currentEngine.clearVideoSurface(standbySlot, standbyEntry.currentSurface)
-                currentEngine.setSlotTextureId(standbySlot, standbyEntry.producer.id())
-            }
+            syncAttachableSurfaceOnMain(standbySlot, standbyEntry, currentEngine, clearOnInvalid = true)
         }
 
         val forceRefresh = call.argument<Boolean>("forceRefresh") ?: false
@@ -1112,15 +1107,7 @@ class KtuberPlayerPlugin(
                 existing.height = initialHeight
                 runCatching { existing.producer.setSize(initialWidth, initialHeight) }
             }
-            val surface = existing.currentSurface?.takeIf { it.isValid }
-                ?: runCatching { existing.producer.surface }.getOrNull()?.takeIf { it.isValid }
-            if (surface != null) {
-                if (existing.currentSurface !== surface) existing.surfaceEpoch++
-                existing.currentSurface = surface
-                currentEngine.setVideoSurface(slot, surface, textureId = existing.producer.id())
-            } else {
-                currentEngine.setSlotTextureId(slot, existing.producer.id())
-            }
+            syncAttachableSurfaceOnMain(slot, existing, currentEngine)
             return existing
         }
 
@@ -1144,30 +1131,35 @@ class KtuberPlayerPlugin(
                         if (entry.width > 0 && entry.height > 0) {
                             runCatching { producer.setSize(entry.width, entry.height) }
                         }
+                        val previousSurface = entry.currentSurface
                         val freshSurface = runCatching { producer.surface }.getOrNull()
-                        entry.surfaceEpoch++
-                        entry.currentSurface = freshSurface
-                        currentEngine.setVideoSurface(currentSlot, freshSurface, textureId = producer.id())
-                        if (freshSurface != null && freshSurface.isValid) {
+                        val validSurface = entry.surfaceState.onSurfaceAvailable(freshSurface)
+                        if (validSurface != null) {
+                            currentEngine.setVideoSurface(currentSlot, validSurface, textureId = producer.id())
                             currentEngine.refreshPausedFrame(currentSlot)
+                        } else {
+                            if (previousSurface != null) {
+                                currentEngine.clearVideoSurface(currentSlot, previousSurface)
+                            }
+                            currentEngine.setSlotTextureId(currentSlot, producer.id())
                         }
                     }
                 }
 
                 override fun onSurfaceCleanup() {
                     val capturedSlot = entry.slot
-                    val capturedSurface = entry.currentSurface
-                    val capturedEpoch = entry.surfaceEpoch
+                    val snapshot = entry.surfaceState.snapshot()
                     runOnMainBlocking(timeoutMs = 1_000L) {
-                        if (entry.surfaceEpoch != capturedEpoch) {
+                        if (!entry.surfaceState.onSurfaceCleanup(snapshot.epoch)) {
                             return@runOnMainBlocking
                         }
                         val currentSlot = entry.slot
-                        entry.currentSurface = null
                         if (slotSurfaces[currentSlot] === entry) {
-                            currentEngine.clearVideoSurface(currentSlot, capturedSurface)
-                        } else if (capturedSurface != null && slotSurfaces[capturedSlot] !== entry) {
-                            currentEngine.clearVideoSurface(capturedSlot, capturedSurface)
+                            if (snapshot.surface != null) {
+                                currentEngine.clearVideoSurface(currentSlot, snapshot.surface)
+                            }
+                        } else if (snapshot.surface != null && slotSurfaces[capturedSlot] !== entry) {
+                            currentEngine.clearVideoSurface(capturedSlot, snapshot.surface)
                         }
                     }
                 }
@@ -1185,11 +1177,29 @@ class KtuberPlayerPlugin(
         return entry
     }
 
+    private fun syncAttachableSurfaceOnMain(
+        slot: String,
+        entry: SlotSurfaceEntry,
+        currentEngine: KtuberMedia3Engine,
+        clearOnInvalid: Boolean = true,
+    ) {
+        val previousSurface = entry.currentSurface
+        val validSurface = entry.surfaceState.resolveAttachableSurface {
+            runCatching { entry.producer.surface }.getOrNull()
+        }
+        if (validSurface != null) {
+            currentEngine.setVideoSurface(slot, validSurface, textureId = entry.producer.id())
+        } else {
+            if (clearOnInvalid && previousSurface != null) {
+                currentEngine.clearVideoSurface(slot, previousSurface)
+            }
+            currentEngine.setSlotTextureId(slot, entry.producer.id())
+        }
+    }
+
     private fun releaseSlotSurface(slot: String, currentEngine: KtuberMedia3Engine) {
         val entry = slotSurfaces.remove(slot) ?: return
-        val capturedSurface = entry.currentSurface
-        entry.surfaceEpoch++
-        entry.currentSurface = null
+        val capturedSurface = entry.surfaceState.release()
         currentEngine.clearVideoSurface(slot, capturedSurface)
         runCatching { entry.producer.release() }
     }
@@ -1297,5 +1307,60 @@ class KtuberPlayerPlugin(
         private const val DEFERRED_STANDBY_TEARDOWN_MS = 250L
         const val METHOD_CHANNEL = "com.ktuber.ktuber/media_engine"
         const val EVENT_CHANNEL = "com.ktuber.ktuber/media_engine_events"
+    }
+}
+
+internal class SlotSurfaceState<S : Any>(
+    private val isValidSurface: (S) -> Boolean,
+) {
+    data class SurfaceSnapshot<S : Any>(val surface: S?, val epoch: Long)
+
+    @Volatile var currentSurface: S? = null
+    @Volatile var surfaceEpoch: Long = 0L
+    @Volatile var isCleanedUp: Boolean = false
+        private set
+
+    @Synchronized
+    fun snapshot(): SurfaceSnapshot<S> = SurfaceSnapshot(currentSurface, surfaceEpoch)
+
+    @Synchronized
+    fun resolveAttachableSurface(fetchProducerSurface: () -> S?): S? {
+        if (isCleanedUp) return null
+        val existing = currentSurface?.takeIf(isValidSurface)
+        if (existing != null) return existing
+        val fetched = fetchProducerSurface()?.takeIf(isValidSurface)
+        if (fetched != null) {
+            if (currentSurface !== fetched) surfaceEpoch++
+            currentSurface = fetched
+            return fetched
+        }
+        currentSurface = null
+        return null
+    }
+
+    @Synchronized
+    fun onSurfaceAvailable(freshSurface: S?): S? {
+        isCleanedUp = false
+        surfaceEpoch++
+        val valid = freshSurface?.takeIf(isValidSurface)
+        currentSurface = valid
+        return valid
+    }
+
+    @Synchronized
+    fun onSurfaceCleanup(capturedEpoch: Long): Boolean {
+        if (surfaceEpoch != capturedEpoch) return false
+        isCleanedUp = true
+        currentSurface = null
+        return true
+    }
+
+    @Synchronized
+    fun release(): S? {
+        val captured = currentSurface
+        surfaceEpoch++
+        isCleanedUp = false
+        currentSurface = null
+        return captured
     }
 }

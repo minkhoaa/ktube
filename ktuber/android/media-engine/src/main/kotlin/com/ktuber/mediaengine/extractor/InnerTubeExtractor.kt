@@ -5,11 +5,13 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.os.SystemClock
 import android.util.Log
 import com.ktuber.mediaengine.potoken.BotGuardChallengeParser
 import com.ktuber.mediaengine.potoken.PoTokenProvider
 import com.ktuber.mediaengine.transport.TransportRequestPolicy
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -47,6 +49,8 @@ class InnerTubeExtractor(
     private val backoff = PlayerRequestBackoff(appContext)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val released = AtomicBoolean(false)
+    private val mediaRejectedClientsUntilMs = ConcurrentHashMap<String, Long>()
+    internal var clockMs: () -> Long = { SystemClock.elapsedRealtime() }
 
     private val connectivityManager: ConnectivityManager? = try {
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -147,6 +151,7 @@ class InnerTubeExtractor(
 
     init {
         poTokenProvider.onIdentityChanged = ::invalidateContext
+        poTokenProvider.onRejectedVisitorDataInvalidated = ::invalidateContextPreservingClientCooldowns
         registerNetworkChangeCallback()
     }
 
@@ -167,6 +172,12 @@ class InnerTubeExtractor(
     internal fun getClientConfigStore(): ClientConfigStore = clientConfigStore
 
     private fun invalidateContext() {
+        contextRevision.incrementAndGet()
+        mediaRejectedClientsUntilMs.clear()
+        cache.clear()
+    }
+
+    private fun invalidateContextPreservingClientCooldowns() {
         contextRevision.incrementAndGet()
         cache.clear()
     }
@@ -265,6 +276,19 @@ class InnerTubeExtractor(
         cache.invalidate(manifest, role)
     }
 
+    internal fun recordClientMediaRejection(clientUsed: String, visitorDataUsed: String? = null) {
+        val trimmed = clientUsed.trim()
+        if (trimmed.isEmpty()) return
+        val clientName = ClientConfigStore.resolveClientName(trimmed)
+        val untilMs = clockMs() + CLIENT_MEDIA_REJECTION_COOLDOWN_MS
+        mediaRejectedClientsUntilMs[trimmed] = untilMs
+        mediaRejectedClientsUntilMs[clientName] = untilMs
+        cache.invalidateClient(trimmed)
+        if (!visitorDataUsed.isNullOrBlank() && clientConfigStore.getProfile(clientName).requiresVisitorData) {
+            poTokenProvider.invalidateRejectedVisitorData(visitorDataUsed)
+        }
+    }
+
     fun clearCache() {
         cache.clear()
     }
@@ -273,6 +297,7 @@ class InnerTubeExtractor(
         activeNetworkEpoch.incrementAndGet()
         networkRecoveryRevision.incrementAndGet()
         interrupted.set(false)
+        mediaRejectedClientsUntilMs.clear()
         httpEngine.resetPrewarmRateLimiter()
         clearCache()
     }
@@ -282,6 +307,7 @@ class InnerTubeExtractor(
         unregisterNetworkChangeCallback()
         onValidatedNetwork = null
         poTokenProvider.onIdentityChanged = null
+        poTokenProvider.onRejectedVisitorDataInvalidated = null
         cache.clear()
         scope.cancel()
     }
@@ -313,15 +339,31 @@ class InnerTubeExtractor(
             visitorDataWaitMs = (System.nanoTime() - startedNanos) / 1_000_000L
         }
 
+        val cooledDownClients = activeCooledDownClients()
         val baseProfiles = clientConfigStore.getProfilesForRole(role)
-        val orderedByExclusion = if (excludedClients.isEmpty()) {
+        val orderedByExclusion = if (excludedClients.isEmpty() && cooledDownClients.isEmpty()) {
             baseProfiles
         } else {
-            val (deprioritized, preferred) = baseProfiles.partition { it.clientUsedLabel in excludedClients }
-            preferred + deprioritized
+            val healthy = ArrayList<InnerTubeClientProfile>(baseProfiles.size)
+            val cooled = ArrayList<InnerTubeClientProfile>(baseProfiles.size)
+            val excluded = ArrayList<InnerTubeClientProfile>(baseProfiles.size)
+            for (profile in baseProfiles) {
+                val isExcluded = profile.clientUsedLabel in excludedClients || profile.clientName in excludedClients
+                val isCooled = profile.clientUsedLabel in cooledDownClients || profile.clientName in cooledDownClients
+                when {
+                    isExcluded -> excluded.add(profile)
+                    isCooled -> cooled.add(profile)
+                    else -> healthy.add(profile)
+                }
+            }
+            healthy + cooled + excluded
         }
         val profiles = if (visitorData.isNullOrBlank() && excludedClients.isEmpty()) {
-            val zeroWaitIdx = orderedByExclusion.indexOfFirst { !it.requiresVisitorData }
+            val zeroWaitIdx = orderedByExclusion.indexOfFirst {
+                !it.requiresVisitorData &&
+                    it.clientUsedLabel !in cooledDownClients &&
+                    it.clientName !in cooledDownClients
+            }
             if (zeroWaitIdx > 0 && orderedByExclusion.first().requiresVisitorData) {
                 val zeroWaitFirst = orderedByExclusion[zeroWaitIdx]
                 listOf(zeroWaitFirst) + orderedByExclusion.filterIndexed { idx, _ -> idx != zeroWaitIdx }
@@ -543,6 +585,20 @@ class InnerTubeExtractor(
         return hasCompleteDirectVod
     }
 
+    private fun activeCooledDownClients(): Set<String> {
+        if (mediaRejectedClientsUntilMs.isEmpty()) return emptySet()
+        val nowMs = clockMs()
+        val active = HashSet<String>(mediaRejectedClientsUntilMs.size)
+        for ((key, deadlineMs) in mediaRejectedClientsUntilMs) {
+            if (deadlineMs <= nowMs) {
+                mediaRejectedClientsUntilMs.remove(key, deadlineMs)
+            } else {
+                active.add(key)
+            }
+        }
+        return active
+    }
+
     private fun prewarmManifestHost(manifest: EngineStreamManifest) {
         val ggcHost = InnerTubeParser.extractPrimaryGgcHost(manifest) ?: return
         httpEngine.prewarmDualSockets(ggcHost)
@@ -616,5 +672,6 @@ class InnerTubeExtractor(
         private const val UNSET_HANDLE = -1L
         private const val UNSET_MASK = -1
         internal const val VISITOR_DATA_LOOKUP_TIMEOUT_MS = 1_500L
+        internal const val CLIENT_MEDIA_REJECTION_COOLDOWN_MS = 15L * 60_000L
     }
 }
