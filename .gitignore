@@ -14,7 +14,7 @@ unpacked*/
 puretube_web/node_modules/
 .superpowers/
 .playwright-cli/
-docs/benchmarks/
+docs/
 ktuber/dist/
 **/__pycache__/
 *.pyc

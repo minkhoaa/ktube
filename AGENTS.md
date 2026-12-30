@@ -19,7 +19,7 @@ Read only the nearest `AGENTS.md` for directories you edit (for `ktuber/test/`, 
 - **Concise, self-documenting code:** Keep code concise and free of boilerplate. Give every function a full, descriptive name that clearly states what it does; avoid vague or cryptic abbreviations.
 - **Minimal, grounded edits:** Inspect existing code before changing it. Keep diffs tightly scoped; do not refactor unrelated files or invent unrequested scope.
 - **Verify before done:** Run the relevant analyze/test commands after edits; never claim checks passed without executing them.
-- **No secrets or artifacts in git:** Never commit `key.properties`, `*.jks`, `*.keystore`, `*.apk`, `ktuber/dist/`, debug logs, or stray screenshots.
+- **No secrets, docs, or artifacts in git:** Never commit `docs/`, `key.properties`, `*.jks`, `*.keystore`, `*.apk`, `ktuber/dist/`, debug logs, or stray screenshots.
 - **Redact sensitive data:** Never log or expose cookies, auth headers, tokens, or signed URLs in errors or telemetry.
 
 ## Environment & Commands
