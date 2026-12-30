@@ -1074,7 +1074,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
             httpEngineOverride = mock {
                 on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
-                on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+                on { getMedia3DataSourceFactory(any()) } doReturn nonNetworkHttpFactory()
             },
             poTokenProviderOverride = mock(), extractorOverride = mock(),
             codecSelectorOverride = flagshipSelector, isUnmeteredWifiOverride = { true },
@@ -1182,7 +1182,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
             httpEngineOverride = mock {
                 on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
-                on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+                on { getMedia3DataSourceFactory(any()) } doReturn nonNetworkHttpFactory()
             },
             poTokenProviderOverride = mock(), extractorOverride = mock(), codecSelectorOverride = flagshipSelector,
             isUnmeteredWifiOverride = { wifi.get() }, isFastMeteredOverride = { fast.get() },
@@ -1407,7 +1407,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
             httpEngineOverride = mock {
                 on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
-                on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+                on { getMedia3DataSourceFactory(any()) } doReturn nonNetworkHttpFactory()
             },
             poTokenProviderOverride = mock(), extractorOverride = mock(), codecSelectorOverride = flagshipSelector,
             isUnmeteredWifiOverride = { wifi.get() }, isFastMeteredOverride = { true },
@@ -2790,6 +2790,35 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             Thread.sleep(10L)
         }
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(25))
+    }
+
+    private fun nonNetworkHttpFactory(): HttpDataSource.Factory = object : HttpDataSource.Factory {
+        override fun createDataSource(): HttpDataSource = object : HttpDataSource {
+            private var currentUri: Uri? = null
+            private val closed = CountDownLatch(1)
+            override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) = Unit
+            override fun open(dataSpec: DataSpec): Long {
+                currentUri = dataSpec.uri
+                try {
+                    closed.await()
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                throw java.io.InterruptedIOException("Test network cancelled")
+            }
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = -1
+            override fun getUri(): Uri? = currentUri
+            override fun close() {
+                closed.countDown()
+            }
+            override fun setRequestProperty(name: String, value: String) = Unit
+            override fun clearRequestProperty(name: String) = Unit
+            override fun clearAllRequestProperties() = Unit
+            override fun getResponseCode(): Int = 200
+            override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+        }
+
+        override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory = this
     }
 
     private fun makeVideoFormat(
