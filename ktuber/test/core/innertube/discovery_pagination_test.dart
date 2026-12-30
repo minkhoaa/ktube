@@ -705,6 +705,307 @@ void main() {
   );
 
   test(
+    'Home separates Breaking News shelves from recommended feed and preserves anchors',
+    () async {
+      Json lockup(String id, String title) => {
+        'lockupViewModel': {
+          'contentId': id,
+          'contentType': 'LOCKUP_CONTENT_TYPE_VIDEO',
+          'metadata': {
+            'lockupMetadataViewModel': {
+              'title': {'content': title},
+            },
+          },
+        },
+      };
+
+      final response = browse([
+        tab(
+          'Home',
+          grid(
+            [
+              {
+                'richItemRenderer': {'content': video('rec-1')},
+              },
+              {
+                'richItemRenderer': {'content': video('rec-2')},
+              },
+              {
+                'richSectionRenderer': {
+                  'content': {
+                    'richShelfRenderer': {
+                      'title': {
+                        'runs': [
+                          {'text': 'Tin nổi bật'},
+                        ],
+                      },
+                      'subtitle': {'simpleText': 'Cập nhật liên tục'},
+                      'contents': [
+                        {
+                          'richItemRenderer': {'content': video('news-1')},
+                        },
+                        {
+                          'richItemRenderer': {
+                            'content': lockup('news-2', 'Bản tin tối'),
+                          },
+                        },
+                        chip('Shelf chip', 'ignore-chip'),
+                        cursor('news-more'),
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                'richItemRenderer': {'content': video('rec-3')},
+              },
+              {
+                'richSectionRenderer': {
+                  'content': {
+                    'gridShelfViewModel': {
+                      'header': {
+                        'sectionHeaderViewModel': {
+                          'headline': {'content': 'Tin tức hàng đầu'},
+                        },
+                      },
+                      'contents': [lockup('top-1', 'Tiêu điểm hôm nay')],
+                    },
+                  },
+                },
+              },
+              {
+                'richSectionRenderer': {
+                  'content': {
+                    'richShelfRenderer': {
+                      'title': {'simpleText': 'Shorts'},
+                      'contents': [
+                        {
+                          'richItemRenderer': {'content': reel},
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                'richItemRenderer': {'content': video('rec-4')},
+              },
+              cursor('home-page-2'),
+            ],
+            chips: [chip('Âm nhạc', 'music-chip')],
+          ),
+        ),
+      ]);
+
+      final discovery = DiscoveryEndpoint.parse(response);
+      expect(discovery.videos.map((v) => v.id), [
+        'rec-1',
+        'rec-2',
+        'news-1',
+        'news-2',
+        'rec-3',
+        'top-1',
+        'reel',
+        'rec-4',
+      ]);
+
+      final client = clientWith((path, body) {
+        expect(path, 'browse');
+        expect(body['browseId'], 'FEwhat_to_watch');
+        return response;
+      })..setAuthCredentials(cookie: 'SID=1', sapisid: 'key');
+
+      final home = await client.getHomeFeedPage();
+      expect(home.items.map((v) => v.id), ['rec-1', 'rec-2', 'rec-3', 'rec-4']);
+      expect(home.shortsShelf.map((v) => v.id), ['reel']);
+      expect(home.shortsShelfAnchorIndex, 3);
+      expect(home.chips, [(label: 'Âm nhạc', token: 'music-chip')]);
+      expect(home.continuationToken, 'home-page-2');
+      expect(home.shelves, hasLength(2));
+      expect(home.shelves[0].title, 'Tin nổi bật');
+      expect(home.shelves[0].subtitle, 'Cập nhật liên tục');
+      expect(home.shelves[0].anchorIndex, 2);
+      expect(home.shelves[0].videos.map((v) => v.id), ['news-1', 'news-2']);
+      expect(home.shelves[1].title, 'Tin tức hàng đầu');
+      expect(home.shelves[1].anchorIndex, 3);
+      expect(home.shelves[1].videos.map((v) => v.id), ['top-1']);
+    },
+  );
+
+  test(
+    'Home pagination deduplicates shelf videos, merges matching shelves, and shifts new anchors',
+    () async {
+      final client = clientWith((path, body) {
+        expect(path, 'browse');
+        if (body['continuation'] == 'page-2') {
+          return append([
+            {
+              'richItemRenderer': {'content': video('news-1')},
+            },
+            {
+              'richItemRenderer': {'content': video('rec-3')},
+            },
+            {
+              'richSectionRenderer': {
+                'content': {
+                  'richShelfRenderer': {
+                    'title': {'simpleText': 'Tin nổi bật'},
+                    'contents': [
+                      {
+                        'richItemRenderer': {'content': video('news-1')},
+                      },
+                      {
+                        'richItemRenderer': {'content': video('news-2')},
+                      },
+                    ],
+                  },
+                },
+              },
+            },
+            {
+              'richSectionRenderer': {
+                'content': {
+                  'shelfRenderer': {
+                    'title': {'simpleText': 'Mới dành cho bạn'},
+                    'content': {
+                      'horizontalListRenderer': {
+                        'items': [video('feat-1')],
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          ]);
+        }
+        return browse([
+          tab(
+            'Home',
+            grid([
+              {
+                'richItemRenderer': {'content': video('rec-1')},
+              },
+              {
+                'richSectionRenderer': {
+                  'content': {
+                    'richShelfRenderer': {
+                      'title': {'simpleText': 'Tin nổi bật'},
+                      'contents': [
+                        {
+                          'richItemRenderer': {'content': video('news-1')},
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                'richItemRenderer': {'content': video('rec-2')},
+              },
+              cursor('page-2'),
+            ]),
+          ),
+        ]);
+      })..setAuthCredentials(cookie: 'SID=1', sapisid: 'key');
+
+      final feed = FeedNotifier(client.getHomeFeedPage);
+      addTearDown(feed.dispose);
+      await flush();
+
+      expect(feed.state.items.map((v) => v.id), ['rec-1', 'rec-2']);
+      expect(feed.state.shelves.single.title, 'Tin nổi bật');
+      expect(feed.state.shelves.single.anchorIndex, 1);
+      expect(feed.state.shelves.single.videos.map((v) => v.id), ['news-1']);
+
+      await feed.loadMore();
+      expect(feed.state.items.map((v) => v.id), ['rec-1', 'rec-2', 'rec-3']);
+      expect(feed.state.shelves, hasLength(2));
+      expect(feed.state.shelves[0].title, 'Tin nổi bật');
+      expect(feed.state.shelves[0].anchorIndex, 1);
+      expect(feed.state.shelves[0].videos.map((v) => v.id), [
+        'news-1',
+        'news-2',
+      ]);
+      expect(feed.state.shelves[1].title, 'Mới dành cho bạn');
+      expect(feed.state.shelves[1].anchorIndex, 3);
+      expect(feed.state.shelves[1].videos.map((v) => v.id), ['feat-1']);
+    },
+  );
+
+  test(
+    'FeedNotifier hide and dontRecommendChannel update and undo shelf videos with feedback',
+    () async {
+      const rec = VideoItem(
+        id: 'rec-1',
+        title: 'Recommended',
+        author: 'News Channel',
+        channelId: 'UCnews',
+        duration: '8:00',
+        thumbnailUrl: '',
+      );
+      const news1 = VideoItem(
+        id: 'news-1',
+        title: 'Breaking 1',
+        author: 'News Channel',
+        channelId: 'UCnews',
+        duration: '4:00',
+        thumbnailUrl: '',
+        notInterestedFeedbackToken: 'hide-news-1',
+        dontRecommendChannelFeedbackToken: 'ban-news-channel',
+      );
+      final sentNotInterested = <String>[];
+      final sentDontRecommend = <String>[];
+      final feed = FeedNotifier(
+        ({continuation}) async => const HomePage(
+          items: [rec],
+          shelves: [
+            HomeVideoShelf(
+              title: 'Tin nổi bật',
+              videos: [news1],
+              anchorIndex: 1,
+            ),
+          ],
+        ),
+        onNotInterested: (token) async => sentNotInterested.add(token),
+        onDontRecommendChannel: (token) async => sentDontRecommend.add(token),
+      );
+      addTearDown(feed.dispose);
+      await flush();
+
+      final hideDone = Completer<void>();
+      final undoHide = feed.hide(news1, undoUntil: hideDone.future);
+      expect(feed.state.shelves, isEmpty);
+      expect(feed.state.items.map((v) => v.id), ['rec-1']);
+      undoHide();
+      hideDone.complete();
+      await flush();
+      expect(feed.state.shelves.single.videos.map((v) => v.id), ['news-1']);
+      expect(sentNotInterested, isEmpty);
+
+      final banDone = Completer<void>();
+      final undoBan = feed.dontRecommendChannel(
+        news1,
+        undoUntil: banDone.future,
+      );
+      expect(feed.state.items, isEmpty);
+      expect(feed.state.shelves, isEmpty);
+      undoBan();
+      banDone.complete();
+      await flush();
+      expect(feed.state.items.map((v) => v.id), ['rec-1']);
+      expect(feed.state.shelves.single.videos.map((v) => v.id), ['news-1']);
+      expect(sentDontRecommend, isEmpty);
+
+      final commitDone = Completer<void>();
+      feed.hide(news1, undoUntil: commitDone.future);
+      commitDone.complete();
+      await flush();
+      expect(feed.state.shelves, isEmpty);
+      expect(sentNotInterested, ['hide-news-1']);
+    },
+  );
+
+  test(
     'Search merges typed results and lockups with a cursor-only second request',
     () async {
       final client = clientWith((path, body) {

@@ -15,6 +15,7 @@ import 'package:ktuber/features/playlist/presentation/widgets/save_to_playlist_b
 import 'package:ktuber/features/player/presentation/widgets/download_quality_dialog.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
 import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
+import 'package:ktuber/features/feed/presentation/widgets/video_shelf.dart';
 import 'package:ktuber/features/feed/providers/feed_provider.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/core/theme/ktuber_icons.dart';
@@ -292,4 +293,91 @@ void main() {
       expect(copied, 'https://youtu.be/a');
     },
   );
+
+  for (final width in [320.0, 360.0]) {
+    for (final scale in [1.0, 1.3, 1.6]) {
+      testWidgets(
+        'Home renders Tin nổi bật as a horizontal shelf without overflow: $width dp at $scale',
+        (tester) async {
+          const newsA = VideoItem(
+            id: 'news-a',
+            title: 'Bản tin thời sự tổng hợp sự kiện đáng chú ý trong ngày',
+            author: 'VTV24',
+            duration: '04:15',
+            thumbnailUrl: '',
+            viewCount: '85 N lượt xem',
+            publishedTime: '1 giờ trước',
+          );
+          const newsB = VideoItem(
+            id: 'news-b',
+            title: 'Trực tiếp diễn biến mới nhất',
+            author: 'Truyền hình Tin tức',
+            duration: 'LIVE',
+            thumbnailUrl: '',
+            viewCount: '12 N đang xem',
+          );
+          await tester.binding.setSurfaceSize(Size(width, 960));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                feedProvider.overrideWith(
+                  (_) => FeedNotifier(
+                    ({continuation}) async => const HomePage(
+                      items: [_recorded, _stream],
+                      shelves: [
+                        HomeVideoShelf(
+                          title: 'Tin nổi bật',
+                          subtitle: 'Cập nhật mới nhất',
+                          videos: [newsA, newsB],
+                          anchorIndex: 1,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                localPlaylistsStoreProvider.overrideWithValue(_Playlists()),
+              ],
+              child: MaterialApp(
+                theme: ThemeData.dark(),
+                home: Builder(
+                  builder: (context) => MediaQuery(
+                    data: MediaQuery.of(
+                      context,
+                    ).copyWith(textScaler: TextScaler.linear(scale)),
+                    child: const FeedScreen(),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+          expect(find.byType(VideoShelf), findsOneWidget);
+          expect(find.text('Tin nổi bật'), findsOneWidget);
+          expect(find.text('Cập nhật mới nhất'), findsOneWidget);
+          expect(find.text(newsA.title), findsOneWidget);
+          expect(find.byType(VideoCard), findsNWidgets(2));
+          final horizontalList = tester.widget<ListView>(
+            find.descendant(
+              of: find.byType(VideoShelf),
+              matching: find.byType(ListView),
+            ),
+          );
+          expect(horizontalList.scrollDirection, Axis.horizontal);
+          final firstCardY = tester.getTopLeft(find.byType(VideoCard).first).dy;
+          final shelfY = tester.getTopLeft(find.byType(VideoShelf)).dy;
+          final secondCardY = tester.getTopLeft(find.byType(VideoCard).last).dy;
+          expect(firstCardY, lessThan(shelfY));
+          expect(shelfY, lessThan(secondCardY));
+
+          await tester.tap(find.text('Trực tiếp'));
+          await tester.pump();
+          expect(find.byType(VideoShelf), findsNothing);
+          expect(find.byType(VideoCard), findsOneWidget);
+          await tester.pumpWidget(const SizedBox());
+        },
+      );
+    }
+  }
 }

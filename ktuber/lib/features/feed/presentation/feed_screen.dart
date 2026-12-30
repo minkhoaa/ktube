@@ -2,6 +2,7 @@ import 'dart:async';
 import '../../../core/theme/dock_snackbar.dart';
 import '../../settings/providers/settings_provider.dart';
 import 'widgets/shorts_shelf.dart';
+import 'widgets/video_shelf.dart';
 import '../../../core/innertube/models/paged_result.dart';
 import '../../library/presentation/downloads_screen.dart';
 import '../../settings/presentation/settings_screen.dart';
@@ -73,6 +74,26 @@ class FeedScreen extends ConsumerStatefulWidget {
   ConsumerState<FeedScreen> createState() => _FeedScreenState();
 }
 
+sealed class _FeedRow {
+  const _FeedRow();
+}
+
+final class _VideoFeedRow extends _FeedRow {
+  final int videoIndex;
+  final VideoItem video;
+  const _VideoFeedRow(this.videoIndex, this.video);
+}
+
+final class _ShortsShelfRow extends _FeedRow {
+  final List<VideoItem> videos;
+  const _ShortsShelfRow(this.videos);
+}
+
+final class _VideoShelfRow extends _FeedRow {
+  final HomeVideoShelf shelf;
+  const _VideoShelfRow(this.shelf);
+}
+
 class _FeedScreenState extends ConsumerState<FeedScreen> {
   late final ScrollController _scrollController;
   Timer? _idlePrefetchTimer;
@@ -80,10 +101,10 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
   double? _lastPixels;
   RenderSliverMultiBoxAdaptor? _feedSliver;
   List<VideoItem> _currentVideos = const <VideoItem>[];
+  List<_FeedRow> _currentRows = const <_FeedRow>[];
   String? _lastFeedSignature;
   bool _isSearchOpen = false;
   BrowseChip _topic = _all;
-  int? _shelfIndex;
   static const _maxFeedWidth = 680.0;
 
   BrowseChip _selectedTopic(FeedState feed) =>
@@ -133,7 +154,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       mounted &&
       !_isSearchOpen &&
       (ModalRoute.of(context)?.isCurrent ?? true) &&
-      _currentVideos.isNotEmpty &&
+      _currentRows.isNotEmpty &&
       ref.read(activeTabIndexProvider) == 0 &&
       !ref.read(playerExpandedProvider) &&
       !ref.read(isInPipModeProvider);
@@ -181,7 +202,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
   }
 
   void _triggerViewportPrefetch() {
-    if (!_canInteractWithFeed) return;
+    if (!_canInteractWithFeed || _currentVideos.isEmpty) return;
     if (!_scrollController.hasClients) return;
     final position = _scrollController.position;
     if (position.isScrollingNotifier.value || !position.hasViewportDimension) {
@@ -203,18 +224,15 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       final top = sliver.childMainAxisPosition(row);
       if (top >= height) break;
       if (top + row.size.height <= 0) continue;
-      var index = sliver.indexOf(row);
-      if (_shelfIndex != null) {
-        if (index == _shelfIndex) continue;
-        if (index > _shelfIndex!) index--;
-      }
-      if (index >= _currentVideos.length) continue;
-      final video = _currentVideos[index];
-      if (video.id.trim().isNotEmpty) {
-        rows.add((
-          video: video,
-          distance: (top + row.size.height / 2 - center).abs(),
-        ));
+      final rowIndex = sliver.indexOf(row);
+      if (rowIndex < 0 || rowIndex >= _currentRows.length) continue;
+      if (_currentRows[rowIndex] case _VideoFeedRow(:final video)) {
+        if (video.id.trim().isNotEmpty) {
+          rows.add((
+            video: video,
+            distance: (top + row.size.height / 2 - center).abs(),
+          ));
+        }
       }
     }
     if (position.extentBefore > 0) {
@@ -314,13 +332,33 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       _ => feed.items,
     };
     _currentVideos = videos;
-    final shelf =
-        !hideShorts &&
-        feed.shortsShelf.isNotEmpty &&
-        selectedTopic != _live &&
-        selectedTopic != _recent;
-    _shelfIndex = shelf ? (videos.isEmpty ? 0 : 1) : null;
-    final rows = videos.length + (shelf ? 1 : 0);
+    final showShelves = selectedTopic != _live && selectedTopic != _recent;
+    final showShorts = !hideShorts && feed.shortsShelf.isNotEmpty && showShelves;
+    final activeShelves = showShelves
+        ? feed.shelves.where((s) => s.videos.isNotEmpty).toList()
+        : const <HomeVideoShelf>[];
+    final anchoredRows = <int, List<_FeedRow>>{};
+    if (showShorts) {
+      final shortsAnchor = (feed.shortsShelfAnchorIndex ?? 1).clamp(
+        0,
+        videos.length,
+      );
+      (anchoredRows[shortsAnchor] ??= []).add(
+        _ShortsShelfRow(feed.shortsShelf),
+      );
+    }
+    for (final videoShelf in activeShelves) {
+      final anchor = videoShelf.anchorIndex.clamp(0, videos.length);
+      (anchoredRows[anchor] ??= []).add(_VideoShelfRow(videoShelf));
+    }
+    final feedRows = <_FeedRow>[];
+    for (var i = 0; i <= videos.length; i++) {
+      final anchored = anchoredRows[i];
+      if (anchored != null) feedRows.addAll(anchored);
+      if (i < videos.length) feedRows.add(_VideoFeedRow(i, videos[i]));
+    }
+    _currentRows = feedRows;
+    final rows = feedRows.length;
     final Widget content;
     if (rows == 0 && feed.continuationToken == null) {
       _feedSliver = null;
@@ -331,7 +369,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
           : _FeedRetry(feed: feed, onRetry: _reloadFeed);
     } else {
       final signature =
-          '${videos.length}:${Object.hashAll(videos.map((v) => v.id))}';
+          '${videos.length}:${activeShelves.length}:${Object.hashAll(videos.map((v) => v.id))}';
       if (signature != _lastFeedSignature) {
         final initial = _lastFeedSignature == null;
         _lastFeedSignature = signature;
@@ -343,6 +381,31 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
           }
         });
       }
+      void openVideoActions(VideoItem video) {
+        if (!_canInteractWithFeed) return;
+        unawaited(
+          VideoCard.showActions(
+            this.context,
+            video,
+            onHide: (undoUntil) => notifier.hide(video, undoUntil: undoUntil),
+            onDontRecommend: (undoUntil) =>
+                notifier.dontRecommendChannel(video, undoUntil: undoUntil),
+          ),
+        );
+      }
+
+      void handleVideoPointerDown(VideoItem video) {
+        _cancelIdlePrefetch();
+        if (!_canInteractWithFeed) return;
+        ref.read(playerProvider.notifier).prefetchPointerDown(video);
+      }
+
+      void handleVideoTap(BuildContext tapContext, VideoItem video) {
+        if (!_canInteractWithFeed) return;
+        _cancelIdlePrefetch();
+        openWatch(tapContext, ref, video);
+      }
+
       content = RefreshIndicator(
         key: ValueKey(feed.selectedChipToken),
         color: p.actionBg,
@@ -393,46 +456,33 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                     onMore: notifier.loadMore,
                   );
                 }
-                if (index == _shelfIndex) {
-                  return ShortsShelf(videos: feed.shortsShelf);
-                }
-                if (shelf && index > _shelfIndex!) index--;
-                _feedSliver = context is SliverMultiBoxAdaptorElement
-                    ? context.renderObject
-                    : context
-                          .findAncestorRenderObjectOfType<
-                            RenderSliverMultiBoxAdaptor
-                          >();
-                final video = videos[index];
-                return VideoCard(
-                  key: ValueKey((index, video.id)),
-                  video: video,
-                  onMore: () {
-                    if (!_canInteractWithFeed) return;
-                    unawaited(
-                      VideoCard.showActions(
-                        this.context,
-                        video,
-                        onHide: (undoUntil) =>
-                            notifier.hide(video, undoUntil: undoUntil),
-                        onDontRecommend: (undoUntil) => notifier
-                            .dontRecommendChannel(video, undoUntil: undoUntil),
-                      ),
+                final row = feedRows[index];
+                switch (row) {
+                  case _ShortsShelfRow(:final videos):
+                    return ShortsShelf(videos: videos);
+                  case _VideoShelfRow(:final shelf):
+                    return VideoShelf(
+                      key: ValueKey(('shelf', shelf.title)),
+                      shelf: shelf,
+                      onMore: openVideoActions,
+                      onPointerDown: handleVideoPointerDown,
+                      onTap: (video) => handleVideoTap(context, video),
                     );
-                  },
-                  onPointerDown: () {
-                    _cancelIdlePrefetch();
-                    if (!_canInteractWithFeed) return;
-                    ref
-                        .read(playerProvider.notifier)
-                        .prefetchPointerDown(video);
-                  },
-                  onTap: () {
-                    if (!_canInteractWithFeed) return;
-                    _cancelIdlePrefetch();
-                    openWatch(context, ref, video);
-                  },
-                );
+                  case _VideoFeedRow(:final videoIndex, :final video):
+                    _feedSliver = context is SliverMultiBoxAdaptorElement
+                        ? context.renderObject
+                        : context
+                              .findAncestorRenderObjectOfType<
+                                RenderSliverMultiBoxAdaptor
+                              >();
+                    return VideoCard(
+                      key: ValueKey((videoIndex, video.id)),
+                      video: video,
+                      onMore: () => openVideoActions(video),
+                      onPointerDown: () => handleVideoPointerDown(video),
+                      onTap: () => handleVideoTap(context, video),
+                    );
+                }
               },
             ),
           ),

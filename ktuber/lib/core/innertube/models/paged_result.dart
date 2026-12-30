@@ -38,15 +38,45 @@ enum TrendingTab {
 
 typedef BrowseChip = ({String label, String token});
 
+class HomeVideoShelf {
+  final String title;
+  final String? subtitle;
+  final List<VideoItem> videos;
+  final int anchorIndex;
+
+  const HomeVideoShelf({
+    required this.title,
+    this.subtitle,
+    required this.videos,
+    this.anchorIndex = 1,
+  });
+
+  HomeVideoShelf copyWith({
+    String? title,
+    String? subtitle,
+    List<VideoItem>? videos,
+    int? anchorIndex,
+  }) => HomeVideoShelf(
+    title: title ?? this.title,
+    subtitle: subtitle ?? this.subtitle,
+    videos: videos ?? this.videos,
+    anchorIndex: anchorIndex ?? this.anchorIndex,
+  );
+}
+
 class HomePage extends PagedResult<VideoItem> {
   final List<BrowseChip> chips;
   final List<VideoItem> shortsShelf;
+  final int? shortsShelfAnchorIndex;
+  final List<HomeVideoShelf> shelves;
   final bool hasHistoryNudge;
   const HomePage({
     required super.items,
     super.continuationToken,
     this.chips = const [],
     this.shortsShelf = const [],
+    this.shortsShelfAnchorIndex,
+    this.shelves = const [],
     this.hasHistoryNudge = false,
   });
 }

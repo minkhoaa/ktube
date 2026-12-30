@@ -8,15 +8,28 @@ typedef Json = Map<String, dynamic>;
 class DiscoveryPage extends PagedResult<SearchResultItem> {
   final List<BrowseChip> chips;
   final String? description;
+  final List<VideoItem>? _feedVideos;
+  final List<VideoItem>? _shortsShelf;
+  final int? shortsShelfAnchorIndex;
+  final List<HomeVideoShelf> shelves;
   const DiscoveryPage({
     required super.items,
     super.continuationToken,
     this.chips = const [],
     this.description,
-  });
+    List<VideoItem>? feedVideos,
+    List<VideoItem>? shortsShelf,
+    this.shortsShelfAnchorIndex,
+    this.shelves = const [],
+  }) : _feedVideos = feedVideos,
+       _shortsShelf = shortsShelf;
 
   List<VideoItem> get videos =>
       items.map((item) => item.video).whereType<VideoItem>().toList();
+  List<VideoItem> get feedVideos =>
+      _feedVideos ?? videos.where((video) => !video.isShort).toList();
+  List<VideoItem> get shortsShelf =>
+      _shortsShelf ?? videos.where((video) => video.isShort).toList();
   PagedResult<VideoItem> videoPage() =>
       PagedResult(items: videos, continuationToken: continuationToken);
 }
@@ -143,22 +156,183 @@ class DiscoveryEndpoint {
     );
   }
 
-  static DiscoveryPage parse(dynamic root, {bool shorts = false}) {
-    final results = <SearchResultItem>[];
-    final seen = <Object>{};
-    final chips = <BrowseChip>[];
-    String? token;
-    String? description;
-    void add(SearchResultItem? item) {
-      if (item != null && item.id.isNotEmpty && seen.add(item.key)) {
-        results.add(item);
+  static String _extractHeaderText(dynamic value) {
+    if (value is Map) {
+      if (value['dynamicTextViewModel'] case Map dynamicText) {
+        return label(dynamicText['text']).trim();
+      }
+      final direct = label(value).trim();
+      if (direct.isNotEmpty) return direct;
+      if (value['text'] != null) return label(value['text']).trim();
+    }
+    return label(value).trim();
+  }
+
+  static bool _isShelfKey(String key) =>
+      _shelfKeys.contains(key) ||
+      key.endsWith('ShelfRenderer') ||
+      key.endsWith('ShelfViewModel');
+
+  static bool _hasMatchingIcon(dynamic value, bool Function(String) match) {
+    if (value is List) return value.any((item) => _hasMatchingIcon(item, match));
+    if (value is! Map) return false;
+    final iconType = value['iconType'];
+    if (iconType is String && match(iconType.toUpperCase())) return true;
+    final iconName = value['iconName'];
+    if (iconName is String && match(iconName.toUpperCase())) return true;
+    return value.values.any((child) => _hasMatchingIcon(child, match));
+  }
+
+  static ({String title, String? subtitle, bool isShort, bool isNews})
+  _extractShelfMetadata(String shelfKey, Map node) {
+    final headerMaps = <Map>[node];
+    void collectHeaderMaps(dynamic value) {
+      if (value is! Map) return;
+      headerMaps.add(value);
+      for (final entry in value.entries) {
+        if (entry.value is Map) {
+          final key = entry.key.toString().toLowerCase();
+          if (key.contains('header') ||
+              key.contains('title') ||
+              key.contains('headline')) {
+            collectHeaderMaps(entry.value);
+          }
+        }
       }
     }
 
-    void visit(dynamic node, {bool short = false, bool shelf = false}) {
+    collectHeaderMaps(node['header']);
+    collectHeaderMaps(node['headerRenderer']);
+
+    var title = '';
+    String? subtitle;
+    for (final map in headerMaps) {
+      if (title.isEmpty) {
+        for (final field in const ['title', 'headline']) {
+          final text = _extractHeaderText(map[field]);
+          if (text.isNotEmpty) {
+            title = text;
+            break;
+          }
+        }
+      }
+      if (subtitle == null) {
+        for (final field in const ['subtitle', 'subhead']) {
+          final text = _extractHeaderText(map[field]);
+          if (text.isNotEmpty) {
+            subtitle = text;
+            break;
+          }
+        }
+      }
+    }
+    if (subtitle == title) subtitle = null;
+
+    final lowerTitle = title.toLowerCase();
+    final isShort =
+        shelfKey == 'reelShelfRenderer' ||
+        node['isShortsShelf'] == true ||
+        lowerTitle.contains('shorts') ||
+        _hasMatchingIcon(node['icon'], (name) => name.contains('SHORTS')) ||
+        _hasMatchingIcon(node['header'], (name) => name.contains('SHORTS')) ||
+        _hasMatchingIcon(
+          node['headerRenderer'],
+          (name) => name.contains('SHORTS'),
+        );
+
+    final isNews =
+        !isShort &&
+        (node['isTopNews'] == true ||
+            node['isBreakingNews'] == true ||
+            _hasMatchingIcon(node['icon'], (name) => name.contains('NEWS')) ||
+            _hasMatchingIcon(node['header'], (name) => name.contains('NEWS')) ||
+            _hasMatchingIcon(
+              node['headerRenderer'],
+              (name) => name.contains('NEWS'),
+            ));
+
+    return (title: title, subtitle: subtitle, isShort: isShort, isNews: isNews);
+  }
+
+  static DiscoveryPage parse(dynamic root, {bool shorts = false}) {
+    final results = <SearchResultItem>[];
+    final feedVideos = <VideoItem>[];
+    final shortsShelf = <VideoItem>[];
+    final shelves = <HomeVideoShelf>[];
+    final shelfIndexByTitle = <String, int>{};
+    final seen = <Object>{};
+    final chips = <BrowseChip>[];
+    int? shortsShelfAnchorIndex;
+    String? token;
+    String? description;
+
+    void recordVideo(VideoItem video, List<VideoItem>? activeShelfVideos) {
+      if (activeShelfVideos != null) {
+        activeShelfVideos.add(video);
+        return;
+      }
+      if (video.isShort) {
+        shortsShelfAnchorIndex ??= feedVideos.length;
+        shortsShelf.add(video);
+      } else {
+        feedVideos.add(video);
+      }
+    }
+
+    void add(SearchResultItem? item, {List<VideoItem>? activeShelfVideos}) {
+      if (item != null && item.id.isNotEmpty && seen.add(item.key)) {
+        results.add(item);
+        if (item.video case VideoItem video) {
+          recordVideo(video, activeShelfVideos);
+        }
+      }
+    }
+
+    void mergeShelf({
+      required String title,
+      required String? subtitle,
+      required List<VideoItem> videos,
+      required int anchorIndex,
+    }) {
+      final normalizedTitle = title.trim().toLowerCase();
+      final existingIndex = shelfIndexByTitle[normalizedTitle];
+      if (existingIndex != null) {
+        final existing = shelves[existingIndex];
+        final seenIds = existing.videos.map((v) => v.id).toSet();
+        shelves[existingIndex] = existing.copyWith(
+          subtitle: existing.subtitle ?? subtitle,
+          videos: [
+            ...existing.videos,
+            ...videos.where((v) => seenIds.add(v.id)),
+          ],
+        );
+        return;
+      }
+      shelfIndexByTitle[normalizedTitle] = shelves.length;
+      shelves.add(
+        HomeVideoShelf(
+          title: title,
+          subtitle: subtitle,
+          videos: videos,
+          anchorIndex: anchorIndex,
+        ),
+      );
+    }
+
+    void visit(
+      dynamic node, {
+      bool short = false,
+      bool shelf = false,
+      List<VideoItem>? activeShelfVideos,
+    }) {
       if (node is List) {
         for (final child in node) {
-          visit(child, short: short, shelf: shelf);
+          visit(
+            child,
+            short: short,
+            shelf: shelf,
+            activeShelfVideos: activeShelfVideos,
+          );
         }
         return;
       }
@@ -178,7 +352,8 @@ class DiscoveryEndpoint {
             chip['navigationEndpoint']?['continuationCommand']?['token'] ??
             chip['serviceEndpoint']?['continuationCommand']?['token'] ??
             command?['continuationCommand']?['token'];
-        if (name.isNotEmpty &&
+        if (!shelf &&
+            name.isNotEmpty &&
             cursor is String &&
             cursor.isNotEmpty &&
             chip['isSelected'] != true) {
@@ -212,7 +387,10 @@ class DiscoveryEndpoint {
       final playlist = node['playlistRenderer'] ?? node['gridPlaylistRenderer'];
       final lockup = node['lockupViewModel'];
       if (channel is Map || playlist is Map) {
-        add(_parseCollectionItem(channel ?? playlist, channel != null));
+        add(
+          _parseCollectionItem(channel ?? playlist, channel != null),
+          activeShelfVideos: activeShelfVideos,
+        );
         return;
       }
       if (node['reelItemRenderer'] != null ||
@@ -229,6 +407,7 @@ class DiscoveryEndpoint {
                 isShort: true,
               ),
             ),
+            activeShelfVideos: activeShelfVideos,
           );
         }
         return;
@@ -247,6 +426,7 @@ class DiscoveryEndpoint {
               lockup,
               type == 'LOCKUP_CONTENT_TYPE_CHANNEL',
             ),
+            activeShelfVideos: activeShelfVideos,
           );
           return;
         }
@@ -258,30 +438,61 @@ class DiscoveryEndpoint {
             SearchResultItem.fromVideo(
               short ? video.withChannel(short: true) : video,
             ),
+            activeShelfVideos: activeShelfVideos,
           );
         }
         return;
       }
 
       for (final entry in node.entries) {
-        final key = entry.key;
+        final key = entry.key.toString();
         final child = entry.value;
-        if (key == 'richShelfRenderer' ||
-            key == 'reelShelfRenderer' ||
-            key == 'shelfRenderer' ||
-            key == 'horizontalCardListRenderer' ||
-            key == 'gridShelfViewModel') {
+        if (_isShelfKey(key)) {
+          if (child is! Map) continue;
+          final meta = _extractShelfMetadata(key, child);
+          final isShortShelf = short || meta.isShort;
+          if (activeShelfVideos != null) {
+            visit(
+              child,
+              shelf: true,
+              short: isShortShelf,
+              activeShelfVideos: activeShelfVideos,
+            );
+            continue;
+          }
+          final anchorIndex = feedVideos.length;
+          final collected = <VideoItem>[];
           visit(
             child,
             shelf: true,
-            short:
-                short ||
-                key == 'reelShelfRenderer' ||
-                label(child['title']).toLowerCase().contains('shorts') ||
-                child['icon']?['iconType'] == 'YOUTUBE_SHORTS_BRAND_24',
+            short: isShortShelf,
+            activeShelfVideos: collected,
           );
+          final shelfShorts = collected.where((v) => v.isShort).toList();
+          final shelfRegular = collected.where((v) => !v.isShort).toList();
+          if (shelfShorts.isNotEmpty) {
+            shortsShelfAnchorIndex ??= anchorIndex;
+            shortsShelf.addAll(shelfShorts);
+          }
+          if (shelfRegular.isNotEmpty) {
+            if (meta.title.isNotEmpty || meta.isNews) {
+              mergeShelf(
+                title: meta.title.isNotEmpty ? meta.title : 'Tin nổi bật',
+                subtitle: meta.subtitle,
+                videos: shelfRegular,
+                anchorIndex: anchorIndex,
+              );
+            } else {
+              feedVideos.addAll(shelfRegular);
+            }
+          }
         } else if (_containers.contains(key)) {
-          visit(child, short: short, shelf: shelf);
+          visit(
+            child,
+            short: short,
+            shelf: shelf,
+            activeShelfVideos: activeShelfVideos,
+          );
         }
       }
     }
@@ -300,8 +511,21 @@ class DiscoveryEndpoint {
       continuationToken: token,
       chips: chips,
       description: description,
+      feedVideos: feedVideos,
+      shortsShelf: shortsShelf,
+      shortsShelfAnchorIndex: shortsShelfAnchorIndex,
+      shelves: shelves,
     );
   }
+
+  static const _shelfKeys = {
+    'richShelfRenderer',
+    'reelShelfRenderer',
+    'shelfRenderer',
+    'horizontalCardListRenderer',
+    'gridShelfViewModel',
+    'shelfViewModel',
+  };
 
   static const _containers = {
     'contents',
@@ -315,6 +539,7 @@ class DiscoveryEndpoint {
     'feedFilterChipBarRenderer',
     'filterChipBarRenderer',
     'richGridRenderer',
+    'richGridRowRenderer',
     'chipBarViewModel',
     'chipCloudViewModel',
     'sortMenu',

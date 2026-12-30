@@ -10,6 +10,7 @@ import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
 import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
+import 'package:ktuber/features/feed/presentation/widgets/video_shelf.dart';
 import 'package:ktuber/features/feed/providers/feed_provider.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
@@ -683,6 +684,89 @@ void main() {
       client.requests['Home']!.last.complete([_a]);
       await t.pumpAndSettle();
       expect(find.text('Không có video nào'), findsOneWidget);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+
+  testWidgets(
+    'Horizontal news shelf plays on tap, warms on press, and supports hide with undo',
+    (t) async {
+      const news1 = VideoItem(
+        id: 'news-1',
+        title: 'Bản tin nổi bật 1',
+        author: 'Kênh Thời Sự',
+        channelId: 'UCnews',
+        thumbnailUrl: '',
+        duration: '03:20',
+        notInterestedFeedbackToken: 'hide-news-1',
+      );
+      const news2 = VideoItem(
+        id: 'news-2',
+        title: 'Bản tin nổi bật 2',
+        author: 'Kênh Thời Sự',
+        channelId: 'UCnews',
+        thumbnailUrl: '',
+        duration: '05:10',
+      );
+      final player = _Spy();
+      final sentFeedback = <String>[];
+      t.view.physicalSize = const Size(360, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            feedProvider.overrideWith(
+              (_) => FeedNotifier(
+                ({continuation}) async => const HomePage(
+                  items: [_a, _b],
+                  shelves: [
+                    HomeVideoShelf(
+                      title: 'Tin nổi bật',
+                      videos: [news1, news2],
+                      anchorIndex: 1,
+                    ),
+                  ],
+                ),
+                onNotInterested: (token) async => sentFeedback.add(token),
+              ),
+            ),
+            playerProvider.overrideWith((_) => player),
+          ],
+          child: const MaterialApp(home: FeedScreen()),
+        ),
+      );
+      await t.pumpAndSettle();
+
+      await t.pump(FeedScreen.idlePrefetchDelay);
+      expect(player.idle, isNotEmpty);
+      expect(player.idle.last, isNot(contains('news-1')));
+
+      final shelfMore = find
+          .descendant(
+            of: find.byType(VideoShelf),
+            matching: find.byTooltip('Thao tác khác'),
+          )
+          .first;
+      await t.tap(shelfMore);
+      await t.pumpAndSettle();
+      expect(player.down, isEmpty);
+      expect(player.played, isEmpty);
+      await t.tap(find.text('Không quan tâm'));
+      await t.pumpAndSettle();
+      expect(find.text(news1.title), findsNothing);
+      expect(find.text(news2.title), findsOneWidget);
+      await t.tap(find.text('Hoàn tác'));
+      await t.pumpAndSettle();
+      expect(find.text(news1.title), findsOneWidget);
+      await t.pump(feedFeedbackUndoWindow);
+      expect(sentFeedback, isEmpty);
+
+      await t.tap(find.text(news1.title));
+      await t.pump();
+      expect(player.down, ['news-1']);
+      expect(player.played, ['news-1']);
       await t.pumpWidget(const SizedBox());
     },
   );

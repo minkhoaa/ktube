@@ -1014,7 +1014,7 @@ class InnertubeClient {
       }
       return _getHomeSeedPage(0);
     }
-    return _buildHomePage(videos, page.continuationToken, chips: page.chips);
+    return _buildHomePage(page, page.continuationToken, chips: page.chips);
   }
 
   bool _isEmptyHomeNudge(Json response) {
@@ -1063,7 +1063,7 @@ class InnertubeClient {
     final token = page.continuationToken;
     final nextSeed = index + 1;
     return _buildHomePage(
-      page.videos,
+      page,
       token != null
           ? _scopeDiscoveryCursor('$_homeSearchPrefix$index:$token')
           : nextSeed < _homeDiscoverySeeds.length
@@ -1085,7 +1085,7 @@ class InnertubeClient {
     );
     final token = page.continuationToken;
     return _buildHomePage(
-      page.videos,
+      page,
       token == null
           ? null
           : _scopeDiscoveryCursor('$_homeTopicNextPrefix$token'),
@@ -1093,12 +1093,14 @@ class InnertubeClient {
   }
 
   static HomePage _buildHomePage(
-    List<VideoItem> videos,
+    DiscoveryPage page,
     String? continuation, {
     List<BrowseChip> chips = const [],
   }) => HomePage(
-    items: videos.where((v) => !v.isShort).toList(),
-    shortsShelf: videos.where((v) => v.isShort).toList(),
+    items: page.feedVideos,
+    shortsShelf: page.shortsShelf,
+    shortsShelfAnchorIndex: page.shortsShelfAnchorIndex,
+    shelves: page.shelves,
     continuationToken: continuation,
     chips: chips,
   );
