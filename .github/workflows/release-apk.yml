@@ -16,6 +16,11 @@ on:
         required: false
         type: string
         default: ''
+      publish_release:
+        description: Upload built assets to GitHub Release (set false for CI dry-run)
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -51,9 +56,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Flutter stable
+      - name: Set up Flutter 3.41.9
         uses: subosito/flutter-action@v2
         with:
+          flutter-version: '3.41.9'
           channel: stable
           cache: true
 
@@ -141,7 +147,7 @@ jobs:
           ./tool/release.sh "${args[@]}"
 
       - name: Publish GitHub Release
-        if: steps.existing_release.outputs.skip != 'true'
+        if: steps.existing_release.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.publish_release)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.release_tag.outputs.tag }}

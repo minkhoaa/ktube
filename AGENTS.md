@@ -24,7 +24,7 @@ Read only the nearest `AGENTS.md` for directories you edit (for `ktuber/test/`, 
 
 ## Environment & Commands
 
-- **Flutter:** `flutter` on `PATH` (or `/home/khoa/.cache/twj-wod-check.fxAXVykb/flutter/bin/flutter`).
+- **Flutter:** `flutter` `3.41.9` (pinned in `.github/workflows/release-apk.yml`; local binary on `PATH` or `/home/khoa/.cache/twj-wod-check.fxAXVykb/flutter/bin/flutter`).
 - **Java:** Gradle 8.14 requires JDK 21 (not JDK 27): `export JAVA_HOME=/usr/lib/jvm/java-21-openjdk && export PATH="$JAVA_HOME/bin:$PATH"`.
 - **Flutter checks (from `ktuber/`):** `flutter analyze && flutter test`
 - **Android tests (from `ktuber/android/`):** `./gradlew :media-engine:testDebugUnitTest :app:testDebugUnitTest`
