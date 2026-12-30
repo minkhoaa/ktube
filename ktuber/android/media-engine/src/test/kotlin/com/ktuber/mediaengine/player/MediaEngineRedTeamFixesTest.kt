@@ -1,6 +1,8 @@
 package com.ktuber.mediaengine.player
 
 import android.content.Context
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
@@ -32,6 +34,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
@@ -86,6 +89,8 @@ import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.MediaCodecInfoBuilder
+import org.robolectric.shadows.ShadowMediaCodecList
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -233,12 +238,12 @@ class MediaEngineRedTeamFixesTest {
     }
 
     @Test
-    fun `playVideo enables True ABR cap while setQuality pins explicit height, returns isDefault audio tracks, and exposes getSlotSnapshot`() = runBlocking {
+    fun `playVideo enables True ABR cap while setQuality pins explicit height, returns isDefault audio tracks, and exposes getSlotSnapshot`() = withRobolectricDecoders { runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cacheDir = tempFolder.newFolder("engine_abr_snapshot")
         val mockHttpEngine = mock<UnifiedHttpEngine> {
             on { activeTransport } doReturn "http_engine_h3"
-            on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+            on { getMedia3DataSourceFactory(any()) } doReturn blockingNonNetworkHttpFactory()
         }
         val mockExtractor = mock<InnerTubeExtractor>()
         val manifest = makeDashManifest(videoId = "abrVid00001")
@@ -394,7 +399,7 @@ class MediaEngineRedTeamFixesTest {
             engine.releaseAll()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
-    }
+    } }
 
     @Test
     fun `buildLoadControlForSlot uses lightweight 4s-12s buffer profile for shorts and 15s-50s for main`() {
@@ -935,40 +940,12 @@ class MediaEngineRedTeamFixesTest {
     }
 
     @Test
-    fun `precached Shorts releases minVideoSize and maxVideoSize lock after onRenderedFirstFrame unless user chose explicit quality`() = runBlocking {
+    fun `precached Shorts releases minVideoSize and maxVideoSize lock after onRenderedFirstFrame unless user chose explicit quality`() = withRobolectricDecoders { runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cacheDir = tempFolder.newFolder("engine_shorts_unpin")
-        val nonNetworkHttpFactory = object : HttpDataSource.Factory {
-            override fun createDataSource(): HttpDataSource = object : HttpDataSource {
-                private var currentUri: Uri? = null
-                private val closed = CountDownLatch(1)
-                override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) = Unit
-                override fun open(dataSpec: DataSpec): Long {
-                    currentUri = dataSpec.uri
-                    try {
-                        closed.await()
-                    } catch (_: InterruptedException) {
-                        Thread.currentThread().interrupt()
-                    }
-                    throw java.io.InterruptedIOException("Test network cancelled")
-                }
-                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = -1
-                override fun getUri(): Uri? = currentUri
-                override fun close() {
-                    closed.countDown()
-                }
-                override fun setRequestProperty(name: String, value: String) = Unit
-                override fun clearRequestProperty(name: String) = Unit
-                override fun clearAllRequestProperties() = Unit
-                override fun getResponseCode(): Int = 200
-                override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
-            }
-
-            override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory = this
-        }
         val mockHttpEngine = mock<UnifiedHttpEngine> {
             on { activeTransport } doReturn "http_engine_h3"
-            on { getMedia3DataSourceFactory(any()) } doReturn nonNetworkHttpFactory
+            on { getMedia3DataSourceFactory(any()) } doReturn blockingNonNetworkHttpFactory()
         }
         val mockExtractor = mock<InnerTubeExtractor>()
 
@@ -1095,7 +1072,7 @@ class MediaEngineRedTeamFixesTest {
             engine.releaseAll()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
-    }
+    } }
 
     @Test
     fun `Main thread initializeSlot, offline playVideo, and setQuality never block on HardwareCodecSelector warmup lock`() = runBlocking {
@@ -2696,6 +2673,107 @@ class MediaEngineRedTeamFixesTest {
             extractLatencyMs = 45L,
             protocol = "h3",
         )
+    }
+
+    private fun blockingNonNetworkHttpFactory(): HttpDataSource.Factory = object : HttpDataSource.Factory {
+        override fun createDataSource(): HttpDataSource = object : HttpDataSource {
+            private var currentUri: Uri? = null
+            private val closed = CountDownLatch(1)
+            override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) = Unit
+            override fun open(dataSpec: DataSpec): Long {
+                currentUri = dataSpec.uri
+                try {
+                    closed.await()
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                throw java.io.InterruptedIOException("Test network cancelled")
+            }
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = -1
+            override fun getUri(): Uri? = currentUri
+            override fun close() {
+                closed.countDown()
+            }
+            override fun setRequestProperty(name: String, value: String) = Unit
+            override fun clearRequestProperty(name: String) = Unit
+            override fun clearAllRequestProperties() = Unit
+            override fun getResponseCode(): Int = 200
+            override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+        }
+
+        override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory = this
+    }
+
+    private fun withRobolectricDecoders(block: () -> Unit) {
+        val videoDecoders = listOf(
+            Triple(
+                "c2.android.avc.decoder",
+                MimeTypes.VIDEO_H264,
+                MediaCodecInfo.CodecProfileLevel().apply {
+                    profile = MediaCodecInfo.CodecProfileLevel.AVCProfileHigh
+                    level = MediaCodecInfo.CodecProfileLevel.AVCLevel52
+                },
+            ),
+            Triple(
+                "c2.android.vp9.decoder",
+                MimeTypes.VIDEO_VP9,
+                MediaCodecInfo.CodecProfileLevel().apply {
+                    profile = MediaCodecInfo.CodecProfileLevel.VP9Profile0
+                    level = MediaCodecInfo.CodecProfileLevel.VP9Level51
+                },
+            ),
+        )
+        val audioDecoders = listOf(
+            "c2.android.aac.decoder" to MimeTypes.AUDIO_AAC,
+            "c2.android.opus.decoder" to MimeTypes.AUDIO_OPUS,
+        )
+        ShadowMediaCodecList.reset()
+        for ((name, mime, profileLevel) in videoDecoders) {
+            val format = MediaFormat.createVideoFormat(mime, 3840, 2160).apply {
+                setString("alignment", "2x2")
+                setString("size-range", "16x16-3840x2160")
+                setString("frame-rate-range", "1-120")
+                setString("bitrate-range", "1-100000000")
+                setString("block-size", "16x16")
+                setString("block-count-range", "1-65536")
+                setString("blocks-per-second-range", "1-4000000")
+            }
+            val capabilities = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                .setMediaFormat(format)
+                .setIsEncoder(false)
+                .setColorFormats(intArrayOf(MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible))
+                .setProfileLevels(arrayOf(profileLevel))
+                .build()
+            ShadowMediaCodecList.addCodec(
+                MediaCodecInfoBuilder.newBuilder()
+                    .setName(name)
+                    .setIsEncoder(false)
+                    .setIsHardwareAccelerated(true)
+                    .setCapabilities(capabilities)
+                    .build(),
+            )
+        }
+        for ((name, mime) in audioDecoders) {
+            val capabilities = MediaCodecInfoBuilder.CodecCapabilitiesBuilder.newBuilder()
+                .setMediaFormat(MediaFormat.createAudioFormat(mime, 48_000, 2))
+                .setIsEncoder(false)
+                .build()
+            ShadowMediaCodecList.addCodec(
+                MediaCodecInfoBuilder.newBuilder()
+                    .setName(name)
+                    .setIsEncoder(false)
+                    .setIsSoftwareOnly(true)
+                    .setCapabilities(capabilities)
+                    .build(),
+            )
+        }
+        MediaCodecUtil.clearDecoderInfoCache()
+        try {
+            block()
+        } finally {
+            ShadowMediaCodecList.reset()
+            MediaCodecUtil.clearDecoderInfoCache()
+        }
     }
 
     private fun makeProgressiveManifest(videoId: String, url: String): EngineStreamManifest {
