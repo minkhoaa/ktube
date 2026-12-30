@@ -1,12 +1,34 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
+import 'package:ktuber/core/innertube/endpoints/history_endpoint.dart';
+import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/history/presentation/history_screen.dart';
 import 'package:ktuber/features/history/providers/history_provider.dart';
 import 'package:ktuber/features/library/presentation/library_screen.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
+
+class _Pages extends Fake implements InnertubeClient {
+  final pending = <String, Completer<HistoryPageResult>>{};
+  @override
+  bool get isAuthenticated => true;
+
+  @override
+  Future<HistoryPageResult> getWatchHistoryPage({
+    String? query,
+    String? continuation,
+    int initialOffsetIndex = 0,
+  }) async {
+    if (continuation == null) {
+      return HistoryPageResult(continuationToken: query ?? 'normal');
+    }
+    return (pending[continuation] = Completer<HistoryPageResult>()).future;
+  }
+}
 
 class _Player extends StateNotifier<KtuberPlayerState>
     implements PlayerNotifier {
@@ -55,6 +77,70 @@ void main() {
   });
   tearDown(() => scope.dispose());
 
+  testWidgets('account reset revokes the active search continuation', (
+    t,
+  ) async {
+    final pages = _Pages();
+    final h = HistoryNotifier(null, pages);
+    addTearDown(h.dispose);
+    await h.ready;
+    h.setSearchQuery('A');
+    await t.pump(const Duration(milliseconds: 400));
+    final pending = h.loadMoreRemote();
+    expect(h.state.isLoadingMore, isTrue);
+    await h.clearRemoteHistory();
+    pages.pending['A']!.complete(
+      const HistoryPageResult(continuationToken: 'old'),
+    );
+    await pending;
+    expect(h.state.isLoadingMore, isFalse);
+    expect(h.state.searchQuery, isEmpty);
+    expect(h.state.remoteSearchContinuation, isNull);
+  });
+
+  for (final first in ['A', 'normal']) {
+    for (final fail in [true, false]) {
+      testWidgets(
+        '$first late page (failure: $fail) cannot release B or block clear',
+        (t) async {
+          final pages = _Pages();
+          final h = HistoryNotifier(null, pages);
+          addTearDown(h.dispose);
+          await h.syncFromYouTube();
+          Future<void> search(String q) async {
+            h.setSearchQuery(q);
+            expect(h.state.isLoadingMore, isFalse);
+            await t.pump(const Duration(milliseconds: 400));
+          }
+
+          if (first != 'normal') await search(first);
+          final a = h.loadMoreRemote();
+          expect(h.state.isLoadingMore, isTrue);
+          await search('B');
+          final b = h.loadMoreRemote();
+          expect(h.state.isLoadingMore, isTrue);
+          if (fail) {
+            pages.pending[first]!.completeError(StateError('old'));
+          } else {
+            pages.pending[first]!.complete(const HistoryPageResult());
+          }
+          await a;
+          expect(h.state.isLoadingMore, isTrue);
+          expect(h.state.syncError, isNull);
+          await search('');
+          final normal = h.loadMoreRemote();
+          pages.pending['B']!.completeError(StateError('late'));
+          await b;
+          expect(h.state.isLoadingMore, isTrue);
+          pages.pending['normal']!.completeError(StateError('current'));
+          await normal;
+          expect(h.state.isLoadingMore, isFalse);
+          expect(h.state.syncError, contains('current'));
+        },
+      );
+    }
+  }
+
   Future<void> mount(WidgetTester t, Widget page) async {
     await t.pumpWidget(
       UncontrolledProviderScope(
@@ -84,6 +170,20 @@ void main() {
       await t.pumpAndSettle();
       expect(scope.read(historyProvider).items.isEmpty, confirm);
     }
+  });
+
+  testWidgets('an account reset clears the visible history query', (t) async {
+    await mount(t, const HistoryScreen());
+    final field = find.byType(TextFormField);
+    await t.enterText(field, 'query');
+    expect(scope.read(historyProvider).searchQuery, 'query');
+    unawaited(history.clearRemoteHistory());
+    await t.pump();
+    expect(
+      t.widget<EditableText>(find.byType(EditableText)).controller.text,
+      isEmpty,
+    );
+    expect(find.text('Video A'), findsOneWidget);
   });
 
   testWidgets('history delete never transfers to an inserted row', (t) async {

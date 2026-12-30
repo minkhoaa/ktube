@@ -1,11 +1,53 @@
 import '../innertube/models/stream_manifest.dart';
 
+typedef DownloadStreamIdentity = ({
+  int? videoItag,
+  int? audioItag,
+  String? audioTrackId,
+  int? audioBitrate,
+});
+
 class DownloadOption {
   const DownloadOption(this.format, {this.isAudioOnly = false, this.audio});
 
   final StreamFormat format;
   final bool isAudioOnly;
   final StreamFormat? audio;
+
+  DownloadStreamIdentity get streamIdentity {
+    final audioFormat = isAudioOnly ? format : audio;
+    return (
+      videoItag: isAudioOnly ? null : format.itag,
+      audioItag: audioFormat?.itag,
+      audioTrackId: (audioFormat ?? format).audioTrack?.id,
+      audioBitrate: audioFormat?.bitrate ?? audioFormat?.averageBitrate,
+    );
+  }
+
+  static Iterable<DownloadOption> refreshCandidates(
+    StreamManifest manifest, {
+    required bool isAudioOnly,
+    required int? itag,
+    required int? adaptiveAudioItag,
+  }) sync* {
+    final formats = isAudioOnly
+        ? manifest.audioStreams
+        : adaptiveAudioItag == null
+        ? manifest.progressiveStreams
+        : manifest.videoStreams;
+    for (final format in formats) {
+      if (!format.hasDirectUrl || itag != null && format.itag != itag) continue;
+      if (adaptiveAudioItag == null) {
+        yield DownloadOption(format, isAudioOnly: isAudioOnly);
+      } else {
+        for (final audio in manifest.audioStreams) {
+          if (audio.hasDirectUrl && audio.itag == adaptiveAudioItag) {
+            yield DownloadOption(format, audio: audio);
+          }
+        }
+      }
+    }
+  }
 
   String get extension {
     if (format.mimeType.toLowerCase().contains('webm')) return 'webm';
@@ -21,12 +63,14 @@ class DownloadOption {
   }
 
   int? estimatedBytes(int durationMs) {
-    final first = _estimate(format, durationMs);
-    final second = audio == null ? 0 : _estimate(audio!, durationMs);
+    final first = _estimateFormatBytes(format, durationMs);
+    final second = audio == null
+        ? 0
+        : _estimateFormatBytes(audio!, durationMs);
     return first == null || second == null ? null : first + second;
   }
 
-  static int? _estimate(StreamFormat format, int durationMs) {
+  static int? _estimateFormatBytes(StreamFormat format, int durationMs) {
     final length =
         format.contentLength ??
         int.tryParse(Uri.tryParse(format.url)?.queryParameters['clen'] ?? '');

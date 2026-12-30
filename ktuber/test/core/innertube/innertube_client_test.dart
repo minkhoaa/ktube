@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:ktuber/features/auth/providers/incognito_mode_provider.dart';
+import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
@@ -87,7 +90,6 @@ Map<String, dynamic> _buildMockPlayerPayload({
             'name': {'runs': [{'text': 'Tiếng Việt'}]},
             'languageCode': 'vi',
           },
-          // Duplicate language/type should be deduplicated
           {
             'baseUrl': 'https://www.youtube.com/api/timedtext?v=$videoId&lang=vi&dup=1',
             'name': {'simpleText': 'Tiếng Việt'},
@@ -106,6 +108,225 @@ Map<String, dynamic> _buildMockPlayerPayload({
 }
 
 void main() {
+  test('non-WEB manifest responses never replace an authenticated visitor', () async {
+    final client = InnertubeClient(httpClient: MockClient((_) async =>
+      http.Response.bytes(utf8.encode(jsonEncode(_buildMockPlayerPayload(
+        videoId: 'manifest', expireEpochSeconds: 2000000000,
+      ))), 200),
+    ))
+      ..setAuthCredentials(cookie: 'SID=owner', sapisid: 'key')
+      ..setVisitorData('owner');
+    addTearDown(client.dispose);
+    await client.getPlayerManifest('manifest');
+    expect(client.visitorData, 'owner');
+  });
+
+  test(
+    'incognito isolates discovery, suggestions and late /next visitor data',
+    () async {
+      final requests = <http.Request>[];
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final client =
+          InnertubeClient(
+              httpClient: MockClient((request) async {
+                requests.add(request);
+                if (request.method == 'GET') {
+                  return http.Response('["q",[]]', 200);
+                }
+                if (request.url.path.endsWith('/next') && !started.isCompleted) {
+                  started.complete();
+                  await release.future;
+                }
+                return http.Response(
+                  '{"contents":{},"responseContext":{"visitorData":"private"}}',
+                  200,
+                );
+              }),
+            )
+            ..setAuthCredentials(
+              cookie: 'SID=A',
+              sapisid: 'key',
+              pageId: 'brand',
+            )
+            ..setVisitorData('account-visitor');
+      addTearDown(client.dispose);
+      final scope = ProviderContainer(
+        overrides: [innertubeClientProvider.overrideWithValue(client)],
+      );
+      addTearDown(scope.dispose);
+      final mode = scope.read(incognitoModeProvider.notifier);
+      mode.state = true;
+      await client.getSearchSuggestions('q');
+      await client.searchPage('q');
+      await client.searchPage('q', continuation: 'cursor');
+      await client.getHomeFeedPage();
+      final pending = client.fetchWatchNext('id');
+      await started.future;
+      expect(requests, hasLength(5));
+      for (final req in requests) {
+        for (final key in [
+          'Cookie',
+          'Authorization',
+          'X-Goog-PageId',
+          'X-Goog-Visitor-Id',
+        ]) {
+          expect(req.headers[key], isNull);
+        }
+        expect(req.body, isNot(contains('onBehalfOfUser')));
+        expect(req.body, isNot(contains('account-visitor')));
+      }
+      mode.state = false;
+      release.complete();
+      await pending;
+      expect(client.visitorData, 'account-visitor');
+      final privatePlayback = client.anonymousSession();
+      addTearDown(privatePlayback.dispose);
+      await privatePlayback.getRelatedVideosPage(
+        'id',
+        continuation: 'private',
+      );
+      expect(requests.last.headers['Cookie'], isNull);
+      expect(requests.last.headers['Authorization'], isNull);
+      expect(requests.last.headers['X-Goog-PageId'], isNull);
+      expect(client.visitorData, 'account-visitor');
+      await client.searchPage('restored');
+      expect(requests.last.headers['Cookie'], 'SID=A');
+      expect(
+        requests.last.headers['Authorization'],
+        startsWith('SAPISIDHASH '),
+      );
+      expect(requests.last.headers['X-Goog-PageId'], 'brand');
+      expect(requests.last.body, contains('onBehalfOfUser'));
+    },
+  );
+
+  for (final duringRefresh in [false, true]) {
+    test(
+      'mutation cannot cross channel switch (during refresh: $duringRefresh)',
+      () async {
+        final started = Completer<void>();
+        final resume = Completer<void>();
+        var sends = 0;
+        var refreshes = 0;
+        final client = InnertubeClient(
+          httpClient: MockClient((req) async {
+            sends++;
+            if (!duringRefresh && sends == 1) {
+              started.complete();
+              await resume.future;
+            }
+            return http.Response('denied', 401);
+          }),
+        )..setAuthCredentials(cookie: 'SID=A', sapisid: 'key', pageId: 'A');
+        addTearDown(client.dispose);
+        client.setSessionExpiredRefresher(() async {
+          refreshes++;
+          if (duringRefresh) {
+            started.complete();
+            await resume.future;
+          }
+          return true;
+        });
+        final pending = expectLater(
+          client.deleteRemotePlaylist('PLx'),
+          throwsA(anything),
+        );
+        await started.future;
+        client.setAuthCredentials(cookie: 'SID=A', sapisid: 'key', pageId: 'B');
+        resume.complete();
+        await pending;
+        expect(sends, 1);
+        expect(refreshes, duringRefresh ? 1 : 0);
+      },
+    );
+  }
+
+  test(
+    'subscription success requires accepted actions and uses selected channel',
+    () async {
+      var response = <String, dynamic>{'success': true};
+      final client = InnertubeClient(
+        httpClient: MockClient((req) async {
+          expect(req.headers['X-Goog-PageId'], 'brand');
+          expect(
+            jsonDecode(req.body)['context']['user']['onBehalfOfUser'],
+            'brand',
+          );
+          return http.Response(jsonEncode(response), 200);
+        }),
+      )..setAuthCredentials(cookie: 'SID=A', sapisid: 'key', pageId: 'brand');
+      addTearDown(client.dispose);
+      for (final call in [client.subscribeChannel, client.unsubscribeChannel]) {
+        response = {
+          'success': true,
+          'actionResults': [
+            {'status': 'STATUS_SUCCEEDED'},
+          ],
+          'actions': [
+            {
+              'addToToastAction': {
+                'text': {'simpleText': 'Subscription added'},
+              },
+            },
+          ],
+        };
+        expect(await call('UC'), isTrue);
+        for (final rejection in <Map<String, dynamic>>[
+          {'success': false},
+          {
+            'error': {'message': 'denied'},
+          },
+          {'status': 'ERROR'},
+          {
+            'actionResults': [
+              {'status': 'STATUS_FAILED'},
+            ],
+          },
+          {
+            'actions': [
+              {'errorToastAction': {}},
+            ],
+          },
+          {
+            'actions': [
+              {'rejectionAction': {}},
+            ],
+          },
+          {'loggedOut': true},
+          {
+            'alerts': [
+              {
+                'alertRenderer': {'type': 'ERROR'},
+              },
+            ],
+          },
+          {
+            'responseContext': {
+              'mainAppWebResponseContext': {'loggedOut': true},
+            },
+          },
+          {
+            'actions': [
+              {
+                'addToToastAction': {
+                  'item': {
+                    'notificationActionRenderer': {
+                      'responseText': {'simpleText': 'Request failed'},
+                    },
+                  },
+                },
+              },
+            ],
+          },
+        ]) {
+          response = rejection;
+          await expectLater(call('UC'), throwsA(anything));
+        }
+      }
+    },
+  );
+
   test('InnertubeClient parses home feed JSON response including videoRenderer and lockupViewModel', () {
     final client = InnertubeClient();
     addTearDown(client.dispose);
@@ -226,7 +447,6 @@ void main() {
     expect(vp9.initRange, equals(const ByteRange(start: 0, end: 218)));
     expect(vp9.indexRange, equals(const ByteRange(start: 219, end: 1245)));
 
-    // Captions deduplicated & runs name parsed
     expect(manifest.captionTracks, hasLength(2));
     expect(manifest.captionTracks[0].languageCode, equals('vi'));
     expect(manifest.captionTracks[0].name, equals('Tiếng Việt'));
@@ -234,7 +454,6 @@ void main() {
     expect(manifest.captionTracks[1].languageCode, equals('en'));
     expect(manifest.captionTracks[1].isAutoGenerated, isTrue);
 
-    // Vietnamese audio track detected even with vi.3 + inferred languageCode + isAutoDubbed
     final viTrack = manifest.findVietnameseAudioTrack();
     expect(viTrack, isNotNull);
     expect(viTrack!.id, equals('vi.3'));
@@ -242,7 +461,6 @@ void main() {
     expect(viTrack.isAutoDubbed, isTrue);
     expect(viTrack.isDefault, isFalse);
 
-    // availableQualities does not mutate videoStreams order
     expect(manifest.availableQualities, equals(['Auto', '1080p', '720p']));
     expect(manifest.videoStreams.first.itag, equals(248));
   });
@@ -293,12 +511,10 @@ void main() {
     expect(decoded['title'], equals('Sơn Tùng M-TP — Tiếng Việt chuẩn'));
     expect(decoded['count'], equals(42));
 
-    // Also transparently decompresses raw gzip bytes
     final gzipped = gzip.encode(utf8Bytes);
     final decodedGzip = InnertubeClient.decodeJsonBytesSync(gzipped);
     expect(decodedGzip['title'], equals('Sơn Tùng M-TP — Tiếng Việt chuẩn'));
 
-    // Large payload (> 150 KB) exercises Isolate.run path on fetchWatchNext
     final filler = 'x' * 170000;
     final largeWatchNext = {
       'contents': {
@@ -393,12 +609,12 @@ void main() {
     addTearDown(client.dispose);
 
     final feed = await client.getHomeFeed();
-    expect(requests, hasLength(1)); // No fallback search() triggered!
+    expect(requests, hasLength(1));
     expect(feed, hasLength(1));
     expect(feed.first.id, equals('home_vid_1'));
   });
 
-  test('getPlayerManifest tries IOS first for watch and ANDROID first for Shorts', () async {
+  test('getPlayerManifest tries IOS_PRODUCER cold and VISIONOS when visitorData is warm, and deduplicates DRC audio', () async {
     final seenClientNames = <String>[];
     final expireAt = DateTime.utc(2026, 6, 1, 12, 0).millisecondsSinceEpoch ~/ 1000;
     final fixedNow = DateTime.utc(2026, 6, 1, 10, 0);
@@ -411,37 +627,41 @@ void main() {
       seenClientNames.add(clientName);
 
       if (body['videoId'] == 'vod_fallback') {
-        if (clientName == 'IOS') {
-          expect(req.headers['X-YouTube-Client-Name'], equals('5'));
+        if (clientName == 'IOS_PRODUCER') {
+          expect(req.headers['X-YouTube-Client-Name'], equals('92'));
           return http.Response('{"playabilityStatus":{"status":"LOGIN_REQUIRED"}}', 200);
         }
-        if (clientName == 'ANDROID') {
-          expect(req.headers['X-YouTube-Client-Name'], equals('3'));
-          return http.Response.bytes(
-            utf8.encode(
-              jsonEncode(
-                _buildMockPlayerPayload(
-                  videoId: 'vod_fallback',
-                  expireEpochSeconds: expireAt,
-                  clientTag: 'ANDROID',
-                ),
-              ),
-            ),
-            200,
+        if (clientName == 'VISIONOS') {
+          expect(req.headers['X-YouTube-Client-Name'], equals('101'));
+          final payload = _buildMockPlayerPayload(
+            videoId: 'vod_fallback',
+            expireEpochSeconds: expireAt,
+            clientTag: 'VISIONOS',
           );
+          payload['responseContext'] = {'visitorData': 'CgWARM_VISITOR_DATA_123456'};
+          (payload['streamingData']['adaptiveFormats'] as List).add({
+            'itag': 251,
+            'url': 'https://rr2.googlevideo.com/videoplayback?itag=251&drc=1&expire=$expireAt',
+            'mimeType': 'audio/webm; codecs="opus"',
+            'bitrate': 199000,
+            'isDrc': true,
+            'audioTrack': {'id': 'vi.3', 'displayName': 'Tiếng Việt'},
+          });
+          return http.Response.bytes(utf8.encode(jsonEncode(payload)), 200);
         }
       }
 
-      if (body['videoId'] == 'short_fast') {
-        expect(clientName, equals('ANDROID'));
-        expect(req.headers['X-YouTube-Client-Name'], equals('3'));
+      if (body['videoId'] == 'short_warm') {
+        expect(clientName, equals('VISIONOS'));
+        expect(req.headers['X-YouTube-Client-Name'], equals('101'));
+        expect(req.headers['X-Goog-Visitor-Id'], equals('CgWARM_VISITOR_DATA_123456'));
         return http.Response.bytes(
           utf8.encode(
             jsonEncode(
               _buildMockPlayerPayload(
-                videoId: 'short_fast',
+                videoId: 'short_warm',
                 expireEpochSeconds: expireAt,
-                clientTag: 'ANDROID',
+                clientTag: 'VISIONOS',
               ),
             ),
           ),
@@ -456,18 +676,80 @@ void main() {
     addTearDown(client.dispose);
 
     final vod = await client.getPlayerManifest('vod_fallback');
-    expect(seenClientNames, equals(['IOS', 'ANDROID']));
-    expect(vod.clientUsed, equals('ANDROID_20_10_38'));
+    expect(seenClientNames, equals(['IOS_PRODUCER', 'VISIONOS']));
+    expect(vod.clientUsed, equals('VISIONOS_1_02'));
     expect(vod.findVietnameseAudioTrack()?.id, equals('vi.3'));
+    expect(
+      vod.audioStreams.where((s) => s.itag == 251 && s.audioTrack?.id == 'vi.3'),
+      hasLength(1),
+    );
+    expect(
+      vod.audioStreams.firstWhere((s) => s.itag == 251 && s.audioTrack?.id == 'vi.3').url,
+      isNot(contains('drc=1')),
+    );
 
     seenClientNames.clear();
     final shortManifest = await client.getPlayerManifestWithOptions(
-      'short_fast',
+      'short_warm',
       isShort: true,
     );
-    expect(seenClientNames, equals(['ANDROID']));
-    expect(shortManifest.clientUsed, equals('ANDROID_20_10_38'));
+    expect(seenClientNames, equals(['VISIONOS']));
+    expect(shortManifest.clientUsed, equals('VISIONOS_1_02'));
   });
+
+  test(
+    'country scopes player cache, direct contexts, suggestions and explicit Trending',
+    () async {
+      final sent = <String>[];
+      final client = InnertubeClient(
+        httpClient: MockClient((request) async {
+          if (request.method == 'GET') {
+            sent.add('suggest:${request.url.queryParameters['gl']}');
+            return http.Response('[]', 200);
+          }
+          final body = jsonDecode(request.body);
+          final path = request.url.pathSegments.last;
+          sent.add('$path:${body['context']['client']['gl']}');
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode(
+                path == 'player'
+                    ? _buildMockPlayerPayload(
+                        videoId: 'region',
+                        expireEpochSeconds: 2000000000,
+                      )
+                    : {'contents': {}},
+              ),
+            ),
+            200,
+          );
+        }),
+      );
+      addTearDown(client.dispose);
+      final vn = await client.getPlayerManifest('region');
+      client.setDefaultGl('jp');
+      final jp = await client.getPlayerManifest('region');
+      expect(jp.profileRevision, greaterThan(vn.profileRevision));
+      client.setDefaultGl('JP');
+      expect(await client.getPlayerManifest('region'), same(jp));
+      await client.getSearchSuggestions('country');
+      await client.fetchLiveChat('chat');
+      await client.fetchPlaylist('PL');
+      await client.getTrendingPage(country: 'KR', continuation: 'trending');
+      expect(sent, [
+        'player:VN',
+        'player:JP',
+        'suggest:JP',
+        'get_live_chat:JP',
+        'browse:JP',
+        'browse:KR',
+      ]);
+      for (final type in InnertubeClientType.values) {
+        final payload = InnertubeContext.buildPayloadFor(type, gl: 'JP');
+        expect(payload['context']['client']['gl'], 'JP');
+      }
+    },
+  );
 
   test('Single-flight dedup, LRU eviction, expire-15min TTL, and clearCache race safety', () async {
     var now = DateTime.utc(2026, 6, 1, 10, 0);
@@ -502,7 +784,6 @@ void main() {
     );
     addTearDown(client.dispose);
 
-    // 1. Single-flight deduplication: 5 concurrent calls -> 1 HTTP call
     gate = Completer<void>();
     final futures = List.generate(5, (_) => client.getPlayerManifest('vid_A'));
     gate.complete();
@@ -511,46 +792,39 @@ void main() {
     expect(networkCalls, equals(1));
     expect(manifests.every((m) => identical(m, manifests.first)), isTrue);
 
-    // 2. Cache hit at expire - 16 min (10:44 < 10:45 cutoff)
     now = DateTime.utc(2026, 6, 1, 10, 44);
     await client.getPlayerManifest('vid_A');
     expect(networkCalls, equals(1));
 
-    // 3. Cache expired at expire - 14 min (10:46 >= 10:45 cutoff -> refetches!)
     now = DateTime.utc(2026, 6, 1, 10, 46);
     await client.getPlayerManifest('vid_A');
     expect(networkCalls, equals(2));
 
-    // Reset clock before expire for LRU eviction test
     now = DateTime.utc(2026, 6, 1, 10, 10);
     client.clearCache();
     networkCalls = 0;
 
-    await client.getPlayerManifest('lru_1'); // [lru_1]
-    await client.getPlayerManifest('lru_2'); // [lru_1, lru_2]
-    await client.getPlayerManifest('lru_3'); // [lru_1, lru_2, lru_3]
+    await client.getPlayerManifest('lru_1');
+    await client.getPlayerManifest('lru_2');
+    await client.getPlayerManifest('lru_3');
     expect(networkCalls, equals(3));
     expect(client.manifestCacheLength, equals(3));
 
-    // Touch lru_1 so lru_2 becomes least-recently-used: [lru_2, lru_3, lru_1]
     await client.getPlayerManifest('lru_1');
     expect(networkCalls, equals(3));
 
-    // Adding lru_4 evicts lru_2 (not lru_1!): [lru_3, lru_1, lru_4]
     await client.getPlayerManifest('lru_4');
     expect(networkCalls, equals(4));
     expect(client.manifestCacheLength, equals(3));
 
-    // lru_1 is still cached; lru_2 triggers a new network request
     await client.getPlayerManifest('lru_1');
     expect(networkCalls, equals(4));
     await client.getPlayerManifest('lru_2');
     expect(networkCalls, equals(5));
 
-    // 4. clearCache() during an in-flight request prevents stale repopulation
     gate = Completer<void>();
     final inFlight = client.getPlayerManifest('wifi_vid');
-    client.clearCache(); // Simulates Wi-Fi -> 4G switch while request is in flight
+    client.clearCache();
     gate.complete();
     gate = null;
     await inFlight;
@@ -623,7 +897,6 @@ void main() {
       }
 
       if (req.url.path.endsWith('/browse')) {
-        // Return empty FEshorts to verify fallback to WEB /search #shorts
         return http.Response('{}', 200);
       }
 
@@ -674,7 +947,6 @@ void main() {
       shorts.first.thumbnailUrl,
       equals('https://i.ytimg.com/vi/sh_99/oardefault.jpg'),
     );
-    // Must go straight to WEB /search #shorts without wasting a 400 call on /browse FEshorts
     expect(endpoints.where((p) => p.endsWith('/browse')), isEmpty);
 
     final chat = await client.fetchLiveChat('CHAT_TOKEN_1');
@@ -689,8 +961,7 @@ void main() {
         DateTime.utc(2026, 6, 1, 12, 0).millisecondsSinceEpoch ~/ 1000;
     final mockHttp = MockClient((req) async {
       attempts++;
-      if (attempts <= 3) {
-        // All 3 clients fail on first getPlayerManifest attempt
+      if (attempts <= 5) {
         return http.Response('Internal Server Error', 500);
       }
       return http.Response.bytes(
@@ -716,13 +987,12 @@ void main() {
       () => client.getPlayerManifest('retry_vid'),
       throwsException,
     );
-    expect(attempts, equals(3)); // IOS -> ANDROID -> ANDROID_VR
+    expect(attempts, equals(5));
 
-    // Retry must succeed cleanly instead of returning a stuck failed Future
     final manifest = await client.getPlayerManifest('retry_vid');
     expect(manifest.videoId, equals('retry_vid'));
-    expect(manifest.clientUsed, equals('IOS_20_10_4'));
-    expect(attempts, equals(4));
+    expect(manifest.clientUsed, equals('IOS_PRODUCER_0_147_945'));
+    expect(attempts, equals(6));
   });
 
   test('getRelatedVideos delegates to WEB /next and fetchCaptions decodes WebVTT', () async {
@@ -780,7 +1050,7 @@ void main() {
     expect(captions.first.text, equals('Xin chào!'));
   });
 
-  test('Live stream waterfall falls through IOS (no HLS/DASH) to ANDROID 20.10.38 and ignores empty-URL SABR-only streams', () async {
+  test('Live stream waterfall falls through clients without HLS/DASH to ANDROID 20.10.38 and ignores empty-URL SABR-only streams', () async {
     final seenClients = <String>[];
     final mockHttp = MockClient((req) async {
       final body = jsonDecode(req.body) as Map<String, dynamic>;
@@ -788,7 +1058,7 @@ void main() {
       seenClients.add(clientName);
 
       if (body['videoId'] == 'live_stream_1') {
-        if (clientName == 'IOS') {
+        if (clientName == 'IOS_PRODUCER' || clientName == 'VISIONOS') {
           return http.Response.bytes(
             utf8.encode(
               jsonEncode({
@@ -840,8 +1110,7 @@ void main() {
         );
       }
 
-      // SABR-only (empty URLs on IOS -> falls through to ANDROID)
-      if (clientName == 'IOS') {
+      if (clientName == 'IOS_PRODUCER') {
         return http.Response.bytes(
           utf8.encode(
             jsonEncode({
@@ -877,7 +1146,7 @@ void main() {
     addTearDown(client.dispose);
 
     final liveManifest = await client.getPlayerManifest('live_stream_1');
-    expect(seenClients, equals(['IOS', 'ANDROID']));
+    expect(seenClients, equals(['IOS_PRODUCER', 'VISIONOS', 'ANDROID']));
     expect(liveManifest.isLive, isTrue);
     expect(liveManifest.clientUsed, equals('ANDROID_20_10_38'));
     expect(liveManifest.hlsManifestUrl, isNotNull);
@@ -885,10 +1154,9 @@ void main() {
 
     seenClients.clear();
     final sabrFallback = await client.getPlayerManifest('sabr_vid');
-    expect(seenClients, equals(['IOS', 'ANDROID']));
+    expect(seenClients, equals(['IOS_PRODUCER', 'VISIONOS']));
     expect(sabrFallback.hasPlayableStreams, isTrue);
 
-    // Blank videoId rejected immediately without network requests
     await expectLater(
       () => client.getPlayerManifest('   '),
       throwsArgumentError,
@@ -903,7 +1171,6 @@ void main() {
         expect(req.url.queryParameters['oe'], equals('utf-8'));
         expect(req.url.queryParameters['ie'], equals('utf-8'));
         if (callCount == 1) {
-          // UTF-8 gzipped response
           return http.Response.bytes(
             gzip.encode(
               utf8.encode(
@@ -914,7 +1181,6 @@ void main() {
             headers: {'content-type': 'text/javascript; charset=UTF-8'},
           );
         }
-        // ISO-8859-1 fallback response
         return http.Response.bytes(
           latin1.encode(
             r'window.google.ac.h(["son tung",[["s\u01A1n tùng m-tp",0]]])',
@@ -923,7 +1189,6 @@ void main() {
           headers: {'content-type': 'text/javascript; charset=ISO-8859-1'},
         );
       }
-      // YouTube XML caption with entity-encoded <font><b> tags
       return http.Response.bytes(
         utf8.encode(
           '<?xml version="1.0" encoding="utf-8" ?><transcript>'
@@ -980,16 +1245,14 @@ void main() {
     addTearDown(client.dispose);
 
     final staleWifiFuture = client.getPlayerManifest('net_switch_vid');
-    client.clearCache(); // Network switched Wi-Fi -> 4G
+    client.clearCache();
 
-    // Second call must NOT wait on staleWifiFuture (gate1 is still pending!)
     final fresh4gManifest = await client.getPlayerManifest('net_switch_vid');
     expect(calls, equals(2));
     expect(fresh4gManifest.title, contains('call_2'));
 
     gate1.complete();
     await staleWifiFuture;
-    // Cache must retain fresh4gManifest, not stale call_1
     final cached = await client.getPlayerManifest('net_switch_vid');
     expect(cached.title, contains('call_2'));
   });

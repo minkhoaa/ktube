@@ -63,6 +63,24 @@ void main() {
     );
   }
 
+  test(
+    'lost ownership after reconciliation discards the staged file',
+    () async {
+      final target = await file('count.json').writeAsString('1');
+      var owner = true;
+      final result = await counter().update((value) {
+        Future.microtask(() => owner = false);
+        return value + 1;
+      }, canCommit: () => owner);
+      expect(owner, isFalse);
+      expect(result, 1);
+      expect(await target.readAsString(), '1');
+      expect(await dir.list().map((entry) => entry.path).toList(), [
+        target.path,
+      ]);
+    },
+  );
+
   test('writes replace the inode and leave no temporary files', () async {
     final target = await file('count.json').writeAsString('1');
     final handle = await target.open();
@@ -206,7 +224,7 @@ void main() {
       expect(await open().load(), SettingsStore.defaults);
       final values = {
         ...SettingsStore.defaults,
-        'themeMode': 'system',
+        'themeMode': 'dark',
         'backgroundPlayMode': 'headphones',
         'captionLanguageCode': 'vi',
         'captionFontScale': 1.25,
@@ -223,7 +241,7 @@ void main() {
         open().save({'captionsEnabled': true, 'captionLanguageCode': null}),
       ]);
       final restored = await open().load();
-      expect(restored['themeMode'], 'dark');
+      expect(restored['themeMode'], SettingsStore.defaults['themeMode']);
       expect(restored['eqBands'], SettingsStore.defaults['eqBands']);
       expect(restored['captionsEnabled'], isTrue);
       expect(restored['captionLanguageCode'], isNull);

@@ -16,7 +16,14 @@ import '../../feed/presentation/widgets/discovery_tabs.dart';
 import '../../feed/presentation/widgets/pagination.dart';
 import '../../player/presentation/widgets/related_videos_list.dart';
 import '../../search/presentation/widgets/discovery_result_card.dart';
+import '../../../core/theme/ktuber_icons.dart';
+import '../../../core/theme/ktuber_surfaces.dart';
+import '../../../core/theme/yt_theme.dart';
 import '../../../core/innertube/models/search_result_item.dart';
+
+final _subscribePending = StateProvider.family<bool, String>(
+  (ref, id) => false,
+);
 
 class ChannelScreen extends ConsumerStatefulWidget {
   final String? channelId;
@@ -29,19 +36,20 @@ class ChannelScreen extends ConsumerStatefulWidget {
 }
 
 class _ChannelScreenState extends ConsumerState<ChannelScreen> {
-  static const _tabs = TabBar(
-    indicatorColor: Colors.white,
+  TabBar _buildTabs(KtuberPalette p) => TabBar(
+    indicatorColor: p.navActiveIcon,
     indicator: UnderlineTabIndicator(
-      borderSide: BorderSide(width: 2, color: Colors.white),
+      borderSide: BorderSide(width: 2, color: p.navActiveIcon),
     ),
     indicatorSize: TabBarIndicatorSize.label,
     isScrollable: true,
     tabAlignment: TabAlignment.start,
-    labelPadding: EdgeInsets.symmetric(horizontal: 14),
-    labelStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-    labelColor: Colors.white,
-    unselectedLabelColor: Colors.white60,
-    tabs: [
+    labelPadding: const EdgeInsets.symmetric(horizontal: 14),
+    labelStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+    labelColor: p.inkPrimary,
+    unselectedLabelColor: p.inkSecondary,
+    dividerColor: p.hairline,
+    tabs: const [
       Tab(text: 'Trang chủ'),
       Tab(text: 'Video'),
       Tab(text: 'Shorts'),
@@ -50,17 +58,13 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
     ],
   );
 
-  void _showAbout(BuildContext context) {
+  void _showAbout(BuildContext context, double tabBarHeight) {
     DefaultTabController.of(context).animateTo(ChannelTab.about.index);
-    // In landscape the header can fill the entire viewport. In that case
-    // selecting a tab alone leaves the About content off screen.
     final header = Scrollable.of(context).position;
     final scaler = MediaQuery.textScalerOf(context);
     final firstLines = 24 + 1.5 * (scaler.scale(16) + scaler.scale(14));
     final visibleBody =
-        header.viewportDimension -
-        header.extentAfter -
-        _tabs.preferredSize.height;
+        header.viewportDimension - header.extentAfter - tabBarHeight;
     if (visibleBody >= firstLines) return;
     final target = header.maxScrollExtent;
     if (target <= header.pixels) return;
@@ -75,7 +79,11 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
     }
   }
 
-  Widget _tab(ChannelTab tab, ChannelDetail channel, ChannelState? source) {
+  Widget _buildChannelTabContent(
+    ChannelTab tab,
+    ChannelDetail channel,
+    ChannelState? source,
+  ) {
     final active = source?.tab == tab;
     final page = channel.pages[tab];
     final notifier = source == null
@@ -86,18 +94,28 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
     final more = page?.continuationToken != null && active
         ? notifier?.loadMore
         : null;
-    final sort = tab == ChannelTab.videos && channel.sorts.isNotEmpty
+    final availableSorts = ChannelSort.values.where(
+      (sort) => channel.sorts.any(
+        (chip) =>
+            chip.token.trim().isNotEmpty &&
+            (chip.label == sort.label || chip.label.toLowerCase() == sort.name),
+      ),
+    );
+    final sort =
+        tab == ChannelTab.videos &&
+            notifier != null &&
+            availableSorts.isNotEmpty
         ? SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
               children: [
-                for (final value in ChannelSort.values)
+                for (final value in availableSorts)
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text(value.label),
+                    child: KtuberChoicePill(
+                      label: value.label,
                       selected: source?.sort == value,
-                      onSelected: (_) => notifier?.sortVideos(value),
+                      onSelected: () => notifier.sortVideos(value),
                     ),
                   ),
               ],
@@ -105,7 +123,9 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
           )
         : null;
     if (active && source?.isLoading == true) {
-      return const Center(child: CircularProgressIndicator());
+      return Center(
+        child: CircularProgressIndicator(color: context.palette.actionBg),
+      );
     }
     if (error != null && source?.paginationError != true) {
       return Center(
@@ -190,6 +210,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final source = widget.initialChannel == null && widget.channelId != null
         ? ref.watch(channelProvider(widget.channelId!))
         : null;
@@ -198,13 +219,12 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
 
     if (effectiveChannel == null) {
       return Scaffold(
-        backgroundColor: const Color(0xFF0F0F0F),
-        appBar: AppBar(backgroundColor: const Color(0xFF0F0F0F)),
+        appBar: AppBar(),
         body: Center(
           child: source == null
               ? const Text('Không tìm thấy kênh')
               : source.isLoading
-              ? const CircularProgressIndicator(color: Color(0xFFFF0033))
+              ? CircularProgressIndicator(color: p.actionBg)
               : SingleChildScrollView(
                   child: Column(
                     children: [
@@ -222,25 +242,26 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
       );
     }
 
+    final pendingProvider = _subscribePending(effectiveChannel.channelId);
+    final subscribePending = ref.watch(pendingProvider);
     final isSubscribed = ref
         .read(localSubscribedIdsProvider.notifier)
         .isChannelSubscribed(
           effectiveChannel.channelId,
           remoteHint: effectiveChannel.isSubscribed,
         );
+    final tabs = _buildTabs(p);
 
     return DefaultTabController(
       length: ChannelTab.values.length,
       child: Scaffold(
-        backgroundColor: const Color(0xFF0F0F0F),
         appBar: AppBar(
-          backgroundColor: const Color(0xFF0F0F0F),
           surfaceTintColor: Colors.transparent,
           title: Text(
             effectiveChannel.title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: const TextStyle(color: Color(0xfff1f1f1), fontSize: 16),
+            style: TextStyle(color: p.inkPrimary, fontSize: 16),
           ),
         ),
         body: SafeArea(
@@ -255,16 +276,16 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: ClipRRect(
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: BorderRadius.circular(16),
                           child: AspectRatio(
                             aspectRatio: 6,
                             child: CachedNetworkImage(
                               imageUrl: effectiveChannel.bannerUrl!,
                               fit: BoxFit.cover,
                               placeholder: (_, _) =>
-                                  const ColoredBox(color: Color(0xff212121)),
+                                  ColoredBox(color: p.surfaceTonal),
                               errorWidget: (_, _, _) =>
-                                  const ColoredBox(color: Color(0xff212121)),
+                                  ColoredBox(color: p.surfaceTonal),
                             ),
                           ),
                         ),
@@ -280,7 +301,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                             children: [
                               CircleAvatar(
                                 radius: 36,
-                                backgroundColor: Colors.white12,
+                                backgroundColor: p.surfaceTonal,
                                 foregroundImage:
                                     effectiveChannel.avatarUrl?.isNotEmpty ==
                                         true
@@ -293,9 +314,9 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                                         true
                                     ? (_, _) {}
                                     : null,
-                                child: const Icon(
-                                  Icons.person,
-                                  color: Colors.white70,
+                                child: Icon(
+                                  KtuberIcons.person,
+                                  color: p.inkSecondary,
                                   size: 32,
                                 ),
                               ),
@@ -308,16 +329,17 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                                       effectiveChannel.title,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 22,
-                                        fontWeight: FontWeight.bold,
+                                      style: TextStyle(
+                                        color: p.inkPrimary,
+                                        fontSize: 21,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: -0.35,
                                       ),
                                     ),
                                     const SizedBox(height: 4),
                                     DefaultTextStyle(
-                                      style: const TextStyle(
-                                        color: Color(0xffaaaaaa),
+                                      style: TextStyle(
+                                        color: p.inkSecondary,
                                         fontSize: 12.5,
                                       ),
                                       child: Wrap(
@@ -360,7 +382,10 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                               true)
                             Builder(
                               builder: (context) => InkWell(
-                                onTap: () => _showAbout(context),
+                                onTap: () => _showAbout(
+                                  context,
+                                  tabs.preferredSize.height,
+                                ),
                                 borderRadius: BorderRadius.circular(8),
                                 child: ConstrainedBox(
                                   constraints: const BoxConstraints(
@@ -373,15 +398,15 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                                           effectiveChannel.description!,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
-                                            color: Color(0xffaaaaaa),
+                                          style: TextStyle(
+                                            color: p.inkSecondary,
                                             fontSize: 13,
                                           ),
                                         ),
                                       ),
-                                      const Icon(
-                                        Icons.chevron_right,
-                                        color: Color(0xfff1f1f1),
+                                      Icon(
+                                        KtuberIcons.chevronRight,
+                                        color: p.inkPrimary,
                                         size: 20,
                                         semanticLabel: 'Giới thiệu',
                                       ),
@@ -395,9 +420,16 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                           SizedBox(
                             width: double.infinity,
                             child: ElevatedButton(
-                              onPressed: effectiveChannel.channelId.isEmpty
+                              onPressed:
+                                  effectiveChannel.channelId.isEmpty ||
+                                      subscribePending
                                   ? null
                                   : () async {
+                                      final pending = ref.read(
+                                        pendingProvider.notifier,
+                                      );
+                                      if (pending.state) return;
+                                      pending.state = true;
                                       try {
                                         await ref
                                             .read(
@@ -429,16 +461,21 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                                             ),
                                           );
                                         }
+                                      } finally {
+                                        if (pending.mounted) {
+                                          pending.state = false;
+                                        }
                                       }
                                     },
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: isSubscribed
-                                    ? const Color(0xff272727)
-                                    : const Color(0xfff1f1f1),
-                                minimumSize: const Size(44, 44),
+                                    ? p.surfaceTonal
+                                    : p.actionBg,
+                                minimumSize: const Size(48, 46),
                                 foregroundColor: isSubscribed
-                                    ? Colors.white
-                                    : Colors.black,
+                                    ? p.inkPrimary
+                                    : p.actionFg,
+                                side: BorderSide.none,
                                 shape: const StadiumBorder(),
                                 elevation: 0,
                               ),
@@ -446,10 +483,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
                                   if (isSubscribed) ...[
-                                    const Icon(
-                                      Icons.notifications_none_rounded,
-                                      size: 18,
-                                    ),
+                                    const Icon(KtuberIcons.bell, size: 18),
                                     const SizedBox(width: 6),
                                   ],
                                   Flexible(
@@ -475,15 +509,13 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                     ),
                     sliver: SliverPersistentHeader(
                       pinned: true,
-                      delegate: _SliverTabBarDelegate(_tabs),
+                      delegate: _SliverTabBarDelegate(tabs),
                     ),
                   ),
                 ];
               },
-              // The tab bar is pinned at a constant height. Reserve its space
-              // once for every page, including the empty and About states.
               body: Padding(
-                padding: EdgeInsets.only(top: _tabs.preferredSize.height),
+                padding: EdgeInsets.only(top: tabs.preferredSize.height),
                 child: DiscoveryTabs(
                   onSelected: (i) {
                     if (source != null &&
@@ -496,7 +528,7 @@ class _ChannelScreenState extends ConsumerState<ChannelScreen> {
                   },
                   children: [
                     for (final tab in ChannelTab.values)
-                      _tab(tab, effectiveChannel, source),
+                      _buildChannelTabContent(tab, effectiveChannel, source),
                   ],
                 ),
               ),
@@ -525,11 +557,11 @@ class _SliverTabBarDelegate extends SliverPersistentHeaderDelegate {
     double shrinkOffset,
     bool overlapsContent,
   ) {
-    return Container(color: const Color(0xFF0F0F0F), child: _tabBar);
+    return Container(color: context.palette.canvas, child: _tabBar);
   }
 
   @override
   bool shouldRebuild(_SliverTabBarDelegate oldDelegate) {
-    return false;
+    return oldDelegate._tabBar != _tabBar;
   }
 }

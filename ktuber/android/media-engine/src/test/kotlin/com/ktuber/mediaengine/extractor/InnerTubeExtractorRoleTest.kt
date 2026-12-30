@@ -85,7 +85,6 @@ class InnerTubeExtractorRoleTest {
 
     @Test
     fun liveRoleRequiresHlsOrDashManifestAndRejectsIncompleteLivePayloads() {
-        // IOS live often omits hlsManifestUrl & dashManifestUrl -> must NOT be accepted as preferred!
         val iosBrokenLive = manifest(
             isLive = true,
             hls = null,
@@ -98,6 +97,33 @@ class InnerTubeExtractorRoleTest {
 
         val validLive = iosBrokenLive.copy(hlsManifestUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/index.m3u8")
         assertTrue(extractor.isPreferredPlayableManifest(validLive, PlaybackRole.LIVE))
+    }
+
+    @Test
+    fun onlyActiveOrAmbiguousBroadcastsAcceptRemoteDash() {
+        val dash = manifest(dash = "https://example.com/index.mpd")
+        val ambiguous = dash.copy(broadcastLifecycle = BroadcastLifecycle.UNKNOWN)
+        val live = dash.copy(broadcastLifecycle = BroadcastLifecycle.LIVE_ACTIVE)
+        for (role in PlaybackRole.entries) {
+            assertFalse(extractor.isPreferredPlayableManifest(dash, role))
+            assertTrue(extractor.isPreferredPlayableManifest(ambiguous, role))
+            assertTrue(extractor.isPreferredPlayableManifest(live, role))
+            assertFalse(extractor.isPreferredPlayableManifest(manifest().copy(serverAbrStreamingUrl = "sabr"), role))
+        }
+    }
+
+    @Test
+    fun staleLiveRoleAcceptsArchivedVodAndNeverRevivesOfflineBroadcast() {
+        val vod = manifest(videos = listOf(format(true, false)), audios = listOf(format(false, true)))
+        val archived = vod.copy(broadcastLifecycle = BroadcastLifecycle.LIVE_ARCHIVED)
+        assertTrue(extractor.isPreferredPlayableManifest(archived, PlaybackRole.LIVE))
+        assertFalse(extractor.isPreferredPlayableManifest(archived.copy(audioStreams = emptyList()), PlaybackRole.LIVE))
+        val hls = manifest(hls = "https://example.com/master.m3u8")
+        assertTrue(extractor.isPreferredPlayableManifest(hls, PlaybackRole.WATCH))
+        assertTrue(extractor.isPreferredPlayableManifest(hls.copy(isLive = true), PlaybackRole.LIVE))
+        for (state in listOf(BroadcastLifecycle.LIVE_UPCOMING, BroadcastLifecycle.LIVE_OFFLINE)) {
+            assertFalse(extractor.isPreferredPlayableManifest(hls.copy(broadcastLifecycle = state), PlaybackRole.LIVE))
+        }
     }
 
     @Test

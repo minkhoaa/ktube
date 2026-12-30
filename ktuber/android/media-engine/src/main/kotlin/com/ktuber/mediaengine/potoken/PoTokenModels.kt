@@ -9,6 +9,8 @@ import java.io.ByteArrayOutputStream
 import java.net.URI
 import java.util.Locale
 
+enum class CredentialState { CACHED, STALE, REFRESHING, UNAVAILABLE, FAILED }
+
 data class PoTokenBundle(
     val visitorData: String,
     val poToken: String,
@@ -37,16 +39,8 @@ internal data class IntegrityTokenData(
 internal object VisitorDataParser {
     private const val XSSI_PREFIX = ")]}'"
 
-    // YouTube protobuf visitorData starts with "Cg" (field 1 wire-type 2).
-    // Modern 2025/2026 visitorData strings regularly span ~430-460 characters including
-    // signed session blobs and URL-encoded padding (%3D), so allow up to 1024 chars.
     private val VISITOR_DATA_REGEX = Regex("^Cg[A-Za-z0-9_%+=/.-]{14,1024}$")
 
-    /**
-     * Parses `visitorData` from YouTube's `https://www.youtube.com/sw.js_data` payload.
-     * Strips the XSSI prefix `)]}'`, checks the canonical path `root[0][2][0][0][13]`,
-     * and falls back to scanning the JSON tree if YouTube shifts array indices.
-     */
     fun parseFromSwJsData(rawPayload: String): String? {
         val trimmed = stripXssiPrefix(rawPayload)
         if (trimmed.isEmpty()) return null
@@ -57,7 +51,6 @@ internal object VisitorDataParser {
             return null
         }
 
-        // Canonical path: root[0][2][0][0][13]
         val canonical = root.asArrayOrNull()
             ?.arr(0)
             ?.arr(2)
@@ -68,7 +61,6 @@ internal object VisitorDataParser {
             return canonical.trim()
         }
 
-        // Fallback recursive scan for a protobuf visitorData string ("Cg...").
         return findVisitorDataRecursive(root, depth = 0)
     }
 
@@ -111,7 +103,6 @@ internal object VisitorDataParser {
 }
 
 internal object BotGuardChallengeParser {
-    // Public YouTube WebPO BotGuard requestKey (BgUtils / YouTube web player).
     const val DEFAULT_WAA_REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
 
     private val ALLOWED_SCRIPT_HOST_SUFFIXES = listOf(
@@ -121,14 +112,6 @@ internal object BotGuardChallengeParser {
         ".googleapis.com",
     )
 
-    /**
-     * Parses a Google WAA `/Create` response:
-     * - Format A (scrambled): `[null, "<base64((utf8_byte - 97) & 0xFF)>"]`
-     * - Format B (unscrambled): `[[messageId, wrappedScript, wrappedUrl, interpreterHash, program, globalName, ...]]`
-     *
-     * Descrambling shifts every decoded byte by `+97 (mod 256)` to recover the JSON array
-     * `[messageId, wrappedScript, wrappedUrl, interpreterHash, program, globalName, _, experimentsBlob]`.
-     */
     fun parseFromWaaCreateResponse(
         rawJson: String,
         requestKey: String = DEFAULT_WAA_REQUEST_KEY,
@@ -177,11 +160,6 @@ internal object BotGuardChallengeParser {
         )
     }
 
-    /**
-     * Parses a fallback `/youtubei/v1/att/get` response.
-     * Note: YouTube's `/att/get` omits `requestKey`, so we default to [DEFAULT_WAA_REQUEST_KEY]
-     * so the subsequent `GenerateIT` exchange uses the valid YouTube WebPO request key.
-     */
     fun parseFromAttGetResponse(rawJson: String): BotGuardChallenge? {
         val root = MiniJson.parseObjectOrNull(rawJson) ?: return null
         val bg = root.obj("bgChallenge") ?: return null
@@ -215,10 +193,6 @@ internal object BotGuardChallengeParser {
         )
     }
 
-    /**
-     * Parses a WAA `GenerateIT` response:
-     * `[integrityToken, estimatedTtlSecs, mintRefreshThresholdSecs, websafeFallbackToken]`
-     */
     fun parseIntegrityTokenResponse(rawJson: String): IntegrityTokenData? {
         val arr = try {
             MiniJson.parse(rawJson).asArrayOrNull()
@@ -227,7 +201,7 @@ internal object BotGuardChallengeParser {
         } ?: return null
 
         val integrityToken = arr.str(0)?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        val estimatedTtlSecs = arr[1]?.asLongOrNull()?.takeIf { it > 0L }
+        val estimatedTtlSecs = arr[1]?.asLongOrNull()?.takeIf { it >= 0L }
         val mintRefreshThresholdSecs = arr[2]?.asLongOrNull()?.takeIf { it > 0L }
         val websafeFallbackToken = arr.str(3)?.trim()?.takeIf { it.isNotBlank() }
 
@@ -249,10 +223,6 @@ internal object BotGuardChallengeParser {
         return String(out, Charsets.UTF_8)
     }
 
-    /**
-     * Pure-JVM Base64 & Base64URL decoder (safe on Android API 24+ and JVM unit tests).
-     * Handles standard `+ / =` as well as websafe `- _ .` and optional missing padding.
-     */
     fun decodeBase64Flexible(input: String): ByteArray? {
         val out = ByteArrayOutputStream((input.length * 3) / 4 + 4)
         var buffer = 0
@@ -301,10 +271,6 @@ internal object BotGuardChallengeParser {
         return if (allowed) normalized else null
     }
 
-    /**
-     * Validates a minted GVS `poToken`. Note: when bound to a modern ~450-char `visitorData`,
-     * the websafe-base64 `poToken` can reach ~650-900 chars, so allow up to 2048 chars.
-     */
     fun isPlausiblePoToken(token: String?): Boolean {
         if (token.isNullOrBlank()) return false
         val trimmed = token.trim()
@@ -352,14 +318,20 @@ internal class PoTokenCache(
     fun getValidToken(): PoTokenBundle? {
         val bundle = tokenBundle ?: return null
         val now = clockMs()
+        if (visitorDataEntry?.value?.let { it != bundle.visitorData } == true) return null
         return if (bundle.poToken.isNotBlank() && now < bundle.expiresAtMs) bundle else null
     }
 
     fun needsTokenRefresh(): Boolean {
-        val bundle = tokenBundle ?: return true
-        if (bundle.poToken.isBlank()) return true
-        val now = clockMs()
-        return now >= (bundle.expiresAtMs - refreshMarginMs)
+        val bundle = getValidToken() ?: return true
+        val lifetime = (bundle.expiresAtMs - bundle.fetchedAtMs).coerceAtLeast(0L)
+        return clockMs() >= bundle.expiresAtMs - minOf(refreshMarginMs, lifetime / 8)
+    }
+
+    fun state(): CredentialState = when {
+        tokenBundle == null -> CredentialState.UNAVAILABLE
+        needsTokenRefresh() -> CredentialState.STALE
+        else -> CredentialState.CACHED
     }
 
     fun putToken(
@@ -397,6 +369,7 @@ internal class PoTokenCache(
 
     fun putVisitorData(value: String, fetchedAtMs: Long = clockMs()) {
         if (value.isBlank()) return
+        if (tokenBundle?.visitorData != value) tokenBundle = null
         visitorDataEntry = VisitorDataEntry(value = value, fetchedAtMs = fetchedAtMs)
     }
 
@@ -406,9 +379,10 @@ internal class PoTokenCache(
     }
 
     companion object {
-        const val DEFAULT_PO_TOKEN_TTL_MS: Long = 6L * 60L * 60L * 1000L // 6 hours
-        const val MIN_PO_TOKEN_TTL_MS: Long = 30L * 60L * 1000L // 30 minutes
-        const val DEFAULT_REFRESH_MARGIN_MS: Long = 45L * 60L * 1000L // refresh 45m before expiry
-        const val DEFAULT_VISITOR_DATA_TTL_MS: Long = 12L * 60L * 60L * 1000L // 12 hours
+        const val DEFAULT_PO_TOKEN_TTL_MS: Long = 6L * 60L * 60L * 1000L
+        fun usableLifetimeMs(serverSeconds: Long?): Long = serverSeconds
+            ?.coerceIn(0L, DEFAULT_PO_TOKEN_TTL_MS / 1_000L)?.times(1_000L) ?: DEFAULT_PO_TOKEN_TTL_MS
+        const val DEFAULT_REFRESH_MARGIN_MS: Long = 45L * 60L * 1000L
+        const val DEFAULT_VISITOR_DATA_TTL_MS: Long = 12L * 60L * 60L * 1000L
     }
 }

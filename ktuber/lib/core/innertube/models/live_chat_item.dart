@@ -21,9 +21,32 @@ class LiveChatItem {
 
   bool get isSuperChat => superChatAmount != null && superChatAmount!.isNotEmpty;
 
+  static String _parseRuns(List<dynamic> runs) {
+    final buf = StringBuffer();
+    for (final run in runs) {
+      if (run is! Map) continue;
+      final text = run['text'];
+      if (text is String && text.isNotEmpty) {
+        buf.write(text);
+        continue;
+      }
+      final emoji = run['emoji'];
+      if (emoji is Map) {
+        final shortcuts = emoji['shortcuts'] as List?;
+        final label = (shortcuts != null && shortcuts.isNotEmpty)
+            ? shortcuts.first?.toString()
+            : emoji['emojiId']?.toString();
+        if (label != null && label.isNotEmpty) {
+          buf.write(label);
+        }
+      }
+    }
+    return buf.toString();
+  }
+
   factory LiveChatItem.fromTextMessage(Map<String, dynamic> json) {
     final runs = (json['message']?['runs'] as List?) ?? [];
-    final text = runs.map((r) => r['text'] ?? '').join('');
+    final text = _parseRuns(runs);
 
     final authorBadges = (json['authorBadges'] as List?) ?? [];
     bool mod = false;
@@ -50,12 +73,15 @@ class LiveChatItem {
 
   factory LiveChatItem.fromPaidMessage(Map<String, dynamic> json) {
     final runs = (json['message']?['runs'] as List?) ?? [];
-    final text = runs.map((r) => r['text'] ?? '').join('');
+    final text = _parseRuns(runs);
     final amount = json['purchaseAmountText']?['simpleText'] as String? ?? '';
+    final thumbnails = json['authorPhoto']?['thumbnails'] as List?;
+    final photo = thumbnails != null && thumbnails.isNotEmpty ? thumbnails.first['url'] as String? : null;
 
     return LiveChatItem(
       id: json['id'] as String? ?? '',
       authorName: json['authorName']?['simpleText'] as String? ?? 'Người dùng',
+      authorPhoto: photo,
       messageText: text,
       superChatAmount: amount,
     );

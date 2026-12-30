@@ -9,28 +9,21 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/**
- * Thread-safe LRU (max 60 entries) + TTL + single-flight coalescing cache for InnerTube manifests.
- *
- * Keyed by `(videoId, role)` with a monotonic generation counter bumped on `clearCache()`,
- * ensuring an in-flight fetch started on Wi-Fi never contaminates the cache after a switch to 4G.
- */
 internal class ManifestCache(
     private val maxEntries: Int = MAX_ENTRIES,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    data class CacheKey(val videoId: String, val role: PlaybackRole)
+    data class CacheKey(val videoId: String, val role: PlaybackRole, val intent: PlaybackIntent = PlaybackIntent.VIDEO_AUDIO)
 
     private class InFlightEntry(val generation: Long) {
         val deferred = CompletableDeferred<EngineStreamManifest>()
         lateinit var job: Job
-        var waiterCount = 0 // guarded by lock
+        var waiterCount = 0
     }
 
     private val lock = Any()
     private val generation = AtomicLong(0L)
 
-    // Access-ordered LinkedHashMap implements O(1) LRU eviction.
     private val lru = object : LinkedHashMap<CacheKey, EngineStreamManifest>(
         maxEntries + 4,
         0.75f,
@@ -43,12 +36,12 @@ internal class ManifestCache(
 
     private val inFlight = HashMap<CacheKey, InFlightEntry>()
 
-    fun get(videoId: String, role: PlaybackRole): EngineStreamManifest? {
+    fun get(videoId: String, role: PlaybackRole, intent: PlaybackIntent = PlaybackIntent.VIDEO_AUDIO): EngineStreamManifest? {
         val now = clockMs()
-        val key = CacheKey(videoId, role)
+        val key = CacheKey(videoId, role, intent)
         synchronized(lock) {
             val cached = lru[key] ?: return null
-            if (now >= cached.expiresAtMs) {
+            if (!cached.isReusable(now)) {
                 lru.remove(key)
                 return null
             }
@@ -62,7 +55,7 @@ internal class ManifestCache(
             for (role in ROLE_LOOKUP_ORDER) {
                 val key = CacheKey(videoId, role)
                 val cached = lru[key] ?: continue
-                if (now >= cached.expiresAtMs) {
+                if (!cached.isReusable(now)) {
                     lru.remove(key)
                 } else {
                     return cached
@@ -74,14 +67,19 @@ internal class ManifestCache(
 
     fun put(videoId: String, role: PlaybackRole, manifest: EngineStreamManifest) {
         synchronized(lock) {
-            lru[CacheKey(videoId, role)] = manifest
+            require(videoId == manifest.videoId)
+            val key = CacheKey(videoId, role, manifest.playbackIntent)
+            if (manifest.isReusable(clockMs())) lru[key] = manifest else lru.remove(key)
         }
     }
 
     fun invalidate(manifest: EngineStreamManifest, role: PlaybackRole) {
-        val key = CacheKey(manifest.videoId, role)
+        val key = CacheKey(manifest.videoId, role, manifest.playbackIntent)
         synchronized(lock) {
-            // A delayed player error must not evict a newer refresh of the same video.
+            if (role == PlaybackRole.WATCH && manifest.isActiveLive) {
+                val live = key.copy(role = PlaybackRole.LIVE)
+                if (lru[live] === manifest) lru.remove(live)
+            }
             if (lru[key] === manifest) lru.remove(key)
         }
     }
@@ -89,29 +87,28 @@ internal class ManifestCache(
     fun size(): Int = synchronized(lock) { lru.size }
 
     fun clear() {
+        val jobsToCancel: List<Job>
         synchronized(lock) {
             generation.incrementAndGet()
             lru.clear()
+            jobsToCancel = inFlight.values.map { it.job }
             inFlight.clear()
         }
+        jobsToCancel.forEach { it.cancel(CancellationException("ManifestCache cleared")) }
     }
 
-    /**
-     * Coalesces concurrent requests for the same `(videoId, role)` into a single network fetch.
-     * The fetch runs on [flightScope] so cancelling one awaiting caller never aborts other joiners.
-     */
     suspend fun getOrFetch(
         videoId: String,
         role: PlaybackRole,
         forceRefresh: Boolean,
         flightScope: CoroutineScope,
+        intent: PlaybackIntent = PlaybackIntent.VIDEO_AUDIO,
+        excludedClients: Set<String> = emptySet(),
         fetcher: suspend () -> EngineStreamManifest,
     ): EngineStreamManifest {
-        // Rejoin the current network's flight after a switch, including for coalesced
-        // callers. Bound retries if the network is flapping.
         repeat(2) { attempt ->
             val manifest = fetchOnce(
-                CacheKey(videoId, role), forceRefresh && attempt == 0, flightScope, fetcher,
+                CacheKey(videoId, role, intent), forceRefresh && attempt == 0, flightScope, excludedClients, fetcher,
             )
             if (manifest != null) return manifest
         }
@@ -122,15 +119,17 @@ internal class ManifestCache(
         key: CacheKey,
         forceRefresh: Boolean,
         flightScope: CoroutineScope,
+        excludedClients: Set<String>,
         fetcher: suspend () -> EngineStreamManifest,
     ): EngineStreamManifest? {
         val entry = synchronized(lock) {
             val fetchGen = generation.get()
             val cached = lru[key]
-            if (!forceRefresh && cached != null && clockMs() < cached.expiresAtMs) return cached
+            val excludedHit = cached != null && cached.clientUsed in excludedClients
+            if (!forceRefresh && !excludedHit && cached != null && cached.isReusable(clockMs())) return cached
             lru.remove(key)
             val existing = inFlight[key]
-            val flight = if (!forceRefresh && existing != null && existing.generation == fetchGen) {
+            val flight = if (!forceRefresh && excludedClients.isEmpty() && existing != null && existing.generation == fetchGen) {
                 existing
             } else {
                 InFlightEntry(fetchGen).also {
@@ -144,13 +143,17 @@ internal class ManifestCache(
 
         try {
             entry.job.start()
-            val result = entry.deferred.await()
+            val result = try {
+                entry.deferred.await()
+            } catch (failure: Exception) {
+                if (generation.get() != entry.generation) return null
+                throw failure
+            }
             return result.takeIf { generation.get() == entry.generation }
         } finally {
             val orphaned = synchronized(lock) {
                 entry.waiterCount--
                 (entry.waiterCount == 0 && !entry.deferred.isCompleted).also { orphaned ->
-                    // A new caller must never join a flight we are about to cancel.
                     if (orphaned && inFlight[key] === entry) inFlight.remove(key)
                 }
             }
@@ -167,10 +170,10 @@ internal class ManifestCache(
         entry.job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val manifest = fetcher()
+                if (manifest.videoId != key.videoId) throw IOException("Response video identity mismatch")
                 synchronized(lock) {
-                    // A detached flight (network switch, force refresh or no consumers) cannot cache.
                     if (inFlight[key] === entry) {
-                        lru[key] = manifest
+                        if (manifest.isReusable(clockMs())) lru[key] = manifest
                         inFlight.remove(key)
                     }
                 }
@@ -181,7 +184,6 @@ internal class ManifestCache(
             }
         }
         entry.job.invokeOnCompletion { cause ->
-            // Also handles cancellation before the lazy job ever ran.
             if (!entry.deferred.isCompleted) {
                 synchronized(lock) { if (inFlight[key] === entry) inFlight.remove(key) }
                 entry.deferred.completeExceptionally(

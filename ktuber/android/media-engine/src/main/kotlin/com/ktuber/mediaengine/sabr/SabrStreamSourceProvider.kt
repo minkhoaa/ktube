@@ -5,11 +5,10 @@ import androidx.annotation.OptIn
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.source.MediaSource
+import com.ktuber.mediaengine.extractor.BroadcastLifecycle
 import com.ktuber.mediaengine.extractor.EngineStreamManifest
+import com.ktuber.mediaengine.extractor.PlaybackIntent
 
-/**
- * Phase-2 extension hook for a full YouTube SABR (UMP protobuf) [MediaSource] implementation.
- */
 @OptIn(UnstableApi::class)
 fun interface SabrMediaSourceFactory {
     fun create(
@@ -19,17 +18,10 @@ fun interface SabrMediaSourceFactory {
     ): MediaSource?
 }
 
-/**
- * Priority-1 provider for YouTube Server-ABR (SABR / UMP) streams.
- *
- * Disabled by default in Phase 1 (controlled by [enabled]); when enabled and paired with a
- * [SabrMediaSourceFactory], intercepts manifests carrying [EngineStreamManifest.serverAbrStreamingUrl].
- * When no UMP factory is wired yet, cleanly returns `null` so [StreamSourceResolver] falls
- * through to Priority 2 ([InMemoryDashStreamSourceProvider]).
- */
 @OptIn(UnstableApi::class)
 class SabrStreamSourceProvider(
     @Volatile var enabled: Boolean = false,
+    private val enabledProvider: (() -> Boolean)? = null,
     private val sabrMediaSourceFactory: SabrMediaSourceFactory? = null,
 ) : StreamSourceProvider {
 
@@ -37,8 +29,15 @@ class SabrStreamSourceProvider(
 
     override val providerName: String = "Sabr"
 
+    private fun isSabrEnabled(): Boolean = enabled || (enabledProvider?.invoke() == true)
+
     override fun supports(manifest: EngineStreamManifest): Boolean {
-        return enabled && !manifest.serverAbrStreamingUrl.isNullOrBlank()
+        if (!isSabrEnabled() || manifest.serverAbrStreamingUrl.isNullOrBlank()) return false
+        if (manifest.isActiveLive || manifest.broadcastLifecycle == BroadcastLifecycle.UNKNOWN) return false
+        if (manifest.playbackIntent == PlaybackIntent.SILENT_VIDEO_ALLOWED && manifest.audioStreams.isEmpty()) {
+            return false
+        }
+        return manifest.videoStreams.isNotEmpty() || manifest.audioStreams.isNotEmpty()
     }
 
     override fun createMediaSource(
@@ -56,6 +55,23 @@ class SabrStreamSourceProvider(
             return null
         }
         return factory.create(sabrUrl, manifest, dataSourceFactory)
+    }
+
+    override fun resolveCandidates(
+        manifest: EngineStreamManifest,
+        dataSourceFactory: DataSource.Factory,
+    ): List<StreamSourceCandidate> {
+        if (!supports(manifest)) return emptyList()
+        return listOf(
+            StreamSourceCandidate(
+                id = "$providerName:${PresentationType.SABR.name}",
+                providerName = providerName,
+                priority = priority,
+                presentationType = PresentationType.SABR,
+                isLivePresentation = manifest.isActiveLive,
+                createMediaSource = { createMediaSource(manifest, dataSourceFactory) },
+            ),
+        )
     }
 
     companion object {

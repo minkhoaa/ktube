@@ -68,6 +68,32 @@ void main() {
       expect(requests, 2);
     });
 
+    test('PiP actions advertise availability and dispatch only in PiP', () async {
+      final pip = PipController();
+      addTearDown(pip.dispose);
+      final actions = <String>[];
+      pip.onAction = actions.add;
+      await pip.setAutoPipEnabled(
+        enabled: false,
+        actions: (previous: true, playing: true, next: false),
+      );
+      expect(log.last.arguments, {
+        'enabled': false, 'previous': true, 'playing': true, 'next': false,
+      });
+      Future<void> send(MethodCall call) async {
+        await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(
+              channel.name, const StandardMethodCodec().encodeMethodCall(call), (_) {},
+            );
+      }
+      await send(const MethodCall('onPipAction', 'next'));
+      await send(const MethodCall('onPipModeChanged', true));
+      for (final action in ['previous', 'toggle', 'next']) {
+        await send(MethodCall('onPipAction', action));
+      }
+      expect(actions, ['previous', 'toggle', 'next']);
+    });
+
     test('PipController checks support and invokes enterPictureInPicture', () async {
       final pip = PipController();
       final isSupported = await pip.isPipSupported();
@@ -106,8 +132,6 @@ void main() {
       expect((log.last.arguments as Map)['width'], 239);
       expect((log.last.arguments as Map)['height'], 100);
 
-      // Single-zero dimensions must fall back cleanly to 16:9 instead of
-      // forming 16:1080 (clamped to 42:100) or 1920:9 (clamped to 239:100).
       await pip.enterPipMode(aspectRatioWidth: 0, aspectRatioHeight: 1080);
       expect((log.last.arguments as Map)['width'], 16);
       expect((log.last.arguments as Map)['height'], 9);
@@ -116,7 +140,6 @@ void main() {
       expect((log.last.arguments as Map)['width'], 16);
       expect((log.last.arguments as Map)['height'], 9);
 
-      // Direct width/height parameters on setAutoPipEnabled also work.
       await pip.setAutoPipEnabled(enabled: true, width: 1080, height: 1920);
       expect((log.last.arguments as Map)['enabled'], isTrue);
       expect((log.last.arguments as Map)['width'], 1080);
@@ -128,7 +151,6 @@ void main() {
       final active = PipController();
       addTearDown(active.dispose);
 
-      // Disposing the older instance must NOT clear active's channel handler.
       first.dispose();
 
       const codec = StandardMethodCodec();
@@ -175,7 +197,6 @@ void main() {
       expect(pip.isInPipMode, isTrue);
       expect(container.read(isInPipModeProvider), isTrue);
 
-      // Duplicate true does not re-emit
       await sendNativePipChange(true);
       expect(emitted, [true]);
 
@@ -228,7 +249,6 @@ void main() {
     expect(container.read(isInPipModeProvider), isTrue);
     expect(container.read(playerProvider).currentVideo?.id, 'one');
 
-    // Payload emitted by KtuberMediaSessionService's next action via Media3.
     await messenger.handlePlatformMessage(
       events.name,
       codec.encodeSuccessEnvelope({

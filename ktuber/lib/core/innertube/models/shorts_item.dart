@@ -22,6 +22,8 @@ class ShortsItem {
   final String? thumbnailUrl;
   final String? likeCountText;
   final String? commentCountText;
+  final String? commentContinuationToken;
+  final bool commentsDisabled;
   final String? soundTitle;
   final bool isLiked;
 
@@ -36,6 +38,8 @@ class ShortsItem {
     this.thumbnailUrl,
     this.likeCountText,
     this.commentCountText,
+    this.commentContinuationToken,
+    this.commentsDisabled = false,
     this.soundTitle,
     this.isLiked = false,
   });
@@ -51,6 +55,8 @@ class ShortsItem {
     String? thumbnailUrl,
     String? likeCountText,
     String? commentCountText,
+    String? commentContinuationToken,
+    bool? commentsDisabled,
     String? soundTitle,
     bool? isLiked,
   }) {
@@ -65,6 +71,9 @@ class ShortsItem {
       thumbnailUrl: thumbnailUrl ?? this.thumbnailUrl,
       likeCountText: likeCountText ?? this.likeCountText,
       commentCountText: commentCountText ?? this.commentCountText,
+      commentContinuationToken:
+          commentContinuationToken ?? this.commentContinuationToken,
+      commentsDisabled: commentsDisabled ?? this.commentsDisabled,
       soundTitle: soundTitle ?? this.soundTitle,
       isLiked: isLiked ?? this.isLiked,
     );

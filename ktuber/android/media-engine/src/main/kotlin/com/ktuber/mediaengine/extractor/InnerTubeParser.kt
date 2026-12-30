@@ -6,16 +6,16 @@ import java.util.Locale
 
 internal sealed class ParsePlayerResult {
     data class Success(val manifest: EngineStreamManifest) : ParsePlayerResult()
-    data class Unplayable(val status: String, val reason: String?) : ParsePlayerResult()
+    data class Unplayable(
+        val status: String,
+        val reason: String?,
+        val lifecycle: BroadcastLifecycle? = null,
+    ) : ParsePlayerResult()
 }
 
-/**
- * Pure-JVM parser for InnerTube `/youtubei/v1/player` responses across
- * `ANDROID 20.10.38`, `IOS 20.10.4`, and `ANDROID_VR 1.65.10`.
- */
 internal object InnerTubeParser {
-    const val EXPIRE_SAFETY_MARGIN_MS: Long = 15L * 60L * 1000L // 15 minutes
-    private const val DEFAULT_FALLBACK_TTL_SECONDS: Long = 21_600L // 6 hours
+    const val EXPIRE_SAFETY_MARGIN_MS: Long = 15L * 60L * 1000L
+    private const val DEFAULT_FALLBACK_TTL_SECONDS: Long = 21_600L
     private val CODECS_REGEX = Regex("""codecs\s*=\s*(?:"([^"]+)"|([^;\s]+))""", RegexOption.IGNORE_CASE)
 
     fun parsePlayerResponse(
@@ -56,6 +56,10 @@ internal object InnerTubeParser {
             return ParsePlayerResult.Unplayable("PARSE_ERROR", t.message)
         } ?: return ParsePlayerResult.Unplayable("PARSE_ERROR", "Root JSON is not an object")
 
+        val videoDetails = root.obj("videoDetails")
+        if (videoDetails?.entries?.containsKey("videoId") == true && videoDetails.str("videoId") != videoId) {
+            return ParsePlayerResult.Unplayable("VIDEO_ID_MISMATCH", "Player response identity mismatch")
+        }
         val playability = root.obj("playabilityStatus")
         val status = playability?.str("status")?.uppercase(Locale.US) ?: "UNKNOWN"
         if (status != "OK") {
@@ -64,20 +68,28 @@ internal object InnerTubeParser {
                     ?.obj("playerErrorMessageRenderer")
                     ?.obj("reason")
                     ?.let(::extractText)
-            return ParsePlayerResult.Unplayable(status, reason)
+            val unplayableLifecycle = if (root.obj("videoDetails")?.bool("isUpcoming") == true) {
+                BroadcastLifecycle.LIVE_UPCOMING
+            } else classifyUnplayableLifecycle(status, playability, reason)
+            return ParsePlayerResult.Unplayable(status, reason, unplayableLifecycle)
         }
 
-        val videoDetails = root.obj("videoDetails")
-        val resolvedVideoId = videoDetails?.str("videoId")?.takeIf { it.isNotBlank() } ?: videoId
         val title = videoDetails?.str("title")
-        val lengthSeconds = videoDetails?.long("lengthSeconds") ?: 0L
-        val isLive = videoDetails?.bool("isLive") == true ||
-            (videoDetails?.bool("isLiveContent") == true && lengthSeconds == 0L)
+        val rawLengthSeconds = videoDetails?.long("lengthSeconds")
+        val lengthSeconds = rawLengthSeconds ?: 0L
+        val liveBroadcastDetails = root.obj("microformat")
+            ?.obj("playerMicroformatRenderer")
+            ?.obj("liveBroadcastDetails")
 
         val streamingData = root.obj("streamingData")
-        val hlsManifestUrl = streamingData?.str("hlsManifestUrl")?.takeIf { it.isNotBlank() }
-        val dashManifestUrl = streamingData?.str("dashManifestUrl")?.takeIf { it.isNotBlank() }
+        val hlsManifestUrl = streamingData?.str("hlsManifestUrl")?.takeIf(::isHttpResource)
+        val dashManifestUrl = streamingData?.str("dashManifestUrl")?.takeIf(::isHttpResource)
         val serverAbrStreamingUrl = streamingData?.str("serverAbrStreamingUrl")?.takeIf { it.isNotBlank() }
+        val videoPlaybackUstreamerConfig = root.obj("playerConfig")
+            ?.obj("mediaCommonConfig")
+            ?.obj("mediaUstreamerRequestConfig")
+            ?.str("videoPlaybackUstreamerConfig")
+            ?.takeIf { it.isNotBlank() }
         val expiresInSeconds = streamingData?.long("expiresInSeconds")
 
         val progressiveStreams = ArrayList<EngineStreamFormat>()
@@ -98,7 +110,29 @@ internal object InnerTubeParser {
             }
         }
 
+        val explicitIsLive = videoDetails?.bool("isLive") == true ||
+            liveBroadcastDetails?.bool("isLiveNow") == true
+        if (!explicitIsLive && videoDetails?.bool("isUpcoming") == true) {
+            return ParsePlayerResult.Unplayable("LIVE_STREAM_OFFLINE", null, BroadcastLifecycle.LIVE_UPCOMING)
+        }
+        val isLiveDvrEnabled = videoDetails?.bool("isLiveDvrEnabled") == true
+        val isLiveContent = videoDetails?.bool("isLiveContent") == true || liveBroadcastDetails != null ||
+            explicitIsLive || isLiveDvrEnabled
+        val hasEndTimestamp = !liveBroadcastDetails?.str("endTimestamp").isNullOrBlank()
+        val hasCompleteDirectVod = progressiveStreams.any { it.isVideo && it.isAudio } ||
+            (videoStreams.any { it.url.isNotBlank() } && audioStreams.any { it.url.isNotBlank() })
+        val broadcastLifecycle = classifyBroadcastLifecycle(
+            explicitIsLive = explicitIsLive,
+            isLiveContent = isLiveContent,
+            rawLengthSeconds = rawLengthSeconds,
+            hasEndTimestamp = hasEndTimestamp,
+            hasCompleteDirectVod = hasCompleteDirectVod,
+            hasManifestUrl = hlsManifestUrl != null || dashManifestUrl != null,
+        )
+        val isLive = broadcastLifecycle == BroadcastLifecycle.LIVE_ACTIVE
+
         val captionTracks = parseCaptionTracks(root)
+        val storyboardSpec = parseStoryboardSpec(root)
 
         val durationMs = computeDurationMs(
             lengthSeconds = lengthSeconds,
@@ -122,7 +156,7 @@ internal object InnerTubeParser {
 
         return ParsePlayerResult.Success(
             EngineStreamManifest(
-                videoId = resolvedVideoId,
+                videoId = videoId,
                 title = title,
                 durationMs = durationMs,
                 isLive = isLive,
@@ -136,18 +170,21 @@ internal object InnerTubeParser {
                 progressiveStreams = progressiveStreams,
                 captionTracks = captionTracks,
                 fetchedAtMs = fetchedAtMs,
-                expiresAtMs = expiresAtMs,
+                expiresAtMs = computeConservativeExpiresAtMs(fetchedAtMs, expiresAtMs),
+                authorizationExpiresAtMs = expiresAtMs,
                 extractLatencyMs = extractLatencyMs,
                 protocol = protocol,
                 visitorDataUsed = visitorDataUsed,
+                broadcastLifecycle = broadcastLifecycle,
+                isLiveContent = isLiveContent,
+                isLiveDvrEnabled = isLiveDvrEnabled,
+                hasExplicitDuration = rawLengthSeconds != null && rawLengthSeconds >= 0L,
+                videoPlaybackUstreamerConfig = videoPlaybackUstreamerConfig,
+                storyboardSpec = storyboardSpec,
             ),
         )
     }
 
-    /**
-     * Extracts the primary Google Video CDN host (`rr*.googlevideo.com` preferred)
-     * from a parsed manifest so `UnifiedHttpEngine.prewarmDualSockets(host)` can fire immediately.
-     */
     fun extractPrimaryGgcHost(manifest: EngineStreamManifest): String? {
         val allUrls = sequence {
             manifest.videoStreams.forEach { yield(it.url) }
@@ -170,12 +207,17 @@ internal object InnerTubeParser {
         return fallbackHost
     }
 
+    private fun isHttpResource(url: String): Boolean =
+        (url.startsWith("https://", true) || url.startsWith("http://", true)) &&
+            YouTubeUrlRewriter.extractHost(url) != null && !YouTubeUrlRewriter.isSabrPlaybackUrl(url)
+
     private fun parseFormat(obj: JsonObject, isProgressive: Boolean): EngineStreamFormat? {
-        val url = obj.str("url")?.takeIf { it.isNotBlank() } ?: return null
+        val url = obj.str("url")?.takeIf(::isHttpResource) ?: return null
         val itag = obj.int("itag") ?: return null
         val rawMimeType = obj.str("mimeType")?.takeIf { it.isNotBlank() } ?: return null
 
         val mimeType = rawMimeType.substringBefore(';').trim().lowercase(Locale.US)
+        if (mimeType !in setOf("video/mp4", "video/webm", "audio/webm", "audio/mp4", "audio/mpeg")) return null
         val codecsMatch = CODECS_REGEX.find(rawMimeType)
         val codecs = (codecsMatch?.groupValues?.getOrNull(1)?.takeIf { it.isNotEmpty() }
             ?: codecsMatch?.groupValues?.getOrNull(2))
@@ -184,7 +226,8 @@ internal object InnerTubeParser {
 
         val isVideo = mimeType.startsWith("video/")
         val isAudio = if (isProgressive) {
-            mimeType.startsWith("video/") || mimeType.startsWith("audio/")
+            mimeType.startsWith("audio/") || codecs.isBlank() || obj.int("audioChannels") != null ||
+                codecs.split(',').any { it.trim().substringBefore('.') in setOf("mp4a", "opus", "vorbis", "ac-3", "ec-3") }
         } else {
             mimeType.startsWith("audio/")
         }
@@ -200,7 +243,9 @@ internal object InnerTubeParser {
         val approxDurationMs = obj.long("approxDurationMs")
         val initRange = parseByteRange(obj.obj("initRange"))
         val indexRange = parseByteRange(obj.obj("indexRange"))
-        val audioTrack = parseAudioTrack(obj.obj("audioTrack"), obj.str("xtags"))
+        val rawXtags = obj.str("xtags")
+        val audioTrack = parseAudioTrack(obj.obj("audioTrack"), rawXtags)
+        val isDrc = isAudio && (obj.bool("isDrc") == true || inferIsDrc(rawXtags))
 
         return EngineStreamFormat(
             itag = itag,
@@ -223,6 +268,9 @@ internal object InnerTubeParser {
             isProgressive = isProgressive,
             audioChannels = obj.int("audioChannels")?.takeIf { it > 0 },
             audioSampleRate = obj.int("audioSampleRate")?.takeIf { it > 0 },
+            isDrc = isDrc,
+            lastModifiedUs = obj.long("lastModified")?.takeIf { it > 0L },
+            xtags = rawXtags?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -259,6 +307,20 @@ internal object InnerTubeParser {
         return base.takeIf { it.isNotEmpty() }
     }
 
+    private fun inferIsDrc(xtags: String?): Boolean {
+        if (xtags.isNullOrBlank()) return false
+        val lowerXtags = xtags.lowercase(Locale.US)
+        if (lowerXtags.contains("drc=1")) return true
+        if (!lowerXtags.contains('=')) {
+            val decoded = BotGuardChallengeParser.decodeBase64Flexible(xtags)
+            if (decoded != null && decoded.isNotEmpty()) {
+                val decodedStr = String(decoded, Charsets.ISO_8859_1)
+                if (decodedStr.contains("drc\u0012\u00011")) return true
+            }
+        }
+        return false
+    }
+
     private fun inferAutoDubbed(displayName: String, xtags: String?): Boolean {
         if (!xtags.isNullOrBlank()) {
             val lowerXtags = xtags.lowercase(Locale.US)
@@ -268,7 +330,6 @@ internal object InnerTubeParser {
             if (lowerXtags.contains("acont=original")) {
                 return false
             }
-            // ANDROID 20.x / IOS 20.x encode xtags as base64url protobuf (e.g. "\n\x0f\n\x05acont\x12\x0bdubbed-auto").
             if (!lowerXtags.contains('=')) {
                 val decoded = BotGuardChallengeParser.decodeBase64Flexible(xtags)
                 if (decoded != null && decoded.isNotEmpty()) {
@@ -304,16 +365,24 @@ internal object InnerTubeParser {
             val vssId = obj.str("vssId")
             val isAutoGenerated = kind.equals("asr", ignoreCase = true) ||
                 vssId?.startsWith("a.", ignoreCase = true) == true
+            val isTranslatable = obj.bool("isTranslatable") ?: true
             result.add(
                 EngineCaptionTrack(
                     baseUrl = baseUrl,
                     languageCode = languageCode,
                     name = name,
                     isAutoGenerated = isAutoGenerated,
+                    isTranslatable = isTranslatable,
                 ),
             )
         }
         return result
+    }
+
+    private fun parseStoryboardSpec(root: JsonObject): String? {
+        val storyboards = root.obj("storyboards") ?: return null
+        return storyboards.obj("playerStoryboardSpecRenderer")?.str("spec")?.takeIf { it.isNotBlank() }
+            ?: storyboards.obj("playerLiveStoryboardSpecRenderer")?.str("spec")?.takeIf { it.isNotBlank() }
     }
 
     private fun extractText(obj: JsonObject?): String {
@@ -326,6 +395,54 @@ internal object InnerTubeParser {
             sb.append(text)
         }
         return sb.toString()
+    }
+
+    private fun classifyUnplayableLifecycle(
+        status: String,
+        playability: JsonObject?,
+        reason: String?,
+    ): BroadcastLifecycle? {
+        if (status == "LIVE_UPCOMING" || status == "UPCOMING") return BroadcastLifecycle.LIVE_UPCOMING
+        if (status != "LIVE_STREAM_OFFLINE" && status != "LIVE_OFFLINE") return null
+        val offlineSlate = playability?.obj("liveStreamability")
+            ?.obj("liveStreamabilityRenderer")
+            ?.obj("offlineSlate")
+            ?.obj("liveStreamOfflineSlateRenderer")
+        val hasScheduledStart = offlineSlate?.long("scheduledStartTime") != null
+        val lowerReason = reason?.lowercase(Locale.US).orEmpty()
+        val mentionsUpcoming = lowerReason.contains("premiere") ||
+            lowerReason.contains("live in") ||
+            lowerReason.contains("upcoming") ||
+            lowerReason.contains("starts in") ||
+            lowerReason.contains("scheduled")
+        return if (hasScheduledStart || mentionsUpcoming) {
+            BroadcastLifecycle.LIVE_UPCOMING
+        } else {
+            BroadcastLifecycle.LIVE_OFFLINE
+        }
+    }
+
+    private fun classifyBroadcastLifecycle(
+        explicitIsLive: Boolean,
+        isLiveContent: Boolean,
+        rawLengthSeconds: Long?,
+        hasEndTimestamp: Boolean,
+        hasCompleteDirectVod: Boolean,
+        hasManifestUrl: Boolean,
+    ): BroadcastLifecycle {
+        if (explicitIsLive) return BroadcastLifecycle.LIVE_ACTIVE
+        if (isLiveContent) {
+            return when {
+                hasEndTimestamp -> BroadcastLifecycle.LIVE_ARCHIVED
+                rawLengthSeconds == 0L -> BroadcastLifecycle.LIVE_ACTIVE
+                hasCompleteDirectVod && rawLengthSeconds != null && rawLengthSeconds > 0L ->
+                    BroadcastLifecycle.LIVE_ARCHIVED
+                hasManifestUrl -> BroadcastLifecycle.UNKNOWN
+                hasCompleteDirectVod -> BroadcastLifecycle.LIVE_ARCHIVED
+                else -> BroadcastLifecycle.UNKNOWN
+            }
+        }
+        return BroadcastLifecycle.VOD
     }
 
     private fun computeDurationMs(
@@ -353,10 +470,19 @@ internal object InnerTubeParser {
                 earliestExpireSec = exp
             }
         }
-        if (earliestExpireSec != null) {
-            return earliestExpireSec * 1_000L - EXPIRE_SAFETY_MARGIN_MS
-        }
-        val ttlSec = expiresInSeconds?.takeIf { it > 0L } ?: DEFAULT_FALLBACK_TTL_SECONDS
-        return fetchedAtMs + ttlSec * 1_000L - EXPIRE_SAFETY_MARGIN_MS
+        fun deadline(base: Long, seconds: Long): Long =
+            if (seconds > (Long.MAX_VALUE - base) / 1_000L) Long.MAX_VALUE else base + seconds * 1_000L
+        val urlDeadline = earliestExpireSec?.let { deadline(0L, it) }
+        val responseDeadline = expiresInSeconds?.takeIf { it >= 0L }?.let { deadline(fetchedAtMs, it) }
+        return minOf(urlDeadline ?: Long.MAX_VALUE, responseDeadline ?: Long.MAX_VALUE)
+            .takeUnless { urlDeadline == null && responseDeadline == null }
+            ?: deadline(fetchedAtMs, DEFAULT_FALLBACK_TTL_SECONDS)
+    }
+
+    internal fun computeConservativeExpiresAtMs(fetchedAtMs: Long, hardExpiresAtMs: Long): Long {
+        val rawTtlMs = hardExpiresAtMs - fetchedAtMs
+        if (rawTtlMs <= 0L) return hardExpiresAtMs
+        val marginMs = minOf(EXPIRE_SAFETY_MARGIN_MS, rawTtlMs / 3L)
+        return hardExpiresAtMs - marginMs
     }
 }

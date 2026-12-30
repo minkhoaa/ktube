@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import '../../../../core/innertube/models/subscribed_channel.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/yt_theme.dart';
 
 class SubscribedChannelsCarousel extends StatelessWidget {
   final List<SubscribedChannel> channels;
@@ -14,6 +16,7 @@ class SubscribedChannelsCarousel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     if (channels.isEmpty) return const SizedBox.shrink();
 
     return SizedBox(
@@ -40,7 +43,7 @@ class SubscribedChannelsCarousel extends StatelessWidget {
                       children: [
                         CircleAvatar(
                           radius: 27,
-                          backgroundColor: Colors.white12,
+                          backgroundColor: p.surfaceTonal,
                           onForegroundImageError:
                               ch.avatarUrl?.isNotEmpty == true
                               ? (_, _) {}
@@ -48,10 +51,10 @@ class SubscribedChannelsCarousel extends StatelessWidget {
                           foregroundImage: ch.avatarUrl?.isNotEmpty == true
                               ? CachedNetworkImageProvider(ch.avatarUrl!)
                               : null,
-                          child: const Icon(
-                            Icons.person,
-                            color: Colors.white70,
-                            size: 28,
+                          child: Icon(
+                            KtuberIcons.person,
+                            color: p.inkSecondary,
+                            size: 26,
                           ),
                         ),
                         if (ch.hasNewVideos)
@@ -62,12 +65,9 @@ class SubscribedChannelsCarousel extends StatelessWidget {
                               width: 12,
                               height: 12,
                               decoration: BoxDecoration(
-                                color: const Color(0xff3ea6ff),
+                                color: p.navActiveIcon,
                                 shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: const Color(0xFF0F0F0F),
-                                  width: 2,
-                                ),
+                                border: Border.all(color: p.canvas, width: 2),
                               ),
                             ),
                           ),
@@ -80,7 +80,7 @@ class SubscribedChannelsCarousel extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       textAlign: TextAlign.center,
                       style: TextStyle(
-                        color: Theme.of(context).colorScheme.onSurfaceVariant,
+                        color: p.inkSecondary,
                         fontSize: 11,
                         height: 1.3,
                       ),

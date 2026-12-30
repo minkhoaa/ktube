@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../../core/innertube/innertube_context.dart';
+import '../../../core/theme/ktuber_icons.dart';
+import '../../../core/theme/yt_theme.dart';
 import '../providers/auth_provider.dart';
 import '../services/silent_cookie_refresher.dart';
 
@@ -28,7 +30,7 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
         : 'https://m.youtube.com/signin',
   );
 
-  void _failed(String message) {
+  void _showLoginError(String message) {
     if (!mounted) return;
     setState(() {
       _isLoading = false;
@@ -36,7 +38,7 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
     });
   }
 
-  Future<void> _load() async {
+  Future<void> _loadSignInPage() async {
     setState(() {
       _error = null;
       _isLoading = true;
@@ -44,7 +46,7 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
     try {
       await _controller.loadRequest(_signInUri);
     } catch (_) {
-      _failed('Không tải được trang đăng nhập.');
+      _showLoginError('Không tải được trang đăng nhập.');
     }
   }
 
@@ -59,7 +61,7 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
       await _controller.setUserAgent(_activeUserAgent);
       await _controller.loadRequest(_signInUri);
     } catch (_) {
-      _failed('Không thể chuyển đổi chế độ hiển thị.');
+      _showLoginError('Không thể chuyển đổi chế độ hiển thị.');
     }
   }
 
@@ -72,7 +74,9 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onWebResourceError: (error) {
-            if (error.isForMainFrame != false) _failed(error.description);
+            if (error.isForMainFrame != false) {
+              _showLoginError(error.description);
+            }
           },
           onPageStarted: (url) {
             if (!mounted) return;
@@ -87,7 +91,7 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
         ),
       );
     enableAndroidThirdPartyCookies(_controller).whenComplete(() {
-      if (mounted) _load();
+      if (mounted) _loadSignInPage();
     });
   }
 
@@ -101,8 +105,13 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
     }
     try {
       final cookieManager = WebViewCookieManager();
-      final extracted = await collectYouTubeAuthCookies(cookieManager);
+      final result = await collectYouTubeCookieResult(cookieManager);
       if (_loginHandled || !mounted) return;
+      if (result.status == RefreshStatus.temporarilyUnavailable) {
+        _showLoginError('Không đọc được cookie đăng nhập.');
+        return;
+      }
+      final extracted = result.credentials;
 
       if (extracted != null) {
         if (_loginHandled || !mounted) return;
@@ -122,16 +131,17 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
           }
         } catch (_) {
           _loginHandled = false;
-          _failed('Không thể xác minh hoặc lưu phiên đăng nhập.');
+          _showLoginError('Không thể xác minh hoặc lưu phiên đăng nhập.');
         }
       }
     } catch (_) {
-      if (!_loginHandled) _failed('Không đọc được cookie đăng nhập.');
+      if (!_loginHandled) _showLoginError('Không đọc được cookie đăng nhập.');
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     return PopScope<bool>(
       canPop: false,
       onPopInvokedWithResult: (popped, _) async {
@@ -146,20 +156,24 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
             Navigator.pop(context, false);
           }
         } catch (_) {
-          _failed('Không thể quay lại trang trước.');
+          _showLoginError('Không thể quay lại trang trước.');
         }
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF0F0F0F),
+        backgroundColor: p.canvas,
         appBar: AppBar(
-          backgroundColor: const Color(0xFF0F0F0F),
-          title: const Text(
+          backgroundColor: p.canvas,
+          title: Text(
             'Đăng nhập tài khoản Google',
-            style: TextStyle(fontSize: 16),
+            style: TextStyle(
+              color: p.inkPrimary,
+              fontSize: 16,
+              fontWeight: FontWeight.w700,
+            ),
           ),
           leading: IconButton(
             tooltip: 'Đóng',
-            icon: const Icon(Icons.close),
+            icon: const Icon(KtuberIcons.close),
             onPressed: () {
               if (_loginHandled) return;
               _loginHandled = true;
@@ -175,42 +189,54 @@ class _GoogleLoginWebViewState extends ConsumerState<GoogleLoginWebView> {
                   ? 'Chuyển sang giao diện di động'
                   : 'Chuyển sang giao diện máy tính',
               icon: Icon(
-                _isDesktopMode ? Icons.phone_android : Icons.desktop_windows,
+                _isDesktopMode ? KtuberIcons.mobile : KtuberIcons.desktop,
               ),
               onPressed: _toggleDesktopMode,
             ),
           ],
         ),
-        body: Stack(
-          children: [
-            WebViewWidget(controller: _controller),
-            if (_error != null)
-              Center(
-                child: Material(
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(_error!),
-                        FilledButton(
-                          onPressed: _load,
-                          child: const Text('Thử lại'),
-                        ),
-                      ],
+        body: SafeArea(
+          top: false,
+          child: Stack(
+            children: [
+              WebViewWidget(controller: _controller),
+              if (_error != null)
+                ColoredBox(
+                  color: p.canvas,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(KtuberIcons.error, size: 42, color: p.danger),
+                          const SizedBox(height: 12),
+                          Text(
+                            _error!,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: p.inkPrimary),
+                          ),
+                          const SizedBox(height: 16),
+                          FilledButton(
+                            onPressed: _loadSignInPage,
+                            child: const Text('Thử lại'),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
-              ),
-            if (_isLoading)
-              const Align(
-                alignment: Alignment.topCenter,
-                child: LinearProgressIndicator(
-                  minHeight: 2,
-                  color: Color(0xffff0033),
+              if (_isLoading)
+                Align(
+                  alignment: Alignment.topCenter,
+                  child: LinearProgressIndicator(
+                    minHeight: 2,
+                    color: p.actionBg,
+                    backgroundColor: Colors.transparent,
+                  ),
                 ),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -2,12 +2,6 @@ import 'base_js_cache.dart';
 
 typedef CipherTransform = String Function(String input);
 
-/// Lightweight pure-Dart cipher interface (no `flutter_js` / QuickJS dependency).
-///
-/// Modern mobile InnerTube clients (`IOS 20.10.4`, `ANDROID 20.10.38`,
-/// `ANDROID_VR 1.65.10`) return direct URLs without JS signature ciphering.
-/// Optional [signatureDecipherer] and [nParamSolver] callbacks can be plugged
-/// in if a caller needs custom deciphering without bundling a JS engine.
 class CipherEngine {
   final BaseJsCache _cache;
   CipherTransform? _signatureDecipherer;
@@ -68,9 +62,6 @@ class CipherEngine {
     }
   }
 
-  /// Resolves either a direct URL (with optional `s`/`n` query params) or an
-  /// encoded `signatureCipher` query string (`s=...&sp=sig&url=...`).
-  /// Never corrupts URLs when no transform is registered.
   Future<String> resolveStreamUrl(String rawUrl) async {
     if (rawUrl.isEmpty) return rawUrl;
 

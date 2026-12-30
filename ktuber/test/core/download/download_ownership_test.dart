@@ -15,6 +15,18 @@ import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/storage/downloads_store.dart';
 import 'package:ktuber/features/library/presentation/downloads_screen.dart';
 
+class _BlockedReservation extends LocalDownloadsStore {
+  final lookup = Completer<String>();
+  final release = Completer<void>();
+
+  @override
+  Future<DownloadTask?> getDownload(String id) async {
+    lookup.complete(id);
+    await release.future;
+    return super.getDownload(id);
+  }
+}
+
 class _BadRow extends DownloadTask {
   const _BadRow()
     : super(id: 'bad', videoId: 'x', title: 'Bad row', quality: '');
@@ -69,22 +81,24 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  Future<DownloadTask> start(int payload) => service.startDownload(
-    video: const VideoItem(
-      id: 'abc123',
-      title: 'Same title',
-      author: '',
-      duration: '',
-      thumbnailUrl: '',
-    ),
-    format: StreamFormat(
-      itag: 22,
-      mimeType: 'video/mp4',
-      contentLength: 3,
-      url: 'https://test.invalid/$payload',
-    ),
-    isAudioOnly: false,
-  );
+  Future<DownloadTask> start(int payload, {String? replaceId}) =>
+      service.startDownload(
+        replaceId: replaceId,
+        video: const VideoItem(
+          id: 'abc123',
+          title: 'Same title',
+          author: '',
+          duration: '',
+          thumbnailUrl: '',
+        ),
+        format: StreamFormat(
+          itag: 22,
+          mimeType: 'video/mp4',
+          contentLength: 3,
+          url: 'https://test.invalid/$payload',
+        ),
+        isAudioOnly: false,
+      );
   Future<DownloadTask> complete(int payload) async {
     final row = await start(payload);
     await service.waitForDownload(row.id);
@@ -96,6 +110,133 @@ void main() {
     expect(reopened?.isCompleted, isTrue);
     expect(reopened?.localPath, task.localPath);
     expect(await File(task.localPath!).readAsBytes(), List.filled(3, value));
+  }
+
+  test(
+    'cancelling the initial reservation never enqueues or transfers',
+    () async {
+      final blocked = _BlockedReservation();
+      var requests = 0;
+      service = KtuberDownloaderService(
+        store: blocked,
+        directoryProvider: () async => dir,
+        httpClient: MockClient((_) async {
+          requests++;
+          return http.Response('', 500);
+        }),
+      );
+      final pending = start(1);
+      final id = await blocked.lookup.future;
+      expect(service.isActive(id), isTrue);
+      await service.cancelDownload(id);
+      blocked.release.complete();
+      await expectLater(pending, throwsStateError);
+      expect(requests, 0);
+      expect(await store.getAllDownloads(), isEmpty);
+      expect(Directory('${dir.path}/downloads').listSync(), isEmpty);
+    },
+  );
+
+  test(
+    'stale restart and recovery commits cannot recreate a deleted task',
+    () async {
+      const task = DownloadTask(
+        id: 'gone',
+        videoId: 'gone',
+        title: 'v',
+        quality: '720p',
+        status: DownloadStatus.paused,
+      );
+      await store.saveDownload(task);
+      await LocalDownloadsStore().removeDownload(task.id);
+      expect(
+        await store.saveIfCurrent(
+          task,
+          task.copyWith(status: DownloadStatus.downloading),
+        ),
+        isFalse,
+      );
+      expect(await store.getDownload(task.id), isNull);
+    },
+  );
+
+  test(
+    'removal during replacement directory lookup aborts the new reservation',
+    () async {
+      final old = await complete(1);
+      final entered = Completer<void>();
+      final release = Completer<Directory>();
+      var requests = 0;
+      service = KtuberDownloaderService(
+        store: store,
+        directoryProvider: () {
+          entered.complete();
+          return release.future;
+        },
+        httpClient: MockClient((_) async {
+          requests++;
+          return http.Response('', 500);
+        }),
+      );
+      final replacing = start(2, replaceId: old.id);
+      await entered.future;
+      await service.cancelDownload(old.id);
+      await store.removeDownload(old.id);
+      release.complete(dir);
+      await expectLater(replacing, throwsStateError);
+      expect(requests, 0);
+      expect(await store.getAllDownloads(), isEmpty);
+      expect(Directory('${dir.path}/downloads').listSync(), isEmpty);
+    },
+  );
+
+  for (final retry in [false, true]) {
+    test(
+      'cancel during ${retry ? 'retry' : 'resume'} preparation cannot resurrect a row',
+      () async {
+        const id = 'blocked';
+        await store.saveDownload(
+          DownloadTask(
+            id: id,
+            videoId: 'v',
+            title: 'blocked',
+            quality: '720p',
+            status: retry ? DownloadStatus.failed : DownloadStatus.paused,
+            localPath: '${dir.path}/downloads/blocked.mp4',
+          ),
+        );
+        final entered = Completer<void>();
+        final release = Completer<Directory>();
+        final updates = <DownloadTask>[];
+        var requests = 0;
+        service = KtuberDownloaderService(
+          store: store,
+          directoryProvider: () {
+            entered.complete();
+            return release.future;
+          },
+          httpClient: MockClient((_) async {
+            requests++;
+            return http.Response('{}', 500);
+          }),
+        );
+        Future<void> restart() => retry
+            ? service.retryDownload(id, onProgress: updates.add)
+            : service.resumeDownload(id, onProgress: updates.add);
+        final pending = restart();
+        await entered.future;
+        final duplicate = restart();
+        await service.cancelDownload(id);
+        await store.removeDownload(id);
+        release.complete(dir);
+        await Future.wait([pending, duplicate]);
+        await service.waitForDownload(id);
+        expect(await store.getDownload(id), isNull);
+        expect(service.isActive(id), isFalse);
+        expect(updates, isEmpty);
+        expect(requests, 0);
+      },
+    );
   }
 
   for (final oldFirst in [true, false]) {
@@ -202,11 +343,10 @@ void main() {
       final a = await complete(1);
       final original = await registry.rename('${registry.path}.old');
       final blocked = await Directory(registry.path).create();
-      try {
-        await store.removeDownload(a.id);
-      } on FileSystemException {
-        // A reported write failure is valid; destroying a file first is not.
-      }
+      await expectLater(
+        store.removeDownload(a.id),
+        throwsA(isA<FileSystemException>()),
+      );
       await blocked.delete();
       await original.rename(registry.path);
       expect((await store.getDownload(a.id))?.isCompleted, isTrue);

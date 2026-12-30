@@ -1,48 +1,56 @@
 # AGENTS.md
 
-## Project Overview
+KTuber (`ktuber/`) is a Flutter Android client (`minSdk 24`, `targetSdk 35`) with a native Kotlin `:media-engine` module.
 
-KTuber (`ktuber/`) is a Flutter Android YouTube client (`minSdk 24+`, `targetSdk 35`) backed by a native Kotlin `:media-engine` module and direct InnerTube `WEB` API integration.
+## Folder Guides
 
-- **Auth model:** Single WebView-based Google login (`youtube.com`) extracting `Cookie` + `SAPISID` (fallback `__Secure-3PAPISID`), signing requests with `SAPISIDHASH`.
-- **Silent refresh & Brand Accounts:** `SilentCookieRefresher` retries once on `SessionExpired`; Brand Account switching uses `X-Goog-PageId` and `context.user.onBehalfOfUser` backed by `auth_page_id` in `SecureAuthStore`.
-- **Personalization:** Two-way Watch History (`FEhistory` + `PlaybackHistoryReporter`), Watch Later (`VLWL`), Liked Videos (`VLLL`), custom playlists (`FEplaylist_aggregation` / `FElibrary` + `privacyStatus`), Subscriptions (`FEchannels`), Home Feed feedback (`notInterested` / `dontRecommendChannel`), Shorts, and comments.
-- **State & storage:** Riverpod (`StateNotifierProvider`), `flutter_secure_storage` for auth credentials, atomic JSON stores in `lib/core/storage/` for local/synced state.
+Read only the nearest `AGENTS.md` for directories you edit (for `ktuber/test/`, also read the owning layer's guide):
 
-## Directory Layout
+- `ktuber/lib/core/AGENTS.md` — Core Dart architecture & channel boundaries
+- `ktuber/lib/features/AGENTS.md` — Feature UI & Riverpod conventions
+- `ktuber/android/AGENTS.md` — Gradle, signing, R8, Android host bridge
+- `ktuber/android/media-engine/AGENTS.md` — Native Kotlin media engine rules
+- `ktuber/test/AGENTS.md` — Flutter unit & widget test rules
+- `ktuber/tool/AGENTS.md` — Release & benchmark script rules
 
-- `ktuber/lib/core/innertube/` — InnerTube client, context/headers, models, and endpoint parsers (`account`, `channel`, `comments`, `discovery`, `history`, `live_chat`, `next`, `playlist`, `shorts`, `user_library`).
-- `ktuber/lib/core/storage/` — `SecureAuthStore`, `SapisidHasher`, `WatchHistoryStore`, `LocalPlaylistsStore`, atomic JSON persistence.
-- `ktuber/lib/features/` — Feature modules (`auth`, `channel`, `comments`, `feed`, `history`, `library`, `player`, `playlist`, `search`, `settings`, `shorts`, `sound_effects`, `subscriptions`, `trending`).
-- `ktuber/android/media-engine/` — Native Android Media3 playback engine module.
-- `ktuber/tool/release.sh` — Versioned split-per-ABI release builder and in-place `adb install -r` helper.
-- `ktuber/test/` — Unit and widget tests.
-- `docs/` — Architecture plans and design notes.
+## Global Rules
+
+- **No code comments:** Never write comments in code (`//`, `/* */`, `///`, KDoc, `#` explanations, docstrings, banners, TODOs). Allow only tool-required directives (`#!`, unavoidable `// ignore:`, `@Suppress`). Remove redundant/stale comments on lines you touch.
+- **Concise, self-documenting code:** Keep code concise and free of boilerplate. Give every function a full, descriptive name that clearly states what it does; avoid vague or cryptic abbreviations.
+- **Minimal, grounded edits:** Inspect existing code before changing it. Keep diffs tightly scoped; do not refactor unrelated files or invent unrequested scope.
+- **Verify before done:** Run the relevant analyze/test commands after edits; never claim checks passed without executing them.
+- **No secrets or artifacts in git:** Never commit `key.properties`, `*.jks`, `*.keystore`, `*.apk`, `ktuber/dist/`, debug logs, or stray screenshots.
+- **Redact sensitive data:** Never log or expose cookies, auth headers, tokens, or signed URLs in errors or telemetry.
 
 ## Environment & Commands
 
-Run commands from `ktuber/`.
+- **Flutter:** `flutter` on `PATH` (or `/home/khoa/.cache/twj-wod-check.fxAXVykb/flutter/bin/flutter`).
+- **Java:** Gradle 8.14 requires JDK 21 (not JDK 27): `export JAVA_HOME=/usr/lib/jvm/java-21-openjdk && export PATH="$JAVA_HOME/bin:$PATH"`.
+- **Flutter checks (from `ktuber/`):** `flutter analyze && flutter test`
+- **Android tests (from `ktuber/android/`):** `./gradlew :media-engine:testDebugUnitTest :app:testDebugUnitTest`
+- **Tool tests (from repo root):** `python -B -m unittest discover -s ktuber/tool`
+- **Release (from `ktuber/`):** `./tool/release.sh --install`
 
-- **Flutter SDK:** `/home/khoa/.cache/twj-wod-check.fxAXVykb/flutter/bin/flutter` (or `flutter` if on `PATH`).
-- **Java for Gradle:** Gradle 8.14 requires JDK 21 (not JDK 27):
-  ```bash
-  export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
-  export PATH="$JAVA_HOME/bin:$PATH"
-  ```
-- **Analyze & test:**
-  ```bash
-  flutter analyze && flutter test
-  ```
-- **Versioned release & in-place update:**
-  ```bash
-  ./tool/release.sh --install                        # Bump build (+1), build split-per-abi, install matching ABI on connected adb devices
-  ./tool/release.sh --bump patch --device <serial>   # Bump patch version and install on a specific device
-  ./tool/release.sh --version 1.1.0                  # Explicit versionName, output APKs to ktuber/dist/
-  ```
+## Rolling Update Release Flow
 
-## Conventions & Gotchas
+Installed devices check `https://github.com/minkhoaa/ktube/releases/latest/download/version.json` and require identical signing certificates (`ApkInstallValidator`) for in-place updates.
 
-- **In-place updates:** Keep the same signing key across builds. Add `ktuber/android/key.properties` for a custom release keystore; without it, `build.gradle.kts` falls back to the local `debug` key. Always match device ABI (`arm64-v8a` for physical phones, `x86_64` for emulators).
-- **Never commit secrets or artifacts:** `key.properties`, `*.jks`, `*.keystore`, and `ktuber/dist/` are gitignored.
-- **Test mocks:** Use `http.Response.bytes(utf8.encode(jsonEncode(...)), 200)` in HTTP tests containing Vietnamese/non-ASCII text to avoid latin1 encoding errors. Guard optional `InnertubeClient` hooks with `try/catch` when called from providers so minimal test doubles do not fail.
-- **Optional UI / scope:** Check plan notes in `docs/superpowers/plans/` before changing auth or optional UI features; preserve existing behavior and keep changes minimal.
+1. **Verify before release (must pass 100%):**
+   - `python -B -m unittest discover -s ktuber/tool`
+   - `cd ktuber && flutter analyze && flutter test`
+   - `cd ktuber/android && JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew :app:compileDebugKotlin && JAVA_HOME=/usr/lib/jvm/java-21-openjdk ./gradlew :app:testDebugUnitTest :media-engine:testDebugUnitTest --rerun-tasks`
+2. **Build signed split APKs & `version.json` (from `ktuber/`):**
+   - Confirm local signing files exist (`ktuber/android/key.properties`, `ktuber/android/app/release.jks`; never commit them).
+   - Pick next build tag `v<X.Y.Z>-b<NEW_CODE>` (incrementing `versionCode` in `ktuber/pubspec.yaml`) and run:
+     `./tool/release.sh --bump build --base-download-url "https://github.com/minkhoaa/ktube/releases/download/<TAG>" --remote-config-url "https://github.com/minkhoaa/ktube/releases/latest/download/engine_config.json" --changelog "<release notes>"`
+   - Verify signing continuity with `apksigner verify --print-certs ktuber/dist/KTuber-<TAG>-arm64-v8a.apk` (SHA-256 must match previous release `e92300b78d9eeef39cf5d09fa935bcadfa99fd23dfa4a40e7543a9fcea89d216`).
+3. **Commit & push branch:**
+   - Confirm `git status` contains zero secrets or build artifacts (`key.properties`, `*.jks`, `*.apk`, `ktuber/dist/`).
+   - Commit code + bumped `ktuber/pubspec.yaml` and push: `git push ktube <branch>`.
+4. **Publish GitHub Release (marks `Latest` for rolling update):**
+   - Run:
+     `gh release create <TAG> ktuber/dist/version.json ktuber/dist/engine_config.json ktuber/dist/KTuber-<TAG>-arm64-v8a.apk ktuber/dist/KTuber-<TAG>-armeabi-v7a.apk ktuber/dist/KTuber-<TAG>-x86_64.apk --repo minkhoaa/ktube --target <branch> --title "KTuber v<X.Y.Z> (build <NEW_CODE>)" --notes "<release notes>"`
+   - Alternatively, trigger `.github/workflows/release-apk.yml` via `workflow_dispatch` (or push an unpublished `v*` tag) using GitHub Secrets `KTUBER_KEYSTORE_*`.
+5. **Verify live rolling-update endpoints:**
+   - Fetch `https://github.com/minkhoaa/ktube/releases/latest/download/version.json` and verify `versionCode`, `sha256`, `sizeBytes > 0`, `remoteConfigUrl`, plus `HTTP 200` on `engine_config.json` and all 3 ABI APK download URLs.
+   - Optional local device install: `./tool/release.sh --no-bump --skip-analyze --install`.

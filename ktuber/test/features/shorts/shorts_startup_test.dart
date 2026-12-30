@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:ktuber/features/search/presentation/search_screen.dart';
 import 'package:ktuber/features/shorts/presentation/shorts_screen.dart';
@@ -19,6 +20,8 @@ import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/shorts/providers/shorts_provider.dart';
 import 'package:ktuber/features/settings/providers/settings_provider.dart';
 
+import 'package:ktuber/core/theme/ktuber_icons.dart';
+import '../../core/player/queue_fixture.dart' show clip;
 import '../../core/player/player_service_test.dart'
     show FakeKtuberPlayerBackend;
 
@@ -102,6 +105,113 @@ void main() {
     shorts = container.read(shortsProvider.notifier);
   }
 
+  void initWidgetTest() {
+    init();
+    addTearDown(service.dispose);
+    addTearDown(container.dispose);
+  }
+
+  for (final delayed in [false, true]) {
+    testWidgets(
+      'Shorts takeover blocks Watch autoplay (late /next: $delayed)',
+      (t) async {
+        initWidgetTest();
+        final player = container.read(playerProvider.notifier);
+        await player.playVideo(clip('watch'));
+        await t.pump(const Duration(milliseconds: 400));
+        void related() => feed.requests['watch']!.complete(
+          WatchNextResponse(
+            videoId: 'watch',
+            title: 'Watch',
+            description: '',
+            channelId: '',
+            channelTitle: '',
+            relatedVideos: [clip('next')],
+          ),
+        );
+        if (!delayed) related();
+        backend.emit('main', 'state', {'status': 'completed'});
+        await t.pump();
+        await t.pump(const Duration(seconds: 2));
+        expect(container.read(autoplayCountdownProvider) != null, !delayed);
+        feed.pending.complete(_items);
+        if (delayed) {
+          await shorts.setActive(true);
+        } else {
+          await shorts.activateAndLoad(isActive: true);
+        }
+        await t.pump();
+        expect(container.read(playbackOwnerProvider), PlaybackOwner.shorts);
+        expect(container.read(autoplayCountdownProvider), isNull);
+        if (delayed) related();
+        backend.calls.clear();
+        await t.pump();
+        expect(container.read(autoplayCountdownProvider), isNull);
+        await t.pump(const Duration(seconds: 6));
+        expect(
+          backend.calls.where(
+            (c) => c.method == 'playVideo' || c.method == 'stop',
+          ),
+          isEmpty,
+        );
+        expect(container.read(shortsProvider).isPlaying, isTrue);
+      },
+    );
+  }
+
+  testWidgets('screen-on combines both slots, foreground and disposal', (
+    t,
+  ) async {
+    initWidgetTest();
+    final screen = <bool>[];
+    t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.ktuber/system_player'),
+      (call) async {
+        if (call.method == 'setKeepScreenOn') {
+          screen.add(call.arguments['enabled'] as bool);
+        }
+        return false;
+      },
+    );
+    feed.pending.complete(_items);
+    await shorts.activateAndLoad(isActive: true);
+    await t.pump();
+    expect(screen, [true]);
+    shorts.togglePlay();
+    await t.pump();
+    expect(screen.last, isFalse);
+    shorts.togglePlay();
+    await t.pump();
+    expect(screen.last, isTrue);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await t.pump();
+    expect(screen.last, isFalse);
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await t.pump();
+    expect(screen.last, isTrue);
+
+    final watch = container.read(playerProvider.notifier);
+    await watch.playVideo(clip('watch'));
+    backend.emit('main', 'state', {'status': 'playing'});
+    await t.pump();
+    expect(screen.last, isTrue);
+    await shorts.setActive(false);
+    await t.pump();
+    expect(screen.last, isTrue);
+    await watch.setAudioOnlyMode(true);
+    await t.pump();
+    expect(screen.last, isFalse);
+    await shorts.setActive(true);
+    await t.pump();
+    expect(screen.last, isTrue);
+    container.invalidate(playerProvider);
+    await t.pump();
+    expect(screen.last, isTrue);
+    container.invalidate(shortsProvider);
+    await t.pump(Duration.zero);
+    expect(screen.last, isFalse);
+  });
+
   group("Shorts startup", () {
     setUp(init);
     tearDown(() async {
@@ -114,7 +224,7 @@ void main() {
       () async {
         final gate = backend.initGate = Completer<BackendInitResult>();
         final load = shorts.activateAndLoad(isActive: true);
-        await shorts.loadFeed(); // overlapping UI requests remain single-flight
+        await shorts.loadFeed();
         final pendingFetchCount = feed.calls;
         feed.pending.complete(_items);
         await Future<void>.delayed(Duration.zero);
@@ -193,8 +303,6 @@ void main() {
             textures.add(s.shortsTextureId);
           }
         });
-        // Deliver progress to the service, then swipe before its async stream
-        // publishes that old snapshot to the notifier.
         backend.emit('shorts', 'progress', {'positionMs': 250});
         scheduleMicrotask(() => shorts.setIndex(1));
         await Future<void>.delayed(Duration.zero);
@@ -283,7 +391,9 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text(shelfVideo.title));
+    await tester.tap(find.descendant(
+      of: find.byType(ShortsShelf), matching: find.byType(InkWell),
+    ));
     await tester.pump();
     await tester.pump();
     expect(backend.activations, ['shelf']);
@@ -357,6 +467,8 @@ void main() {
     await t.pump();
     expect(container.read(isShortsActiveProvider), isTrue);
     expect(backend.calls.any((c) => c.method == 'resume' && c.args['slot'] == 'shorts'), isTrue);
+    container.read(activeTabIndexProvider.notifier).state = 0;
+    await t.pump();
   });
 
   testWidgets('a delayed pause cannot push Search after leaving Shorts', (
@@ -416,7 +528,7 @@ void main() {
       await t.pump();
       expect(backend.activations, isEmpty);
       expect(container.read(shortsProvider).items, _items);
-      await t.tap(find.byIcon(Icons.arrow_back));
+      await t.tap(find.byIcon(KtuberIcons.back));
       await t.pump();
       await t.pump(const Duration(milliseconds: 550));
       await t.pump();
@@ -447,10 +559,11 @@ void main() {
       expect(find.byType(SearchScreen), findsNothing);
       expect(container.read(shortsProvider).isActive, isTrue);
       expect(container.read(shortsProvider).isPlaying, isTrue);
+      container.read(activeTabIndexProvider.notifier).state = 0;
+      await t.pump();
     },
   );
 
-  // Same fallback shape returned by InnertubeClient when /next fails.
   const failedA = WatchNextResponse(
     videoId: 'a',
     title: '',
@@ -485,7 +598,7 @@ void main() {
       backend.onPause = (_) => paused.future;
       await t.tap(find.byKey(const ValueKey('shorts_search_button')));
       await t.pump();
-      await t.tap(find.byIcon(Icons.more_vert));
+      await t.tap(find.byIcon(KtuberIcons.moreVert));
       await t.pumpAndSettle();
       expect(find.text('Sao chép liên kết'), findsOneWidget);
       paused.complete(true);
@@ -496,6 +609,8 @@ void main() {
       expect(find.byType(SearchScreen), findsNothing);
       expect(container.read(shortsProvider).isActive, isTrue);
       expect(container.read(shortsProvider).isPlaying, isTrue);
+      container.read(activeTabIndexProvider.notifier).state = 0;
+      await t.pump();
     },
   );
   testWidgets(
@@ -543,7 +658,7 @@ void main() {
         feed.pending.complete(_items);
         await mountShorts(t);
         final action = comments
-            ? find.byIcon(Icons.comment_rounded)
+            ? find.byIcon(KtuberIcons.commentActive)
             : find.text('Đăng ký');
         await t.tap(action);
         await t.pump();

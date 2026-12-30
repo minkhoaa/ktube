@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/core/download/download_task.dart';
+import 'package:ktuber/core/download/download_option.dart';
 import 'package:ktuber/core/download/ktuber_downloader_service.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/stream_manifest.dart';
@@ -15,6 +16,7 @@ import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/core/player/android_media3_backend.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
 import 'package:ktuber/core/player/player_state.dart';
+import 'package:ktuber/core/theme/yt_theme.dart';
 import 'package:ktuber/features/history/providers/history_provider.dart';
 import 'package:ktuber/features/library/providers/downloads_provider.dart';
 import 'package:ktuber/features/player/presentation/video_player_view.dart';
@@ -45,6 +47,7 @@ void main() {
       await t.pump();
       await f.player.playOfflineVideo(video: video, localPath: '/clip');
       expect(f.lastPlay['startPositionMs'], 17000);
+      f.status('playing');
       f.progress(30000);
       await t.pump();
       await f.player.stop();
@@ -62,7 +65,7 @@ void main() {
         find.byType(LinearProgressIndicator),
       );
       expect(bar.value, .5);
-      expect(bar.color, const Color(0xffff0033));
+      expect(bar.color, KtuberPalette.light.actionBg);
       await f.player.playVideo(video);
       expect(f.lastPlay['startPositionMs'], 30000);
       await f.player.playVideo(video, startPositionMs: 0);
@@ -220,6 +223,7 @@ class _FakePlayerService extends KtuberPlayerService {
     VideoItem video, {
     int? preferredQualityHeight,
     bool preferVietnameseAudio = true,
+    bool autoPlay = true,
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
@@ -248,6 +252,30 @@ class _FakePlayerService extends KtuberPlayerService {
       currentVideo: video,
     );
     _controller.add(_state);
+  }
+
+  @override
+  Future<bool> pause() async {
+    _state = _state.copyWith(status: PlaybackStatus.paused);
+    _controller.add(_state);
+    return true;
+  }
+
+  @override
+  Future<bool> resume() async {
+    _state = _state.copyWith(status: PlaybackStatus.playing);
+    _controller.add(_state);
+    return true;
+  }
+
+  @override
+  Future<bool> stop() async {
+    _state = KtuberPlayerState(
+      status: PlaybackStatus.idle,
+      textureId: _state.textureId,
+    );
+    _controller.add(_state);
+    return true;
   }
 
   @override
@@ -332,7 +360,6 @@ class _NoDuplicateDownloader extends Fake implements KtuberDownloaderService {
   @override
   Future<DownloadTask?> findCompletedDuplicate({
     required String videoId,
-    required String quality,
-    required bool isAudioOnly,
+    required DownloadOption option,
   }) async => null;
 }

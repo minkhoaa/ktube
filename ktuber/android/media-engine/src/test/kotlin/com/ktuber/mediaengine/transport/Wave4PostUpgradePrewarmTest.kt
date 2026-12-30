@@ -174,12 +174,9 @@ class Wave4PostUpgradePrewarmTest {
 
         try {
             assertTrue(initStarted.await(2, TimeUnit.SECONDS))
-            // Simulate KtuberMedia3Engine.init calling prewarmHost("www.youtube.com") during
-            // the Tier-3 OkHttp cold-start window BEFORE Cronet finishes initializing.
             assertEquals(UnifiedHttpEngine.TRANSPORT_OKHTTP_H2, engine.activeTransport)
             engine.prewarmHost("www.youtube.com")
 
-            // Complete upgrade to Tier-2 GMS Cronet -> rate limiter MUST reset so QUIC socket warms immediately!
             allowUpgrade.countDown()
             assertTrue(engine.awaitAsyncInitForTest(3_000L))
             assertEquals(UnifiedHttpEngine.TRANSPORT_GMS_CRONET_H3, engine.activeTransport)

@@ -1,17 +1,32 @@
 import 'package:flutter/material.dart';
 import '../../../core/player/viewport_idle_prefetcher.dart';
+import '../../../core/storage/settings_store.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/innertube/models/video_item.dart';
 import '../../player/presentation/widgets/related_videos_list.dart';
 import '../../player/presentation/watch_navigation.dart';
 import '../../player/providers/player_provider.dart';
 import '../providers/trending_provider.dart';
+import '../../../core/theme/ktuber_icons.dart';
+import '../../../core/theme/ktuber_surfaces.dart';
+import '../../../core/theme/yt_theme.dart';
 import '../../../core/innertube/models/paged_result.dart';
 import '../../feed/presentation/widgets/discovery_tabs.dart';
 import '../../feed/presentation/widgets/pagination.dart';
+import '../../feed/presentation/widgets/video_card.dart';
 
-class TrendingScreen extends ConsumerWidget {
+class TrendingScreen extends StatelessWidget {
   const TrendingScreen({super.key});
+
+  @override
+  Widget build(BuildContext context) => ProviderScope(
+    overrides: [trendingRouteScopeProvider.overrideWithValue(null)],
+    child: const _TrendingRoute(),
+  );
+}
+
+class _TrendingRoute extends ConsumerWidget {
+  const _TrendingRoute();
 
   void _openVideo(BuildContext context, WidgetRef ref, VideoItem video) {
     openWatch(context, ref, video);
@@ -22,94 +37,126 @@ class TrendingScreen extends ConsumerWidget {
     WidgetRef ref,
     String currentCountry,
   ) {
-    const countries = [
-      {'code': 'VN', 'name': 'Việt Nam'},
-      {'code': 'US', 'name': 'Hoa Kỳ (United States)'},
-      {'code': 'KR', 'name': 'Hàn Quốc (South Korea)'},
-      {'code': 'JP', 'name': 'Nhật Bản (Japan)'},
-      {'code': 'GB', 'name': 'Vương quốc Anh (UK)'},
-    ];
+    final countries = SettingsStore.supportedCountries.entries.toList();
 
-    showDialog(
+    showModalBottomSheet<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        scrollable: true,
-        backgroundColor: const Color(0xFF212121),
-        title: const Text(
-          'Chọn quốc gia',
-          style: TextStyle(color: Colors.white),
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: countries.map((c) {
-            final code = c['code']!;
-            final name = c['name']!;
-            return ListTile(
-              title: Text(
-                name,
-                style: TextStyle(
-                  color: code == currentCountry
-                      ? Colors.redAccent
-                      : Colors.white,
-                ),
-              ),
-              trailing: code == currentCountry
-                  ? const Icon(Icons.check, color: Colors.redAccent)
-                  : null,
-              onTap: () {
-                ref.read(trendingProvider.notifier).setCountry(code);
-                Navigator.pop(ctx);
-              },
-            );
-          }).toList(),
-        ),
-      ),
+      useRootNavigator: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final p = ctx.palette;
+        return KtuberBottomSheetFrame(
+          title: 'Chọn quốc gia',
+          showClose: true,
+          padding: const EdgeInsets.only(bottom: 12),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < countries.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      thickness: 0.5,
+                      indent: 20,
+                      endIndent: 20,
+                      color: p.hairline,
+                    ),
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                    title: Text(
+                      countries[i].value,
+                      style: TextStyle(
+                        color: countries[i].key == currentCountry
+                            ? p.inkPrimary
+                            : p.inkSecondary,
+                        fontWeight: countries[i].key == currentCountry
+                            ? FontWeight.w700
+                            : FontWeight.w400,
+                      ),
+                    ),
+                    trailing: countries[i].key == currentCountry
+                        ? Icon(
+                            KtuberIcons.check,
+                            color: p.navActiveIcon,
+                            size: 18,
+                          )
+                        : null,
+                    onTap: () {
+                      ref
+                          .read(trendingProvider.notifier)
+                          .setCountry(countries[i].key);
+                      Navigator.pop(ctx);
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
     final trendingState = ref.watch(trendingProvider);
 
     return DefaultTabController(
-      length: 4,
+      length: TrendingTab.values.length,
+      initialIndex: trendingState.tab.index,
       child: Scaffold(
-        backgroundColor: const Color(0xFF0F0F0F),
         appBar: AppBar(
-          backgroundColor: const Color(0xFF0F0F0F),
           elevation: 0,
-          title: const Text(
+          title: Text(
             'Thịnh hành',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 18,
-              fontWeight: FontWeight.bold,
+            style: YtTheme.pageTitle.copyWith(
+              fontSize: 20,
+              color: p.inkPrimary,
             ),
           ),
           actions: [
-            TextButton.icon(
-              onPressed: () => _showCountryDialog(
-                context,
-                ref,
-                trendingState.currentCountry,
-              ),
-              icon: const Icon(Icons.public, color: Colors.white70, size: 18),
-              label: Text(
-                trendingState.currentCountry,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.bold,
+            Padding(
+              padding: const EdgeInsets.only(right: 12),
+              child: TextButton.icon(
+                onPressed: () => _showCountryDialog(
+                  context,
+                  ref,
+                  trendingState.currentCountry,
+                ),
+                style: TextButton.styleFrom(
+                  backgroundColor: p.surfaceTonal,
+                  foregroundColor: p.inkPrimary,
+                  side: BorderSide.none,
+                  shape: const StadiumBorder(),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  minimumSize: const Size(48, 38),
+                  tapTargetSize: MaterialTapTargetSize.padded,
+                ),
+                icon: const Icon(KtuberIcons.globe, size: 16),
+                label: Text(
+                  trendingState.currentCountry,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
                 ),
               ),
             ),
           ],
-          bottom: const TabBar(
+          bottom: TabBar(
             isScrollable: true,
             tabAlignment: TabAlignment.start,
-            indicatorColor: Color(0xfff1f1f1),
-            labelColor: Colors.white,
-            unselectedLabelColor: Colors.white60,
-            tabs: [
+            indicatorColor: p.navActiveIcon,
+            labelColor: p.inkPrimary,
+            unselectedLabelColor: p.inkSecondary,
+            dividerColor: p.hairline,
+            tabs: const [
               Tab(text: 'Mới nhất'),
               Tab(text: 'Âm nhạc (Charts)'),
               Tab(text: 'Trò chơi'),
@@ -132,22 +179,47 @@ class TrendingScreen extends ConsumerWidget {
                     final error = active ? trendingState.errorMessage : null;
                     if (page == null) {
                       if (error == null) {
-                        return const Center(child: CircularProgressIndicator());
+                        return Center(
+                          child: CircularProgressIndicator(color: p.actionBg),
+                        );
                       }
                       return Center(
                         child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(24),
                           child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
+                              Icon(
+                                KtuberIcons.error,
+                                color: p.danger,
+                                size: 44,
+                              ),
+                              const SizedBox(height: 12),
                               Text(
                                 'Không thể tải bảng xếp hạng tại ${trendingState.currentCountry}.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(color: p.inkSecondary),
                               ),
-                              TextButton(
+                              const SizedBox(height: 16),
+                              KtuberPillButton(
+                                label: 'Thử lại',
                                 onPressed: () => ref
                                     .read(trendingProvider.notifier)
                                     .loadTrending(),
-                                child: const Text('Thử lại'),
                               ),
                             ],
+                          ),
+                        ),
+                      );
+                    }
+                    if (page.items.isEmpty && page.continuationToken == null) {
+                      return Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Text(
+                            'Chưa có video trong bảng xếp hạng này.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(color: p.inkSecondary),
                           ),
                         ),
                       );
@@ -164,7 +236,7 @@ class TrendingScreen extends ConsumerWidget {
                             tab,
                             trendingState.currentCountry,
                           )),
-                          padding: const EdgeInsets.fromLTRB(12, 12, 8, 28),
+                          padding: const EdgeInsets.fromLTRB(12, 12, 8, 80),
                           itemCount: page.items.length + (more == null ? 0 : 1),
                           separatorBuilder: (_, _) =>
                               const SizedBox(height: 14),
@@ -185,6 +257,8 @@ class TrendingScreen extends ConsumerWidget {
                                   RelatedVideoTile(
                                     item: item,
                                     onTap: () => _openVideo(context, ref, item),
+                                    onMore: () =>
+                                        VideoCard.showActions(context, item),
                                     onPointerDown: () => ref
                                         .read(playerProvider.notifier)
                                         .prefetchPointerDown(item),
@@ -193,30 +267,9 @@ class TrendingScreen extends ConsumerWidget {
                                     top: 4,
                                     left: 4,
                                     child: IgnorePointer(
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 3,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: i <= 3
-                                              ? const Color(0xffcc0000)
-                                              : const Color(0xd1000000),
-                                          borderRadius: BorderRadius.circular(
-                                            5,
-                                          ),
-                                        ),
-                                        child: Text(
-                                          '#$i',
-                                          style: const TextStyle(
-                                            fontFeatures: [
-                                              FontFeature.tabularFigures(),
-                                            ],
-                                            color: Colors.white,
-                                            fontWeight: FontWeight.w600,
-                                            fontSize: 12,
-                                          ),
-                                        ),
+                                      child: KtuberMediaBadge(
+                                        label: '#$i',
+                                        highlighted: i <= 3,
                                       ),
                                     ),
                                   ),

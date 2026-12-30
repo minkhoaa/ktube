@@ -12,7 +12,7 @@ import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
 import 'package:ktuber/features/feed/providers/feed_provider.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 
-class _Recorder implements KtuberPlayerBackend {
+class _Recorder extends KtuberPlayerBackend {
   final calls = <List<String>>[];
   @override
   Stream<BackendPlayerEvent> get events => const Stream.empty();
@@ -26,6 +26,7 @@ class _Recorder implements KtuberPlayerBackend {
     List<String> ids, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
+    Map<String, String>? standbyMetadata,
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
   }) async {

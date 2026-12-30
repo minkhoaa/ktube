@@ -43,7 +43,6 @@ class PoTokenProviderIntegrationTest {
 
     @Test
     fun waaCreateAndGenerateItUseCorrectGoogleApiKeyHeadersAndFallbackCleanly() = runBlocking {
-        // 1. VisitorData fetch with 450-char live-format token.
         val longVd = "CgtWQ0pUdDRZdk1rUSik8ePYBjIKCgJWThIEGgAgLEgB" + "AbCdEfGhIj0123456789".repeat(20) + "%3D"
         server.enqueue(
             MockResponse()
@@ -54,7 +53,6 @@ class PoTokenProviderIntegrationTest {
         assertEquals(longVd, fetchedVd)
         server.takeRequest()
 
-        // 2. WAA Create: primary endpoint returns 500 -> automatically falls back to secondary URL!
         val descrambled = """["bfkj",[null,null,null,null,null,"window.trayride={a:function(){}};"],null,"H1","PROG_DATA","trayride",null,"[null]"]"""
         val raw = descrambled.toByteArray(Charsets.UTF_8)
         val scrambled = ByteArray(raw.size) { i -> ((raw[i].toInt() - 97) and 0xFF).toByte() }
@@ -79,9 +77,8 @@ class PoTokenProviderIntegrationTest {
         assertEquals("grpc-web-javascript/0.1", firstCreateReq.getHeader("X-User-Agent"))
         assertEquals("application/json+protobuf", firstCreateReq.getHeader("Content-Type"))
         assertEquals("""["O43z0dpjhgX20SCx4KAo"]""", firstCreateReq.body.readUtf8())
-        server.takeRequest() // consume second Create request
+        server.takeRequest()
 
-        // 3. WAA GenerateIT sends [requestKey, bgResponse] with Google's public WAA API key (NOT requestKey!).
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -100,8 +97,6 @@ class PoTokenProviderIntegrationTest {
         assertEquals(PoTokenProvider.WAA_PUBLIC_API_KEY, genItReq.getHeader("X-Goog-Api-Key"))
         assertEquals("""["O43z0dpjhgX20SCx4KAo","BG_SNAPSHOT_PAYLOAD"]""", genItReq.body.readUtf8())
 
-        // 4. Verify BotGuard harness uses exact BgUtils 9-arg vm.a(..., [[], []], undefined, false, loggerFunctions)
-        // and base64url '.' padding support.
         val html = provider.buildBotGuardHarnessHtml(challenge, challenge.interpreterScript!!)
         assertTrue(html.contains("[[], []]"))
         assertTrue(html.contains("loggerFunctions"))

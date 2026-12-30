@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/network_recovery.dart';
 import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/channel_detail.dart';
 import '../../../core/innertube/models/video_item.dart';
@@ -54,20 +55,28 @@ class ChannelState {
 class ChannelNotifier extends StateNotifier<ChannelState> {
   final InnertubeClient _client;
   int _generation = 0;
-  ChannelNotifier({required InnertubeClient client})
+  final RecoverySlot? recovery;
+  ChannelNotifier({required InnertubeClient client, this.recovery})
     : _client = client,
       super(const ChannelState());
 
-  Future<void> loadChannel(String channelId) async {
+  Future<void> loadChannel(String channelId, {bool preserveTab = false}) async {
     final gen = ++_generation;
-    state = const ChannelState(isLoading: true);
+    final attempt = recovery?.begin();
+    final tab = preserveTab ? state.tab : ChannelTab.home;
+    state = ChannelState(isLoading: true, tab: tab);
     try {
       final detail = await _client.fetchChannel(channelId);
       if (!mounted || gen != _generation) return;
-      state = ChannelState(channel: detail);
-      await selectTab(ChannelTab.home);
+      state = ChannelState(channel: detail, tab: tab);
+      await selectTab(tab);
     } catch (e) {
       if (mounted && gen == _generation) {
+        attempt?.failed(
+          e,
+          () => loadChannel(channelId, preserveTab: preserveTab),
+          when: () => mounted && gen == _generation && state.channel == null,
+        );
         state = state.update(error: e.toString());
       }
     }
@@ -82,12 +91,11 @@ class ChannelNotifier extends StateNotifier<ChannelState> {
         !channel.endpoints.containsKey(tab)) {
       return;
     }
-    await _fetch();
+    await _fetchChannelTabPage();
   }
 
   Future<void> sortVideos(ChannelSort sort) async {
     if (state.tab != ChannelTab.videos || state.sort == sort) return;
-    // Don't paginate the previous sort if the new request fails or is cancelled.
     final channel = state.channel!;
     state = state.update(
       sort: sort,
@@ -96,13 +104,13 @@ class ChannelNotifier extends StateNotifier<ChannelState> {
         uploadVideos: const [],
       ),
     );
-    await _fetch();
+    await _fetchChannelTabPage();
   }
 
-  Future<void> loadMore() => _fetch(more: true);
-  Future<void> retry() => _fetch();
+  Future<void> loadMore() => _fetchChannelTabPage(more: true);
+  Future<void> retry() => _fetchChannelTabPage();
 
-  Future<void> _fetch({bool more = false}) async {
+  Future<void> _fetchChannelTabPage({bool more = false}) async {
     final channel = state.channel;
     final tab = state.tab;
     final sort = state.sort;
@@ -114,6 +122,7 @@ class ChannelNotifier extends StateNotifier<ChannelState> {
       return;
     }
     final gen = ++_generation;
+    final attempt = recovery?.begin();
     state = state.update(loading: !more, more: more);
     try {
       final endpoint = channel.endpoints[tab];
@@ -159,6 +168,15 @@ class ChannelNotifier extends StateNotifier<ChannelState> {
       );
     } catch (e) {
       if (mounted && gen == _generation) {
+        attempt?.failed(
+          e,
+          more ? loadMore : retry,
+          when: () =>
+              mounted &&
+              gen == _generation &&
+              state.tab == tab &&
+              state.sort == sort,
+        );
         state = state.update(error: e.toString(), paginationError: more);
       }
     }
@@ -166,8 +184,13 @@ class ChannelNotifier extends StateNotifier<ChannelState> {
 }
 
 final channelProvider = StateNotifierProvider.autoDispose
-    .family<ChannelNotifier, ChannelState, String>(
-      (ref, channelId) =>
-          ChannelNotifier(client: ref.watch(innertubeClientProvider))
-            ..loadChannel(channelId),
-    );
+    .family<ChannelNotifier, ChannelState, String>((ref, channelId) {
+      final notifier = ChannelNotifier(
+        client: ref.watch(innertubeClientProvider),
+        recovery: RecoverySlot(ref),
+      );
+      ref.listen(requestCountryProvider, (_, _) {
+        notifier.loadChannel(channelId, preserveTab: true);
+      });
+      return notifier..loadChannel(channelId);
+    });

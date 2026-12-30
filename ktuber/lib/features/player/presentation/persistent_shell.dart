@@ -1,14 +1,25 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/navigation/deep_link_handler.dart';
+import '../../../core/navigation/offline_provider.dart';
+import '../../auth/providers/incognito_mode_provider.dart';
+import '../../library/presentation/downloads_screen.dart';
 import '../../../core/navigation/tab_reselect.dart';
 import '../../../core/player/pip_controller.dart';
+import '../../../core/theme/ktuber_icons.dart';
 import '../../../core/theme/yt_theme.dart';
+import '../../auth/providers/personalization_sync_provider.dart';
 import '../../channel/presentation/channel_screen.dart';
 import '../../playlist/presentation/playlist_screen.dart';
+import '../../settings/presentation/widgets/app_update_dialog.dart';
+import '../../settings/providers/app_update_provider.dart';
+import '../../settings/providers/remote_config_provider.dart';
+import '../../settings/providers/settings_provider.dart';
 import '../../shorts/providers/shorts_provider.dart';
+import '../providers/break_reminder_provider.dart';
 import '../providers/player_provider.dart';
 import 'miniplayer_view.dart';
 import 'video_player_view.dart';
@@ -16,7 +27,19 @@ import 'video_player_view.dart';
 export '../providers/player_provider.dart'
     show activeTabIndexProvider, isShortsActiveProvider;
 
+enum _ShellTab {
+  home(0),
+  shorts(1),
+  subscriptions(2),
+  library(3);
+
+  const _ShellTab(this.id);
+  final int id;
+}
+
 class PersistentShell extends ConsumerStatefulWidget {
+  static const double navigationRailBreakpoint = 840;
+
   final List<Widget> tabs;
 
   const PersistentShell({super.key, required this.tabs});
@@ -32,6 +55,9 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
   OverlayEntry? _pipOverlay;
   late final StreamSubscription<YouTubeLink> _links;
   MediaQueryData? _browserMedia;
+  bool _textureWarmed = false;
+  int? _warmingTexture;
+  bool _breakDialogOpen = false;
   late final _navigators = List.generate(
     widget.tabs.length,
     (_) => GlobalKey<NavigatorState>(),
@@ -49,8 +75,57 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     final system = ref.read(pipControllerProvider);
     _links = system.deepLinks.links.listen(_openLink);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) system.getInitialDeepLink();
+      if (!mounted) return;
+      system.getInitialDeepLink();
+      unawaited(_checkAppUpdateIfConfigured());
     });
+  }
+
+  Future<void> _checkAppUpdateIfConfigured() async {
+    try {
+      await ref.read(settingsProvider.notifier).ready;
+      if (!mounted) return;
+      final settings = ref.read(settingsProvider);
+      final manifestUrl = settings.updateManifestUrl.trim();
+      var currentVersionCode = 1;
+      try {
+        final versionInfo = await ref
+            .read(appUpdateServiceProvider)
+            .getCurrentVersionInfo();
+        currentVersionCode = versionInfo.versionCode;
+      } catch (_) {}
+      if (!mounted) return;
+
+      final remoteConfig = ref.read(remoteConfigControllerProvider);
+      await remoteConfig.hydrateAndRefresh(
+        manifestUrl: manifestUrl,
+        currentVersionCode: currentVersionCode,
+      );
+      if (!mounted) return;
+      await remoteConfig.markBootStable();
+      if (!mounted) return;
+
+      if (!settings.autoCheckUpdates || manifestUrl.isEmpty) {
+        return;
+      }
+      final updateNotifier = ref.read(appUpdateProvider.notifier);
+      final hasUpdate = await updateNotifier.checkForUpdate(silent: true);
+      if (!mounted) return;
+      final manifestRemoteConfigUrl = updateNotifier.latestRemoteConfigUrl;
+      if (manifestRemoteConfigUrl != null &&
+          manifestRemoteConfigUrl.isNotEmpty) {
+        unawaited(
+          remoteConfig.hydrateAndRefresh(
+            manifestUrl: manifestUrl,
+            currentVersionCode: currentVersionCode,
+            explicitRemoteConfigUrl: manifestRemoteConfigUrl,
+          ),
+        );
+      }
+      if (hasUpdate && mounted) {
+        await showAppUpdateDialog(context);
+      }
+    } catch (_) {}
   }
 
   @override
@@ -69,38 +144,66 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
 
   void _openLink(YouTubeLink link) {
     ref.read(playerFullscreenProvider.notifier).state = false;
+    if (link.type == YouTubeLinkType.shorts &&
+        ref.read(settingsProvider).hideShorts) {
+      ref.read(playerProvider.notifier).playLinkedVideo(link.id, link.start);
+      ref.read(playerExpandedProvider.notifier).state = true;
+      return;
+    }
     if (link.type == YouTubeLinkType.shorts) {
-      _navigators[1].currentState?.popUntil((route) => route.isFirst);
+      _navigators[_ShellTab.shorts.id].currentState?.popUntil(
+        (route) => route.isFirst,
+      );
+      ref.read(playbackOwnerProvider.notifier).state = PlaybackOwner.shorts;
       ref
           .read(shortsProvider.notifier)
           .openLinkedShort(link.id, video: link.shortVideo);
-      ref.read(activeTabIndexProvider.notifier).state = 1;
-      _collapse();
+      ref.read(activeTabIndexProvider.notifier).state = _ShellTab.shorts.id;
+      _collapsePlayer();
       return;
     }
-    // A browse link must not start Shorts audio underneath the pushed page.
-    if (ref.read(activeTabIndexProvider) == 1 &&
+    if (ref.read(activeTabIndexProvider) == _ShellTab.shorts.id &&
         (link.type != YouTubeLinkType.video || link.playlistId != null)) {
-      ref.read(activeTabIndexProvider.notifier).state = 0;
+      ref.read(activeTabIndexProvider.notifier).state = _ShellTab.home.id;
     }
     if (link.type == YouTubeLinkType.video) {
       if (link.playlistId != null) {
-        _pushInActiveTab(PlaylistScreen(playlistId: link.playlistId));
+        _pushInActiveTab(
+          PlaylistScreen(
+            playlistId: link.playlistId,
+            initialIndex: link.playlistIndex,
+            linkedVideoId: link.id,
+          ),
+        );
       }
-      ref.read(playerProvider.notifier).playLinkedVideo(link.id, link.start);
+      ref
+          .read(playerProvider.notifier)
+          .playLinkedVideo(
+            link.id,
+            link.start,
+            liveHint: link.liveHint,
+            playlistId: link.playlistId,
+            playlistIndex: link.playlistIndex,
+          );
       ref.read(playerExpandedProvider.notifier).state = true;
     } else {
-      _collapse();
+      _collapsePlayer();
       _pushInActiveTab(
         link.type == YouTubeLinkType.channel
             ? ChannelScreen(channelId: link.id)
-            : PlaylistScreen(playlistId: link.id),
+            : PlaylistScreen(
+                playlistId: link.id,
+                initialIndex: link.playlistIndex,
+              ),
       );
     }
   }
 
   void _selectTab(int index) {
     if (index != ref.read(activeTabIndexProvider)) {
+      if (index == _ShellTab.shorts.id) {
+        ref.read(playbackOwnerProvider.notifier).state = PlaybackOwner.shorts;
+      }
       ref.read(activeTabIndexProvider.notifier).state = index;
       return;
     }
@@ -112,7 +215,7 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     }
   }
 
-  void _back() {
+  void _handleBackNavigation() {
     final current = ref.read(activeTabIndexProvider);
     final nav = _navigators[current].currentState;
     if (ref.read(playerFullscreenProvider)) {
@@ -121,19 +224,18 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
         ref.read(playerProvider).currentVideo != null) {
       return;
     } else if (ref.read(playerExpandedProvider)) {
-      _collapse();
+      _collapsePlayer();
+      _expansion.value = 0;
     } else if (nav != null && nav.canPop()) {
-      // Let Search cancel an in-progress draft before leaving its route.
       nav.maybePop();
-    } else if (_history.length > 1 || current != 0) {
+    } else if (_history.length > 1 || current != _ShellTab.home.id) {
       _history.removeLast();
       ref.read(activeTabIndexProvider.notifier).state =
-          _history.lastOrNull ?? 0;
+          _history.lastOrNull ?? _ShellTab.home.id;
     }
   }
 
-  void _dragWatch(double? distance) {
-    // Back can dismiss the player before the gesture ends.
+  void _updateWatchPlayerDrag(double? distance) {
     if (!ref.read(playerExpandedProvider)) return;
     if (distance != null) {
       _expansion.value = 1 - distance / MediaQuery.sizeOf(context).height;
@@ -146,7 +248,8 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     }
   }
 
-  void _collapse() => ref.read(playerExpandedProvider.notifier).state = false;
+  void _collapsePlayer() =>
+      ref.read(playerExpandedProvider.notifier).state = false;
 
   void _pushInActiveTab(Widget page) {
     final index = ref.read(activeTabIndexProvider);
@@ -155,7 +258,11 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     );
   }
 
-  Widget _tab(int index, {required bool active, required bool covered}) {
+  Widget _buildTabNavigator(
+    int index, {
+    required bool active,
+    required bool covered,
+  }) {
     final key = _navigators[index];
     final interactive = active && !covered;
     return Offstage(
@@ -167,8 +274,6 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
           excluding: !interactive,
           child: ExcludeSemantics(
             excluding: !interactive,
-            // This contributes the nested route's canPop to the root route.
-            // Only the shell's PopScope dispatches Back, never both scopes.
             child: NavigatorPopHandler<Object?>(
               enabled: interactive,
               child: Navigator(
@@ -185,9 +290,70 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     );
   }
 
+  Future<void> _showBreakReminderDialog(int minutes) async {
+    if (_breakDialogOpen || !mounted) return;
+    _breakDialogOpen = true;
+    try {
+      final resume = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (dialog) => AlertDialog(
+          title: const Text('Đã đến giờ nghỉ giải lao'),
+          content: Text(
+            'Bạn đã xem video liên tục $minutes phút. Hãy nghỉ mắt một chút nhé.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog, false),
+              child: const Text('Nghỉ ngơi'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('Xem tiếp'),
+            ),
+          ],
+        ),
+      );
+      if (mounted) {
+        ref
+            .read(breakReminderProvider.notifier)
+            .dismiss(resumePlayback: resume == true);
+      }
+    } finally {
+      _breakDialogOpen = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen(breakReminderProvider, (_, next) {
+      if (next.isDue && !_breakDialogOpen) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) unawaited(_showBreakReminderDialog(next.dueMinutes));
+        });
+      }
+    });
+    ref.listen(playerFeedbackProvider, (_, feedback) {
+      if (feedback == null) return;
+      ScaffoldMessenger.maybeOf(context)
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(feedback.message),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    });
+    final hideShorts = ref.watch(settingsProvider.select((s) => s.hideShorts));
+    final visibleTabs = _ShellTab.values
+        .where((tab) => !hideShorts || tab != _ShellTab.shorts)
+        .toList();
+    if (hideShorts) _history.remove(_ShellTab.shorts.id);
     ref.listen(activeTabIndexProvider, (_, index) {
+      if (index == _ShellTab.shorts.id &&
+          ref.read(settingsProvider).hideShorts) {
+        return;
+      }
       _history
         ..remove(index)
         ..add(index);
@@ -197,7 +363,6 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
         _removePipOverlay();
       } else if (ref.read(playerProvider).currentVideo != null &&
           ModalRoute.of(context)?.isCurrent == false) {
-        // Move the same surface above root sheets without dismissing them.
         final entry = OverlayEntry(
           opaque: true,
           builder: (_) => VideoPlayerView.pipSurface,
@@ -211,12 +376,15 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
       if (!hasVideo) {
         _removePipOverlay();
         ref.read(playerFullscreenProvider.notifier).state = false;
-        _collapse();
+        _collapsePlayer();
       }
     });
 
     ref.listen(playerExpandedProvider, (_, expanded) {
-      if (expanded) {
+      final player = ref.read(playerProvider);
+      if (expanded && player.isLoading && !player.isFirstFrameRendered) {
+        _expansion.value = 1;
+      } else if (expanded) {
         _expansion.animateTo(1, curve: Curves.easeOutCubic);
       } else {
         _expansion.animateBack(0, curve: Curves.easeOutCubic);
@@ -227,27 +395,80 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
     final hasVideo = ref.watch(videoPresent);
     final pip = ref.watch(isInPipModeProvider) && hasVideo;
     final covered = expanded || pip;
-    // Watch keeps the sole texture until the last frame of the reverse animation.
     final watchVisible = covered || !_expansion.isDismissed;
     final hidden = pip || _expansion.isCompleted;
-    final currentIndex = ref.watch(activeTabIndexProvider);
+    final selectedId = ref.watch(activeTabIndexProvider);
+    final currentIndex = visibleTabs.any((tab) => tab.id == selectedId)
+        ? selectedId
+        : (_history.lastOrNull ?? _ShellTab.home.id);
+    if (currentIndex != selectedId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            ref.read(settingsProvider).hideShorts &&
+            ref.read(activeTabIndexProvider) == selectedId) {
+          ref.read(activeTabIndexProvider.notifier).state = currentIndex;
+        }
+      });
+    }
+    ref.watch(connectivityControllerProvider.notifier);
+    final offline = ref.watch(offlineProvider);
+    final incognito = ref.watch(incognitoModeProvider);
+    final showBanners = !fullscreen && !pip && (offline || incognito);
+    ref.watch(personalizationSyncProvider);
     _mountedTabs.add(currentIndex);
 
-    // Android resizes the window in PiP. Keep the offstage routes' viewport
-    // stable so their scroll positions are not clamped to the tiny window.
+    final canWarm =
+        !_textureWarmed &&
+        !hasVideo &&
+        !covered &&
+        currentIndex != _ShellTab.shorts.id;
+    if (canWarm) {
+      ref.listen(watchStandbyTextureProvider, (_, hint) {
+        final id = hint?.textureId;
+        if (id == null ||
+            !mounted ||
+            ref.read(playerProvider).currentVideo != null) {
+          return;
+        }
+        setState(() => _warmingTexture = id);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || _warmingTexture != id) return;
+          setState(() {
+            _textureWarmed = true;
+            _warmingTexture = null;
+          });
+        });
+      });
+    }
+
     if (!pip) _browserMedia = MediaQuery.of(context);
-    final media = _browserMedia ?? MediaQuery.of(context);
+    final windowMedia = _browserMedia ?? MediaQuery.of(context);
+    final media = windowMedia.removePadding(removeTop: showBanners);
+    final useRail =
+        !pip && media.size.width >= PersistentShell.navigationRailBreakpoint;
     final miniHeight = hasVideo ? MiniplayerView.heightOf(context) : 0.0;
-    // Lift the dock with the keyboard unless it would crowd out the search bar.
+    final dockHeight =
+        (useRail ? 0.0 : kBottomNavigationBarHeight) +
+        (!useRail || hasVideo ? media.viewPadding.bottom : 0.0) +
+        miniHeight;
     final liftDock =
         media.size.height - media.viewInsets.bottom >=
-        media.padding.top +
+        windowMedia.padding.top +
+            (showBanners
+                ? (offline && incognito ? 2 : 1) * kMinInteractiveDimension
+                : 0) +
             kToolbarHeight +
-            kBottomNavigationBarHeight +
-            miniHeight;
+            dockHeight;
 
-    // The dock participates in layout, so all routes keep their bottom edge
-    // above it and their viewport stays the same size while Watch animates.
+    final routes = media.removePadding(removeBottom: !useRail || hasVideo);
+    final routeMedia = liftDock
+        ? routes.removeViewInsets(removeBottom: true)
+        : routes.copyWith(
+            viewInsets: routes.viewInsets.copyWith(
+              bottom: math.max(0.0, media.viewInsets.bottom - dockHeight),
+            ),
+          );
+
     final dock = SlideTransition(
       position: Tween(
         begin: Offset.zero,
@@ -256,27 +477,34 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (hasVideo)
-            if (hidden)
-              SizedBox(height: miniHeight)
-            else
-              MiniplayerView(showSurface: !watchVisible),
-          _bottomBar(currentIndex),
+          AnimatedSize(
+            duration: YtTheme.dragReturn,
+            alignment: Alignment.topCenter,
+            child: hasVideo
+                ? (hidden
+                      ? SizedBox(height: miniHeight)
+                      : MiniplayerView(showSurface: !watchVisible))
+                : const SizedBox(width: double.infinity),
+          ),
+          if (!useRail) _buildBottomNavigationBar(currentIndex, visibleTabs),
+          if (useRail && hasVideo) SizedBox(height: media.viewPadding.bottom),
         ],
       ),
     );
-    final browser = Column(
+    final contentColumn = Column(
       children: [
         Expanded(
           child: MediaQuery(
-            data: media
-                .removePadding(removeBottom: true)
-                .removeViewInsets(removeBottom: liftDock),
+            data: routeMedia,
             child: Stack(
               fit: StackFit.expand,
               children: [
                 for (final i in _mountedTabs)
-                  _tab(i, active: i == currentIndex, covered: covered),
+                  _buildTabNavigator(
+                    i,
+                    active: i == currentIndex,
+                    covered: covered,
+                  ),
               ],
             ),
           ),
@@ -285,52 +513,158 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
         if (liftDock) SizedBox(height: media.viewInsets.bottom),
       ],
     );
+    final browser = useRail
+        ? Row(
+            children: [
+              ExcludeFocus(
+                excluding: covered,
+                child: _buildNavigationRail(currentIndex, visibleTabs),
+              ),
+              VerticalDivider(
+                width: 1,
+                thickness: 0.5,
+                color: context.palette.hairline,
+              ),
+              Expanded(child: contentColumn),
+            ],
+          )
+        : contentColumn;
 
-    return PopScope(
-      canPop:
-          !fullscreen && !covered && _history.length <= 1 && currentIndex == 0,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) _back();
-      },
-      child: Scaffold(
-        resizeToAvoidBottomInset: false,
-        body: Stack(
-          fit: StackFit.expand,
-          children: [
-            Offstage(
-              offstage: hidden,
-              child: OverflowBox(
-                minWidth: pip ? media.size.width : null,
-                maxWidth: pip ? media.size.width : null,
-                minHeight: pip ? media.size.height : null,
-                maxHeight: pip ? media.size.height : null,
-                child: MediaQuery(
-                  data: media,
-                  child: IgnorePointer(ignoring: covered, child: browser),
-                ),
+    final bottomClearance = math.max(dockHeight, media.viewPadding.bottom);
+    final snackBarClearance = pip
+        ? 0.0
+        : covered
+        ? media.viewInsets.bottom
+        : liftDock
+        ? bottomClearance + media.viewInsets.bottom
+        : math.max(bottomClearance, media.viewInsets.bottom);
+    final theme = Theme.of(context);
+    final scaffold = Scaffold(
+      resizeToAvoidBottomInset: false,
+      extendBody: true,
+      bottomNavigationBar: SizedBox(height: snackBarClearance),
+      body: Column(
+        children: [
+          if (showBanners)
+            SafeArea(
+              bottom: false,
+              child: Column(
+                children: [
+                  if (offline)
+                    _buildStatusBanner('Đang ngoại tuyến', 'Mở Tải xuống', () {
+                      _collapsePlayer();
+                      final navigator = _navigators[currentIndex].currentState;
+                      if (navigator == null) return;
+                      var alreadyOpen = false;
+                      navigator.popUntil((route) {
+                        alreadyOpen =
+                            route.settings.name == DownloadsScreen.routeName;
+                        return true;
+                      });
+                      if (!alreadyOpen) {
+                        navigator.push(
+                          MaterialPageRoute<void>(
+                            settings: const RouteSettings(
+                              name: DownloadsScreen.routeName,
+                            ),
+                            builder: (_) => const DownloadsScreen(),
+                          ),
+                        );
+                      }
+                    }),
+                  if (incognito)
+                    _buildStatusBanner(
+                      'Đang bật Chế độ ẩn danh',
+                      'Tắt',
+                      () => ref.read(incognitoModeProvider.notifier).state =
+                          false,
+                    ),
+                ],
               ),
             ),
-            if (hasVideo)
-              Offstage(
-                offstage: !watchVisible,
-                child: TickerMode(
-                  enabled: watchVisible,
-                  child: ExcludeFocus(
-                    excluding: !covered,
-                    child: IgnorePointer(
-                      ignoring: !covered,
-                      child: _watch(visible: watchVisible, pip: pip),
+          Expanded(
+            child: MediaQuery(
+              data: MediaQuery.of(
+                context,
+              ).removePadding(removeTop: showBanners),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  if (canWarm && _warmingTexture != null)
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      width: 1,
+                      height: 1,
+                      child: IgnorePointer(
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            Texture(textureId: _warmingTexture!),
+                            const ColoredBox(color: Colors.black),
+                          ],
+                        ),
+                      ),
+                    ),
+                  Offstage(
+                    key: const ValueKey('persistent_browser'),
+                    offstage: hidden,
+                    child: OverflowBox(
+                      minWidth: pip ? media.size.width : null,
+                      maxWidth: pip ? media.size.width : null,
+                      minHeight: pip ? media.size.height : null,
+                      maxHeight: pip ? media.size.height : null,
+                      child: MediaQuery(
+                        data: media.removePadding(removeTop: showBanners),
+                        child: IgnorePointer(ignoring: covered, child: browser),
+                      ),
                     ),
                   ),
-                ),
+                  if (hasVideo)
+                    Offstage(
+                      offstage: !watchVisible,
+                      child: TickerMode(
+                        enabled: watchVisible,
+                        child: ExcludeFocus(
+                          excluding: !covered,
+                          child: IgnorePointer(
+                            ignoring: !covered,
+                            child: _buildWatchPlayerOverlay(
+                              visible: watchVisible,
+                              pip: pip,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
-          ],
+            ),
+          ),
+        ],
+      ),
+    );
+    return PopScope(
+      canPop:
+          !fullscreen &&
+          !covered &&
+          _history.length <= 1 &&
+          currentIndex == _ShellTab.home.id,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _handleBackNavigation();
+      },
+      child: Theme(
+        data: theme.copyWith(
+          snackBarTheme: theme.snackBarTheme.copyWith(
+            behavior: SnackBarBehavior.floating,
+          ),
         ),
+        child: scaffold,
       ),
     );
   }
 
-  Widget _watch({required bool visible, required bool pip}) {
+  Widget _buildWatchPlayerOverlay({required bool visible, required bool pip}) {
     final Animation<double> progress = pip
         ? const AlwaysStoppedAnimation(1)
         : _expansion;
@@ -347,58 +681,148 @@ class _PersistentShellState extends ConsumerState<PersistentShell>
           opacity: CurveTween(curve: const Interval(0, .22)).animate(progress),
           child: VideoPlayerView(
             isVisible: visible && _pipOverlay == null,
-            onCollapse: _collapse,
+            onCollapse: _collapsePlayer,
             onBrowse: _pushInActiveTab,
-            onDrag: _dragWatch,
+            onDrag: _updateWatchPlayerDrag,
           ),
         ),
       ),
     );
   }
 
-  Widget _bottomBar(int currentIndex) => DecoratedBox(
-    position: DecorationPosition.foreground,
-    decoration: const BoxDecoration(
-      border: Border(top: BorderSide(color: Color(0x1affffff), width: 0.5)),
-    ),
-    child: SafeArea(
-      top: false,
-      bottom: false,
+  Widget _buildStatusBanner(
+    String label,
+    String action,
+    VoidCallback onPressed,
+  ) => Material(
+        color: const Color(0xff242424),
+        child: Padding(
+          padding: const EdgeInsetsDirectional.only(start: 12, end: 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(label, style: const TextStyle(color: Colors.white)),
+              ),
+              Flexible(
+                child: TextButton(
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                  onPressed: onPressed,
+                  child: Text(action, textAlign: TextAlign.center),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+
+  Widget _buildNavigationRail(int currentIndex, List<_ShellTab> tabs) {
+    final p = context.palette;
+    final selectedPosition = tabs.indexWhere((tab) => tab.id == currentIndex);
+    return SafeArea(
+      right: false,
+      child: NavigationRail(
+        key: const ValueKey('adaptive_navigation_rail'),
+        scrollable: true,
+        backgroundColor: p.surface,
+        indicatorColor: p.actionTonalBg,
+        selectedIconTheme: IconThemeData(color: p.navActiveIcon, size: 20),
+        unselectedIconTheme: IconThemeData(color: p.inkSecondary, size: 20),
+        selectedLabelTextStyle: YtTheme.navLabel.copyWith(color: p.inkPrimary),
+        unselectedLabelTextStyle: YtTheme.navLabel.copyWith(
+          color: p.inkSecondary,
+        ),
+        labelType: NavigationRailLabelType.all,
+        selectedIndex: selectedPosition < 0 ? 0 : selectedPosition,
+        onDestinationSelected: (position) => _selectTab(tabs[position].id),
+        destinations: [
+          const NavigationRailDestination(
+            icon: Icon(KtuberIcons.home),
+            selectedIcon: Icon(KtuberIcons.homeActive),
+            label: Text('Trang chủ'),
+          ),
+          if (tabs.contains(_ShellTab.shorts))
+            const NavigationRailDestination(
+              icon: Icon(KtuberIcons.shorts),
+              selectedIcon: Icon(KtuberIcons.shortsActive),
+              label: Text('Shorts'),
+            ),
+          const NavigationRailDestination(
+            icon: Icon(KtuberIcons.subscriptions),
+            selectedIcon: Icon(KtuberIcons.subscriptionsActive),
+            label: Text('Kênh đăng ký'),
+          ),
+          const NavigationRailDestination(
+            icon: Icon(KtuberIcons.library),
+            selectedIcon: Icon(KtuberIcons.libraryActive),
+            label: Text('Thư viện'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBottomNavigationBar(int currentIndex, List<_ShellTab> tabs) {
+    final p = context.palette;
+    final pillRadius = BorderRadius.circular(13);
+    Widget navIcon(IconData icon, {bool active = false}) => Padding(
+      padding: const EdgeInsets.only(bottom: 3),
+      child: SizedBox(
+        width: 52,
+        height: 26,
+        child: active
+            ? DecoratedBox(
+                decoration: BoxDecoration(
+                  color: p.actionTonalBg,
+                  borderRadius: pillRadius,
+                ),
+                child: Center(
+                  child: Icon(icon, size: 19, color: p.navActiveIcon),
+                ),
+              )
+            : Center(child: Icon(icon, size: 20)),
+      ),
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border(top: BorderSide(color: p.hairline, width: 0.5)),
+      ),
       child: BottomNavigationBar(
         elevation: 0,
         selectedFontSize: 10.5,
         unselectedFontSize: 10.5,
         selectedLabelStyle: YtTheme.navLabel,
         unselectedLabelStyle: YtTheme.navLabel,
-        currentIndex: currentIndex,
-        onTap: _selectTab,
-        backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-        selectedItemColor: Theme.of(context).colorScheme.onSurface,
-        unselectedItemColor: Theme.of(context).colorScheme.onSurfaceVariant,
+        currentIndex: tabs.indexWhere((tab) => tab.id == currentIndex),
+        onTap: (position) => _selectTab(tabs[position].id),
+        backgroundColor: Colors.transparent,
+        selectedItemColor: p.inkPrimary,
+        unselectedItemColor: p.inkSecondary,
         type: BottomNavigationBarType.fixed,
-        items: const [
+        items: [
           BottomNavigationBarItem(
-            icon: Icon(Icons.home_outlined),
-            activeIcon: Icon(Icons.home),
+            icon: navIcon(KtuberIcons.home),
+            activeIcon: navIcon(KtuberIcons.homeActive, active: true),
             label: 'Trang chủ',
           ),
+          if (tabs.contains(_ShellTab.shorts))
+            BottomNavigationBarItem(
+              icon: navIcon(KtuberIcons.shorts),
+              activeIcon: navIcon(KtuberIcons.shortsActive, active: true),
+              label: 'Shorts',
+            ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.bolt_outlined),
-            activeIcon: Icon(Icons.bolt),
-            label: 'Shorts',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.subscriptions_outlined),
-            activeIcon: Icon(Icons.subscriptions),
+            icon: navIcon(KtuberIcons.subscriptions),
+            activeIcon: navIcon(KtuberIcons.subscriptionsActive, active: true),
             label: 'Kênh đăng ký',
           ),
           BottomNavigationBarItem(
-            icon: Icon(Icons.video_library_outlined),
-            activeIcon: Icon(Icons.video_library),
+            icon: navIcon(KtuberIcons.library),
+            activeIcon: navIcon(KtuberIcons.libraryActive, active: true),
             label: 'Thư viện',
           ),
         ],
       ),
-    ),
-  );
+    );
+  }
 }

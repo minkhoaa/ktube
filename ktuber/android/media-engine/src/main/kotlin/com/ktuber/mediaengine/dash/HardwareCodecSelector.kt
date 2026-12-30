@@ -12,9 +12,6 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import com.ktuber.mediaengine.extractor.EngineStreamFormat
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Hardware capability profile discovered once on a background thread.
- */
 data class HardwareCodecProfile(
     val hwAv1: Boolean,
     val hwAv1LowLatency: Boolean,
@@ -47,10 +44,13 @@ data class CodecCapabilityInfo(
     val supportsTenBitHdr: Boolean = false,
 )
 
-/**
- * Abstraction over Android [MediaCodecList] so device profiles can be deterministically
- * tested in JVM unit tests without physical hardware.
- */
+data class QualitySizeBounds(
+    val minWidth: Int,
+    val minHeight: Int,
+    val maxWidth: Int,
+    val maxHeight: Int,
+)
+
 fun interface CodecProbe {
     fun listDecoders(): List<CodecCapabilityInfo>
 }
@@ -65,12 +65,12 @@ class AndroidMediaCodecProbe : CodecProbe {
         for (info in infos) {
             if (info.isEncoder) continue
             val name = info.name ?: continue
-            // Skip DRM-only secure decoders which cannot decode clear YouTube streams.
             if (name.endsWith(".secure", ignoreCase = true)) continue
             val isHw = isHardwareDecoder(info, name)
             for (type in info.supportedTypes) {
-                val lowLatency = isLowLatencyDecoder(info, name, type)
-                val tenBitHdr = if (isHw) supportsTenBitHdrProfile(info, type) else false
+                val capabilities = runCatching { info.getCapabilitiesForType(type) }.getOrNull()
+                val lowLatency = isLowLatencyDecoder(name, capabilities)
+                val tenBitHdr = if (isHw) supportsTenBitHdrProfile(type, capabilities) else false
                 result.add(
                     CodecCapabilityInfo(
                         mimeType = type.lowercase(),
@@ -97,25 +97,28 @@ class AndroidMediaCodecProbe : CodecProbe {
             !lower.contains("ffmpeg")
     }
 
-    private fun isLowLatencyDecoder(info: MediaCodecInfo, name: String, mimeType: String): Boolean {
+    private fun isLowLatencyDecoder(
+        name: String,
+        capabilities: MediaCodecInfo.CodecCapabilities?,
+    ): Boolean {
         if (name.contains("low_latency", ignoreCase = true) ||
             name.contains("lowlatency", ignoreCase = true)
         ) {
             return true
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && capabilities != null) {
             return runCatching {
-                info.getCapabilitiesForType(mimeType)
-                    .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
+                capabilities.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_LowLatency)
             }.getOrDefault(false)
         }
         return false
     }
 
-    private fun supportsTenBitHdrProfile(info: MediaCodecInfo, mimeType: String): Boolean {
-        val levels = runCatching {
-            info.getCapabilitiesForType(mimeType).profileLevels
-        }.getOrNull() ?: return false
+    private fun supportsTenBitHdrProfile(
+        mimeType: String,
+        capabilities: MediaCodecInfo.CodecCapabilities?,
+    ): Boolean {
+        val levels = capabilities?.profileLevels ?: return false
         return when (mimeType.lowercase()) {
             MimeTypes.VIDEO_VP9 -> levels.any { pl ->
                 pl.profile == MediaCodecInfo.CodecProfileLevel.VP9Profile2 ||
@@ -145,14 +148,6 @@ class AndroidMediaCodecProbe : CodecProbe {
     }
 }
 
-/**
- * Probes device hardware video decoders (AV1, VP9, AVC) + low-latency features once on a
- * background thread, warms Media3's [MediaCodecUtil] cache (mirroring PureTuber's
- * PlayerDirector warm-codec-cache), and provides codec ranking per target resolution:
- * - 720p-1080p: VP9 preferred (283-471 KB Seg 0) or HW AV1 (298-498 KB Seg 0)
- * - 4K (2160p / >=1440p): HW AV1 preferred (2.71 MB vs VP9 5.24 MB Seg 0)
- * - H.264 (AVC) fallback only when device lacks HW decode for VP9/AV1 or no VP9/AV1 stream exists.
- */
 class HardwareCodecSelector(
     private val probe: CodecProbe = AndroidMediaCodecProbe(),
     private val warmMedia3Cache: Boolean = true,
@@ -163,10 +158,6 @@ class HardwareCodecSelector(
     private val warmupStarted = AtomicBoolean(false)
     private val lock = Any()
 
-    /**
-     * Launches a single low-priority background thread to probe hardware decoders and
-     * pre-populate Media3's [MediaCodecUtil] decoder cache before the user taps a video.
-     */
     fun warmUpAsync() {
         if (!warmupStarted.compareAndSet(false, true)) return
         val thread = Thread(
@@ -194,19 +185,10 @@ class HardwareCodecSelector(
         thread.start()
     }
 
-    /**
-     * Non-blocking snapshot of the hardware decoder profile safe for the Android Main Thread.
-     * Returns the probed profile if warm-up has already completed, or a conservative fallback
-     * without ever contending on [lock] or running `MediaCodecList` on the UI thread.
-     */
     fun getCachedProfileOrFallback(): HardwareCodecProfile {
         return cachedProfile ?: FALLBACK_PROFILE
     }
 
-    /**
-     * Returns the cached hardware decoder profile, computing it synchronously once if warm-up
-     * has not completed yet.
-     */
     fun getProfile(): HardwareCodecProfile {
         cachedProfile?.let { return it }
         synchronized(lock) {
@@ -282,12 +264,6 @@ class HardwareCodecSelector(
         }
     }
 
-    /**
-     * Returns ordered codec preference for a given target video height.
-     * - 4K / QHD (>= 1440p): HW AV1 > HW VP9 > AVC
-     * - 720p-1080p / Auto (0): HW VP9 > HW AV1 > AVC
-     * - Fallback without HW VP9/AV1: AVC first.
-     */
     fun preferredCodecOrderForHeight(
         targetHeight: Int,
         profile: HardwareCodecProfile = getProfile(),
@@ -307,7 +283,6 @@ class HardwareCodecSelector(
             order.add(VideoCodecFamily.AVC)
         }
 
-        // Software fallback only at the very end if nothing else matches.
         if (VideoCodecFamily.VP9 !in order) order.add(VideoCodecFamily.VP9)
         if (VideoCodecFamily.AV1 !in order) order.add(VideoCodecFamily.AV1)
         if (VideoCodecFamily.HEVC !in order) order.add(VideoCodecFamily.HEVC)
@@ -315,9 +290,6 @@ class HardwareCodecSelector(
         return order
     }
 
-    /**
-     * Returns Media3 MIME types ordered for [androidx.media3.common.TrackSelectionParameters.Builder.setPreferredVideoMimeTypes].
-     */
     fun preferredVideoMimeTypes(
         targetHeight: Int = 0,
         profile: HardwareCodecProfile = getProfile(),
@@ -338,12 +310,6 @@ class HardwareCodecSelector(
         return mimes.distinct().toTypedArray()
     }
 
-    /**
-     * Returns Media3 MIME types ordered for [androidx.media3.common.TrackSelectionParameters.Builder.setPreferredVideoMimeTypes],
-     * prioritizing MIME types that actually provide the highest available resolution at or below
-     * [targetHeight] so Media3's `DefaultTrackSelector` never locks to a lower-resolution preferred
-     * codec (e.g., 1080p AV1) when another HW codec (e.g., 2160p VP9) satisfies the requested quality.
-     */
     fun preferredVideoMimeTypesForStreams(
         streams: List<EngineStreamFormat>,
         targetHeight: Int = 0,
@@ -375,14 +341,6 @@ class HardwareCodecSelector(
         return prioritized.distinct().toTypedArray()
     }
 
-    /**
-     * Filters and ranks adaptive video streams for [InMemoryDashBuilder]:
-     * - Drops software-decoded AV1 when device lacks HW AV1 (provided another codec exists).
-     * - Drops software-decoded VP9 when device lacks HW VP9 (provided HW AVC/AV1 exists).
-     * - When HW VP9 or HW AV1 streams cover a resolution, drops fat H.264 duplicates for that
-     *   resolution so ABR never opens heavy H.264 Segment 0 (1.3 MB vs 471 KB VP9).
-     * - Ranks remaining streams by codec priority for [targetHeight], then descending resolution/fps.
-     */
     fun selectAndRankVideoStreams(
         streams: List<EngineStreamFormat>,
         targetHeight: Int = 0,
@@ -424,10 +382,9 @@ class HardwareCodecSelector(
                 VideoCodecFamily.VP9 -> profile.hwVp9 || !hasHwFallbackForVp9
                 VideoCodecFamily.HEVC -> profile.hwHevc || profile.hwHevcMain10 || !hasModernHwStreams
                 VideoCodecFamily.AVC -> {
-                    if (!hasModernHwStreams) {
+                    if (!hasModernHwStreams || profile.hwAvc) {
                         true
                     } else {
-                        // Keep AVC only for resolution tiers not covered by HW VP9/AV1.
                         val tier = effectiveResolutionTier(stream)
                         tier > 0 && tier !in hwModernTiers
                     }
@@ -445,7 +402,6 @@ class HardwareCodecSelector(
                 val tierForRanking = if (targetHeight > 0) targetHeight else effectiveResolutionTier(stream)
                 val family = classifyCodec(stream.codecs, stream.mimeType)
                 if (targetHeight == 0 && tierForRanking >= ULTRA_HD_MIN_HEIGHT && profile.hwAv1) {
-                    // For 4K representations when targetHeight is Auto, rank HW AV1 first.
                     when (family) {
                         VideoCodecFamily.AV1 -> 0
                         VideoCodecFamily.VP9 -> 1
@@ -462,10 +418,6 @@ class HardwareCodecSelector(
         )
     }
 
-    /**
-     * Picks the single optimal codec stream for a specific resolution tier (e.g., 720p, 1080p, 2160p),
-     * handling both landscape (`1920x1080`) and portrait (`1080x1920` Shorts) streams accurately.
-     */
     fun pickBestStreamForHeight(
         streams: List<EngineStreamFormat>,
         targetHeight: Int,
@@ -495,10 +447,6 @@ class HardwareCodecSelector(
             hwAvcLowLatency = false,
         )
 
-        /**
-         * Returns the canonical resolution tier (short side) for both landscape (`1920x1080` -> 1080)
-         * and portrait Shorts (`1080x1920` -> 1080, `720x1280` -> 720).
-         */
         fun effectiveResolutionTier(stream: EngineStreamFormat): Int {
             val w = stream.width?.takeIf { it > 0 }
             val h = stream.height?.takeIf { it > 0 }
@@ -510,6 +458,32 @@ class HardwareCodecSelector(
             val w = stream.width ?: return false
             val h = stream.height ?: return false
             return w > 0 && h > w
+        }
+
+        fun videoSizeConstraintsForQuality(
+            streams: List<EngineStreamFormat>,
+            targetHeight: Int,
+            fixedMode: Boolean,
+        ): QualitySizeBounds {
+            if (targetHeight <= 0) {
+                return QualitySizeBounds(0, 0, Int.MAX_VALUE, Int.MAX_VALUE)
+            }
+            val portrait = streams.any(::isPortrait)
+            return if (portrait) {
+                QualitySizeBounds(
+                    minWidth = if (fixedMode) targetHeight else 0,
+                    minHeight = 0,
+                    maxWidth = targetHeight,
+                    maxHeight = Int.MAX_VALUE,
+                )
+            } else {
+                QualitySizeBounds(
+                    minWidth = 0,
+                    minHeight = if (fixedMode) targetHeight else 0,
+                    maxWidth = Int.MAX_VALUE,
+                    maxHeight = targetHeight,
+                )
+            }
         }
 
         fun familyToMimeType(family: VideoCodecFamily): String? {

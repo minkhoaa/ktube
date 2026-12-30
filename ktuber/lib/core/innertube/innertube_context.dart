@@ -3,44 +3,176 @@ enum InnertubeClientType { web, visionOs, iosProducer, ios, android, androidVr }
 class InnertubeContext {
   static const String baseUrl = 'https://www.youtube.com/youtubei/v1';
 
-  /// Baseline static client profile revision for cross-layer alignment (W3.6).
   static const int defaultProfileRevision = 1;
 
-  // Verified 2026 client versions from cross-client InnerTube matrix
-  static const String webClientVersion = '2.20260312.01.00';
+  static const String defaultWebClientVersion = '2.20260312.01.00';
   static const String webClientNameId = '1';
-  static const String webUserAgent =
+  static const String defaultWebUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 '
       '(KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 
-  static const String visionOsClientVersion = '1.02';
+  static const String defaultVisionOsClientVersion = '1.02';
   static const String visionOsClientNameId = '101';
-  static const String visionOsUserAgent =
+  static const String defaultVisionOsUserAgent =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 '
       '(KHTML, like Gecko) Version/26.0 Safari/605.1.15';
 
-  static const String iosProducerClientVersion = '0.147.945';
+  static const String defaultIosProducerClientVersion = '0.147.945';
   static const String iosProducerClientNameId = '92';
-  static const String iosProducerUserAgent =
+  static const String defaultIosProducerUserAgent =
       'com.google.ios.youtubeproducer/0.147.945 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
 
-  static const String iosClientVersion = '20.10.4';
+  static const String defaultIosClientVersion = '20.10.4';
   static const String iosClientNameId = '5';
-  static const String iosUserAgent =
+  static const String defaultIosUserAgent =
       'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X; vi_VN)';
 
-  static const String androidClientVersion = '20.10.38';
+  static const String defaultAndroidClientVersion = '20.10.38';
   static const String androidClientNameId = '3';
-  static const String androidUserAgent =
+  static const String defaultAndroidUserAgent =
       'com.google.android.youtube/20.10.38 (Linux; U; Android 15; vi_VN; Pixel 9 Pro) gzip';
 
-  static const String androidVrClientVersion = '1.65.10';
+  static const String defaultAndroidVrClientVersion = '1.65.10';
   static const String androidVrClientNameId = '28';
-  static const String androidVrUserAgent =
+  static const String defaultAndroidVrUserAgent =
       'com.google.android.apps.youtube.vr.oculus/1.65.10 '
       '(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
 
-  /// Builds an InnerTube endpoint URI with `?prettyPrint=false` (cuts raw JSON size ~22%).
+  static const int _maxClientVersionLength = 64;
+  static const int _maxUserAgentLength = 512;
+
+  static const Map<String, ({String version, String userAgent})>
+      _defaultClientSpecs = {
+    'WEB': (
+      version: defaultWebClientVersion,
+      userAgent: defaultWebUserAgent,
+    ),
+    'VISIONOS': (
+      version: defaultVisionOsClientVersion,
+      userAgent: defaultVisionOsUserAgent,
+    ),
+    'IOS_PRODUCER': (
+      version: defaultIosProducerClientVersion,
+      userAgent: defaultIosProducerUserAgent,
+    ),
+    'IOS': (
+      version: defaultIosClientVersion,
+      userAgent: defaultIosUserAgent,
+    ),
+    'ANDROID': (
+      version: defaultAndroidClientVersion,
+      userAgent: defaultAndroidUserAgent,
+    ),
+    'ANDROID_VR': (
+      version: defaultAndroidVrClientVersion,
+      userAgent: defaultAndroidVrUserAgent,
+    ),
+  };
+
+  static final Map<String, String> _versionOverrides = <String, String>{};
+  static final Map<String, String> _userAgentOverrides = <String, String>{};
+  static int _overrideRevision = 0;
+
+  static int get overrideRevision => _overrideRevision;
+
+  static String get webClientVersion =>
+      _versionOverrides['WEB'] ?? defaultWebClientVersion;
+  static String get webUserAgent =>
+      _userAgentOverrides['WEB'] ?? defaultWebUserAgent;
+
+  static String get visionOsClientVersion =>
+      _versionOverrides['VISIONOS'] ?? defaultVisionOsClientVersion;
+  static String get visionOsUserAgent =>
+      _userAgentOverrides['VISIONOS'] ?? defaultVisionOsUserAgent;
+
+  static String get iosProducerClientVersion =>
+      _versionOverrides['IOS_PRODUCER'] ?? defaultIosProducerClientVersion;
+  static String get iosProducerUserAgent =>
+      _userAgentOverrides['IOS_PRODUCER'] ?? defaultIosProducerUserAgent;
+
+  static String get iosClientVersion =>
+      _versionOverrides['IOS'] ?? defaultIosClientVersion;
+  static String get iosUserAgent =>
+      _userAgentOverrides['IOS'] ?? defaultIosUserAgent;
+
+  static String get androidClientVersion =>
+      _versionOverrides['ANDROID'] ?? defaultAndroidClientVersion;
+  static String get androidUserAgent =>
+      _userAgentOverrides['ANDROID'] ?? defaultAndroidUserAgent;
+
+  static String get androidVrClientVersion =>
+      _versionOverrides['ANDROID_VR'] ?? defaultAndroidVrClientVersion;
+  static String get androidVrUserAgent =>
+      _userAgentOverrides['ANDROID_VR'] ?? defaultAndroidVrUserAgent;
+
+  static final RegExp _invalidVersionPattern = RegExp(r'[\s\x00-\x1F\x7F]');
+  static final RegExp _invalidUserAgentPattern = RegExp(r'[\x00-\x1F\x7F]');
+
+  static bool _isValidClientVersion(String value) {
+    return value.isNotEmpty &&
+        value.length <= _maxClientVersionLength &&
+        !_invalidVersionPattern.hasMatch(value);
+  }
+
+  static bool _isValidUserAgent(String value) {
+    return value.isNotEmpty &&
+        value.length <= _maxUserAgentLength &&
+        !_invalidUserAgentPattern.hasMatch(value);
+  }
+
+  static bool applyRemoteConfig(
+    Map<String, dynamic> config, {
+    bool replace = false,
+  }) {
+    final prevVersions = Map<String, String>.from(_versionOverrides);
+    final prevUserAgents = Map<String, String>.from(_userAgentOverrides);
+    if (replace) {
+      _versionOverrides.clear();
+      _userAgentOverrides.clear();
+    }
+    var applied = false;
+    for (final entry in _defaultClientSpecs.entries) {
+      final clientKey = entry.key;
+      final defaults = entry.value;
+      final rawClient = config[clientKey];
+      if (rawClient is! Map) continue;
+      final rawVersion = rawClient['clientVersion'];
+      if (rawVersion is! String) continue;
+      final cleanVersion = rawVersion.trim();
+      if (!_isValidClientVersion(cleanVersion)) continue;
+      final rawUa = rawClient['userAgent'];
+      String nextUa;
+      if (rawUa == null || (rawUa is String && rawUa.trim().isEmpty)) {
+        nextUa = defaults.userAgent.replaceFirst(defaults.version, cleanVersion);
+      } else if (rawUa is String && _isValidUserAgent(rawUa)) {
+        nextUa = rawUa;
+      } else {
+        continue;
+      }
+      _versionOverrides[clientKey] = cleanVersion;
+      _userAgentOverrides[clientKey] = nextUa;
+      applied = true;
+    }
+    final changed =
+        prevVersions.length != _versionOverrides.length ||
+        prevUserAgents.length != _userAgentOverrides.length ||
+        _versionOverrides.entries.any((e) => prevVersions[e.key] != e.value) ||
+        _userAgentOverrides.entries.any(
+          (e) => prevUserAgents[e.key] != e.value,
+        );
+    if (changed) {
+      _overrideRevision++;
+    }
+    return applied || replace;
+  }
+
+  static void resetRemoteConfig() {
+    if (_versionOverrides.isEmpty && _userAgentOverrides.isEmpty) return;
+    _versionOverrides.clear();
+    _userAgentOverrides.clear();
+    _overrideRevision++;
+  }
+
   static Uri endpointUri(String path) {
     final normalized = path.startsWith('/') ? path.substring(1) : path;
     return Uri.parse('$baseUrl/$normalized?prettyPrint=false');
@@ -88,6 +220,7 @@ class InnertubeContext {
   }
 
   static Map<String, dynamic> buildVisionOsPayload({
+    String gl = 'VN',
     Map<String, dynamic>? additional,
     String? visitorData,
   }) {
@@ -99,7 +232,7 @@ class InnertubeContext {
       'osName': 'visionOS',
       'osVersion': '26.5.23O471',
       'hl': 'vi',
-      'gl': 'VN',
+      'gl': gl,
       'utcOffsetMinutes': 420,
       if (visitorData != null && visitorData.isNotEmpty)
         'visitorData': visitorData,
@@ -114,6 +247,7 @@ class InnertubeContext {
   }
 
   static Map<String, dynamic> buildIosProducerPayload({
+    String gl = 'VN',
     Map<String, dynamic>? additional,
     String? visitorData,
   }) {
@@ -125,7 +259,7 @@ class InnertubeContext {
       'osName': 'iPhone',
       'osVersion': '18.3.2.22D82',
       'hl': 'vi',
-      'gl': 'VN',
+      'gl': gl,
       'utcOffsetMinutes': 420,
       if (visitorData != null && visitorData.isNotEmpty)
         'visitorData': visitorData,
@@ -140,6 +274,7 @@ class InnertubeContext {
   }
 
   static Map<String, dynamic> buildIosPayload({
+    String gl = 'VN',
     Map<String, dynamic>? additional,
     String? visitorData,
   }) {
@@ -151,7 +286,7 @@ class InnertubeContext {
       'osName': 'iPhone',
       'osVersion': '18.3.2.22D82',
       'hl': 'vi',
-      'gl': 'VN',
+      'gl': gl,
       'utcOffsetMinutes': 420,
       if (visitorData != null && visitorData.isNotEmpty)
         'visitorData': visitorData,
@@ -166,6 +301,7 @@ class InnertubeContext {
   }
 
   static Map<String, dynamic> buildAndroidPayload({
+    String gl = 'VN',
     Map<String, dynamic>? additional,
     String? visitorData,
   }) {
@@ -176,7 +312,7 @@ class InnertubeContext {
       'osName': 'Android',
       'osVersion': '15',
       'hl': 'vi',
-      'gl': 'VN',
+      'gl': gl,
       'utcOffsetMinutes': 420,
       if (visitorData != null && visitorData.isNotEmpty)
         'visitorData': visitorData,
@@ -191,6 +327,7 @@ class InnertubeContext {
   }
 
   static Map<String, dynamic> buildAndroidVrPayload({
+    String gl = 'VN',
     Map<String, dynamic>? additional,
     String? visitorData,
   }) {
@@ -203,7 +340,7 @@ class InnertubeContext {
       'osName': 'Android',
       'osVersion': '12L',
       'hl': 'vi',
-      'gl': 'VN',
+      'gl': gl,
       'utcOffsetMinutes': 420,
       if (visitorData != null && visitorData.isNotEmpty)
         'visitorData': visitorData,
@@ -219,37 +356,44 @@ class InnertubeContext {
 
   static Map<String, dynamic> buildPayloadFor(
     InnertubeClientType clientType, {
+    String gl = 'VN',
     Map<String, dynamic>? additional,
     String? visitorData,
   }) {
     switch (clientType) {
       case InnertubeClientType.web:
         return buildWebPayload(
+          gl: gl,
           additional: additional,
           visitorData: visitorData,
         );
       case InnertubeClientType.visionOs:
         return buildVisionOsPayload(
+          gl: gl,
           additional: additional,
           visitorData: visitorData,
         );
       case InnertubeClientType.iosProducer:
         return buildIosProducerPayload(
+          gl: gl,
           additional: additional,
           visitorData: visitorData,
         );
       case InnertubeClientType.ios:
         return buildIosPayload(
+          gl: gl,
           additional: additional,
           visitorData: visitorData,
         );
       case InnertubeClientType.android:
         return buildAndroidPayload(
+          gl: gl,
           additional: additional,
           visitorData: visitorData,
         );
       case InnertubeClientType.androidVr:
         return buildAndroidVrPayload(
+          gl: gl,
           additional: additional,
           visitorData: visitorData,
         );
@@ -422,7 +566,6 @@ class InnertubeContext {
     }
   }
 
-  /// Defaults to WEB headers (used for browse/next/search/channel/playlist).
   static Map<String, String> buildHeaders({
     String? cookie,
     String? authorization,
@@ -454,7 +597,6 @@ class InnertubeContext {
     }
   }
 
-  /// Stable key tying client metadata to an explicit profile revision (W3.6).
   static String profileKey(
     InnertubeClientType clientType, {
     int profileRevision = defaultProfileRevision,

@@ -122,7 +122,6 @@ void main() {
     final mockJson = {
       'contents': {
         'items': [
-          // Nested thumbnailViewModel.thumbnailViewModel.image.sources (2026)
           {
             'shortsLockupViewModel': {
               'entityId': 'shorts-shelf-item-sh_vm_1',
@@ -141,7 +140,6 @@ void main() {
               },
             },
           },
-          // Direct thumbnailViewModel.image.sources
           {
             'shortsLockupViewModel': {
               'onTap': {
@@ -161,7 +159,6 @@ void main() {
               },
             },
           },
-          // WEB thumbnail.sources
           {
             'shortsLockupViewModel': {
               'entityId': 'shorts-shelf-item-sh_vm_3',
@@ -175,7 +172,6 @@ void main() {
               },
             },
           },
-          // Fallback to reelWatchEndpoint.thumbnail.thumbnails
           {
             'shortsLockupViewModel': {
               'onTap': {
@@ -193,7 +189,6 @@ void main() {
               'accessibilityText': 'Short fallback accessibility title',
             },
           },
-          // videoRenderer with reelWatchEndpoint (from /search #shorts)
           {
             'videoRenderer': {
               'videoId': 'sh_vm_5',
@@ -209,7 +204,6 @@ void main() {
               },
             },
           },
-          // Duplicate ID must be ignored
           {
             'shortsLockupViewModel': {
               'entityId': 'shorts-shelf-item-sh_vm_1',

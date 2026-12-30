@@ -11,6 +11,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import com.ktuber.mediaengine.dash.HardwareCodecProfile
 import com.ktuber.mediaengine.dash.HardwareCodecSelector
 import com.ktuber.mediaengine.dash.InMemoryDashBuilder
+import com.ktuber.mediaengine.extractor.BroadcastLifecycle
 import com.ktuber.mediaengine.extractor.ByteRange
 import com.ktuber.mediaengine.extractor.EngineAudioTrack
 import com.ktuber.mediaengine.extractor.EngineStreamFormat
@@ -134,7 +135,6 @@ class StreamSourceWaterfallTest {
         val sabr = SabrStreamSourceProvider(enabled = false)
         val dash = InMemoryDashStreamSourceProvider(dashBuilder)
         val hlsProg = HlsAndProgressiveStreamSourceProvider(codecSelector)
-        // Intentionally pass out-of-order to verify priority sorting!
         val resolver = StreamSourceResolver(listOf(hlsProg, dash, sabr))
 
         val m = manifest(
@@ -269,6 +269,63 @@ class StreamSourceWaterfallTest {
         val resolved = resolver.resolve(progOnly, dataSourceFactory)
         assertNotNull(resolved)
         assertEquals("HlsAndProgressive", resolved!!.providerName)
+    }
+
+    @Test
+    fun activeAndAmbiguousDashNeverUseSideloadedOrProgressiveSources() {
+        val resolver = StreamSourceResolver(listOf(InMemoryDashStreamSourceProvider(dashBuilder),
+            HlsAndProgressiveStreamSourceProvider(codecSelector)))
+        val mpd = "https://example.com/dynamic.mpd"
+        for (lifecycle in listOf(BroadcastLifecycle.LIVE_ACTIVE, BroadcastLifecycle.UNKNOWN)) {
+            val dynamic = manifest(dashUrl = mpd, videos = listOf(makeVideo()), audios = listOf(makeAudio()))
+                .copy(broadcastLifecycle = lifecycle)
+            assertFalse(dashBuilder.canBuild(dynamic))
+            val resolved = resolver.resolve(dynamic, dataSourceFactory)!!
+            assertTrue(resolved.mediaSource is DashMediaSource)
+            assertEquals(mpd, resolved.mediaSource.mediaItem.localConfiguration?.uri.toString())
+            assertEquals(PresentationType.LIVE_REMOTE_DASH, resolved.presentationType)
+            val dual = dynamic.copy(hlsManifestUrl = "https://example.com/live.m3u8")
+            val plan = resolver.resolveCandidates(dual, dataSourceFactory)
+            assertEquals(listOf(PresentationType.LIVE_HLS, PresentationType.LIVE_REMOTE_DASH),
+                plan.map { it.presentationType })
+            assertTrue(resolver.resolve(dual, dataSourceFactory, setOf(plan.first().id))!!.mediaSource is DashMediaSource)
+            assertNull(resolver.resolve(dual, dataSourceFactory, plan.map { it.id }.toSet()))
+        }
+        assertTrue(HlsAndProgressiveStreamSourceProvider.HLS_TIMESTAMP_ADJUSTER_TIMEOUT_MS > 0L)
+    }
+
+    @Test
+    fun completeHlsOrMuxedBeatsSilentDashAndArchivedDashRemainsStatic() {
+        val resolver = StreamSourceResolver(listOf(InMemoryDashStreamSourceProvider(dashBuilder),
+            HlsAndProgressiveStreamSourceProvider(codecSelector)))
+        val silent = manifest(videos = listOf(makeVideo()))
+        val hls = silent.copy(hlsManifestUrl = "https://example.com/vod.m3u8")
+        assertEquals(PresentationType.VOD_HLS, resolver.resolve(hls, dataSourceFactory)?.presentationType)
+        val muxed = silent.copy(progressiveStreams = listOf(makeProgressive()))
+        assertEquals(PresentationType.VOD_MUXED_PROGRESSIVE, resolver.resolve(muxed, dataSourceFactory)?.presentationType)
+        val archive = muxed.copy(audioStreams = listOf(makeAudio()), broadcastLifecycle = BroadcastLifecycle.LIVE_ARCHIVED)
+        assertEquals(PresentationType.VOD_IN_MEMORY_DASH, resolver.resolve(archive, dataSourceFactory)?.presentationType)
+        assertNull(resolver.resolve(hls.copy(broadcastLifecycle = BroadcastLifecycle.LIVE_UPCOMING), dataSourceFactory))
+    }
+
+    @Test
+    fun planningIsLazyAndDeduplicatesCandidateIdentities() {
+        var builds = 0
+        val provider = object : StreamSourceProvider {
+            override val priority = 1
+            override val providerName = "test"
+            override fun supports(manifest: EngineStreamManifest) = true
+            override fun createMediaSource(manifest: EngineStreamManifest, dataSourceFactory: DataSource.Factory): MediaSource {
+                builds++
+                return mock()
+            }
+        }
+        val resolver = StreamSourceResolver(listOf(provider, provider))
+        val plan = resolver.resolveCandidates(manifest(), dataSourceFactory)
+        assertEquals(1, plan.size)
+        assertEquals(0, builds)
+        assertNotNull(resolver.materializeCandidate(plan.single(), "id"))
+        assertEquals(1, builds)
     }
 
     @Test

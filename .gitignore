@@ -2,6 +2,8 @@
 *.idsig
 *.dex
 *.png
+!ktuber/assets/icon/*.png
+!ktuber/android/app/src/main/res/mipmap-*/*.png
 dumped_dex/
 jadx*/
 playstore_apks/
@@ -12,3 +14,8 @@ unpacked*/
 puretube_web/node_modules/
 .superpowers/
 .playwright-cli/
+docs/benchmarks/
+ktuber/dist/
+**/__pycache__/
+*.pyc
+.DS_Store

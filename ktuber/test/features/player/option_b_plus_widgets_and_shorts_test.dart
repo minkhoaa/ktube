@@ -28,6 +28,7 @@ import 'package:ktuber/features/shorts/presentation/shorts_screen.dart';
 import 'package:ktuber/features/shorts/presentation/widgets/shorts_video_card.dart';
 import 'package:ktuber/features/shorts/providers/shorts_provider.dart';
 import 'package:ktuber/features/subscriptions/providers/subscriptions_provider.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 void main() {
   const sampleVideo = VideoItem(
@@ -76,14 +77,12 @@ void main() {
 
         await tester.pumpAndSettle();
 
-        // 1. Frame 1 at Home: ShortsScreen MUST NOT exist even offstage!
         expect(find.byType(ShortsScreen, skipOffstage: false), findsNothing);
         expect(client.fetchShortsCalls, 0);
         expect(service.initShortsCalls, 0);
         expect(service.playedShorts, isEmpty);
         expect(client.getHomeFeedCalls, 1);
 
-        // 2. Switch to Shorts tab: lazily mounts ShortsScreen, plays s_1, preloads s_2 & s_3
         await tester.tap(find.text('Shorts'));
         await tester.pump();
         await tester.pump();
@@ -96,7 +95,6 @@ void main() {
           ['s_2', 's_3'],
         ]);
 
-        // 3. Switch back to Home tab: Shorts pauses, Feed is NOT refetched (no autoDispose trap)
         await tester.tap(find.text('Trang chủ'));
         await tester.pump();
         await tester.pump();
@@ -104,7 +102,6 @@ void main() {
         expect(service.pauseShortsCalls, greaterThanOrEqualTo(1));
         expect(client.getHomeFeedCalls, 1);
 
-        // 4. Return to Shorts tab: Shorts resumes without re-fetching Shorts feed
         await tester.tap(find.text('Shorts'));
         await tester.pump();
         await tester.pump();
@@ -112,7 +109,6 @@ void main() {
         expect(client.fetchShortsCalls, 1);
         expect(service.resumeShortsCalls, greaterThanOrEqualTo(1));
 
-        // 5. Expand Watch player while on Shorts tab -> Shorts auto-pauses; collapse -> auto-resumes
         final container = ProviderScope.containerOf(
           tester.element(find.byType(PersistentShell)),
         );
@@ -168,7 +164,6 @@ void main() {
         await tester.pump();
         final initialTabBuilds = tabBuilds;
 
-        // Emit 5 rapid position / buffer ticks
         for (var sec = 2; sec <= 6; sec++) {
           notifier.setStateForTest(
             notifier.state.copyWith(
@@ -179,10 +174,97 @@ void main() {
           await tester.pump();
         }
 
-        // PersistentShell's home tab subtree must NOT rebuild on position ticks!
         expect(tabBuilds, initialTabBuilds);
       },
     );
+
+    testWidgets('idle standby draws once and hands off without a second Texture', (tester) async {
+      final notifier = _LiveTestPlayerNotifier(
+        const KtuberPlayerState(status: PlaybackStatus.idle, textureId: 1),
+      );
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [playerProvider.overrideWith((ref) => notifier)],
+          child: const MaterialApp(
+            home: PersistentShell(tabs: [SizedBox(), SizedBox(), SizedBox(), SizedBox()]),
+          ),
+        ),
+      );
+      final container = ProviderScope.containerOf(tester.element(find.byType(PersistentShell)));
+      final textures = find.byType(Texture, skipOffstage: false);
+      expect(textures, findsNothing);
+      container.read(watchStandbyTextureProvider.notifier).state =
+          (videoId: 'other', textureId: 77);
+      await tester.pump();
+      expect(tester.widget<Texture>(textures).textureId, 77);
+      expect(container.read(playerProvider).textureId, 1);
+      await tester.pump();
+      expect(textures, findsNothing);
+      container.read(watchStandbyTextureProvider.notifier).state =
+          (videoId: sampleVideo.id, textureId: 78);
+      await tester.pump();
+      expect(textures, findsNothing);
+      notifier.setStateForTest(const KtuberPlayerState(
+        status: PlaybackStatus.loading,
+        currentVideo: sampleVideo,
+        textureId: 77,
+      ));
+      container.read(playerExpandedProvider.notifier).state = true;
+      await tester.pump();
+      expect(tester.widget<Texture>(textures).textureId, 77);
+      expect(find.byKey(const ValueKey('video_poster_overlay')), findsOneWidget);
+      expect(find.byType(PlayerControlsOverlay), findsNothing);
+      await tester.pump(const Duration(milliseconds: 130));
+      expect(find.byType(PlayerControlsOverlay), findsOneWidget);
+      expect(find.byKey(const ValueKey('video_poster_overlay')), findsOneWidget);
+    });
+
+    testWidgets('Back restores the list on the first frame; reselect keeps a single texture', (tester) async {
+      final notifier = _LiveTestPlayerNotifier(const KtuberPlayerState(
+        status: PlaybackStatus.loading, currentVideo: sampleVideo, textureId: 11,
+      ));
+      await tester.pumpWidget(ProviderScope(
+        overrides: [playerProvider.overrideWith((ref) => notifier)],
+        child: const MaterialApp(home: PersistentShell(
+          tabs: [SizedBox(), SizedBox(), SizedBox(), SizedBox()],
+        )),
+      ));
+      final scope = ProviderScope.containerOf(tester.element(find.byType(PersistentShell)));
+      final expanded = scope.read(playerExpandedProvider.notifier);
+      final textures = find.byType(Texture, skipOffstage: false);
+      expanded.state = true;
+      await tester.pump();
+      var id = 11;
+      for (final delay in [0, 16, 50, 120, 239, 240, 300]) {
+        if (delay == 0) {
+          await tester.binding.handlePopRoute();
+          await tester.pump();
+          expect(find.byType(VideoPlayerView), findsNothing);
+          expect(find.byType(MiniplayerView), findsOneWidget);
+        } else {
+          expanded.state = false;
+          await tester.pump();
+        }
+        await tester.pump(Duration(milliseconds: delay));
+        expect(expanded.state, isFalse);
+        expect(tester.widget<Texture>(textures).textureId, id);
+        notifier.setStateForTest(KtuberPlayerState(
+          status: PlaybackStatus.loading, currentVideo: sampleVideo, textureId: ++id,
+        ));
+        expanded.state = true;
+        await tester.pump();
+        expect(tester.widget<Texture>(textures).textureId, id);
+        expect(find.byKey(const ValueKey('video_poster_overlay')), findsOneWidget);
+        notifier.setStateForTest(notifier.state.copyWith(
+          status: PlaybackStatus.playing, isFirstFrameRendered: true,
+        ));
+        await tester.pump();
+        expect(tester.widget<Texture>(textures).textureId, id);
+        expect(find.byKey(const ValueKey('video_poster_overlay')), findsNothing);
+      }
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.widget<Texture>(textures).textureId, id);
+    });
 
     testWidgets(
       'Single-Texture invariant: PersistentShell NEVER mounts more than 1 Texture for main textureId across collapsed/expanded/idle transitions',
@@ -223,8 +305,6 @@ void main() {
           tester.element(find.byType(PersistentShell)),
         );
 
-        // 1. Collapsed (isExpanded == false): MiniplayerView mounts Texture(11),
-        //    offstage VideoPlayerView mounts ZERO Texture widgets -> strictly 1 total!
         expect(container.read(playerExpandedProvider), isFalse);
         expect(find.byType(MiniplayerView, skipOffstage: false), findsOneWidget);
         expect(find.byType(VideoPlayerView, skipOffstage: false), findsOneWidget);
@@ -244,8 +324,6 @@ void main() {
         );
         expect(find.byType(Texture, skipOffstage: false), findsOneWidget);
 
-        // 2. Expanded (isExpanded == true): VideoPlayerView mounts Texture(11),
-        //    MiniplayerView is unmounted -> strictly 1 total!
         container.read(playerExpandedProvider.notifier).state = true;
         await tester.pumpAndSettle();
 
@@ -259,7 +337,6 @@ void main() {
         );
         expect(find.byType(Texture, skipOffstage: false), findsOneWidget);
 
-        // 3. Collapse again -> back to MiniplayerView only (still strictly 1 total!)
         container.read(playerExpandedProvider.notifier).state = false;
         await tester.pumpAndSettle();
         expect(find.byType(Texture, skipOffstage: false), findsOneWidget);
@@ -271,7 +348,6 @@ void main() {
           findsNothing,
         );
 
-        // 4. Stopped / idle (no active video) -> 0 Texture widgets mounted
         notifier.setStateForTest(
           const KtuberPlayerState(
             status: PlaybackStatus.idle,
@@ -326,12 +402,11 @@ void main() {
         );
         await tester.pump();
 
-        // VideoPlayerView MUST NOT trigger subscriptionsProvider -> getHomeFeed()
         expect(client.getHomeFeedCalls, 0);
 
-        // Texture(textureId: 7) is mounted
         final texture = tester.widget<Texture>(find.byType(Texture));
         expect(texture.textureId, 7);
+        expect(texture.freeze, isTrue);
 
         final poster = find.byKey(const ValueKey('video_poster_overlay'));
         expect(poster, findsOneWidget);
@@ -345,9 +420,9 @@ void main() {
         await tester.pump();
 
         expect(poster, findsNothing);
+        expect(tester.widget<Texture>(find.byType(Texture)).freeze, isFalse);
 
-        // Open player settings and verify TTFF telemetry sheet shows ttffMs, protocol, codec
-        await tester.tap(find.byIcon(Icons.settings_outlined));
+        await tester.tap(find.byIcon(KtuberIcons.settings));
         await tester.pumpAndSettle();
         expect(find.text('Thống kê tốc độ (TTFF)'), findsOneWidget);
         await tester.tap(find.text('Thống kê tốc độ (TTFF)'));
@@ -401,7 +476,7 @@ void main() {
                 isCurrent: true,
                 textureId: 9,
                 isFirstFrameRendered: true,
-                renderedVideoId: 'short_old', // stale frame from previous card!
+                renderedVideoId: 'short_old',
                 onTogglePlay: () {},
                 onLike: () {},
                 onComments: () {},
@@ -425,7 +500,7 @@ void main() {
                 isCurrent: true,
                 textureId: 9,
                 isFirstFrameRendered: true,
-                renderedVideoId: 'short_new', // matches current card!
+                renderedVideoId: 'short_new',
                 onTogglePlay: () {},
                 onLike: () {},
                 onComments: () {},
@@ -528,15 +603,12 @@ void main() {
 
         final shortsNotifier = container.read(shortsProvider.notifier);
 
-        // 1. Enter Shorts tab -> playShort('s_1') is in-flight
         final loadFuture = shortsNotifier.activateAndLoad(isActive: true);
         await Future<void>.delayed(Duration.zero);
 
-        // User rapidly leaves Shorts tab BEFORE playShort('s_1') finishes!
         await shortsNotifier.setActive(false);
         final pausesAtTabAway = backend.pauseCallsFor('shorts');
 
-        // Native playShort completes and emits 'playing' (autoPlay: true)
         playShortCompleter.complete(
           const BackendPlayResult(videoId: 's_1', durationMs: 30000),
         );
@@ -550,24 +622,20 @@ void main() {
         await loadFuture;
         await Future<void>.delayed(Duration.zero);
 
-        // Kill-switch MUST pause native Shorts and keep isPlaying == false!
         expect(container.read(shortsProvider).isActive, isFalse);
         expect(container.read(shortsProvider).isPlaying, isFalse);
         expect(backend.pauseCallsFor('shorts'), greaterThan(pausesAtTabAway));
 
-        // 2. Return to Shorts tab -> tap Pause while loading s_2!
         final playShort2Completer = Completer<BackendPlayResult?>();
         backend.onPlayShort = (_) => playShort2Completer.future;
         await shortsNotifier.setActive(true);
-        shortsNotifier.setIndex(1); // swipe to s_2 (loading)
+        shortsNotifier.setIndex(1);
         await Future<void>.delayed(Duration.zero);
 
-        // User taps Pause while s_2 is still loading
         shortsNotifier.togglePlay();
         expect(container.read(shortsProvider).isPlaying, isFalse);
         final pausesAtUserPause = backend.pauseCallsFor('shorts');
 
-        // Native s_2 finishes and emits 'playing'
         playShort2Completer.complete(
           const BackendPlayResult(videoId: 's_2', durationMs: 25000),
         );
@@ -580,11 +648,9 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
 
-        // Must remain user-paused and command native pause!
         expect(container.read(shortsProvider).isPlaying, isFalse);
         expect(backend.pauseCallsFor('shorts'), greaterThan(pausesAtUserPause));
 
-        // 3. Resume s_2 and fire 10 progress ticks (250ms cadence) -> ZERO ShortsState emissions!
         shortsNotifier.togglePlay();
         await Future<void>.delayed(Duration.zero);
         backend.emit(
@@ -651,7 +717,6 @@ void main() {
           ),
         );
 
-        // Visit Shorts tab first so ShortsScreen is mounted
         await tester.tap(find.text('Shorts'));
         await tester.pump();
         await tester.pump();
@@ -660,7 +725,6 @@ void main() {
           tester.element(find.byType(PersistentShell)),
         );
 
-        // Start playing Watch video & expand player
         await container.read(playerProvider.notifier).playVideo(sampleVideo);
         backend.emit(
           const BackendPlayerEvent(
@@ -675,16 +739,13 @@ void main() {
 
         final mainPausesBeforeCollapse = backend.pauseCallsFor('main');
 
-        // User collapses Watch player ("Phát nền") back onto Shorts tab while Watch is playing
         container.read(playerExpandedProvider.notifier).state = false;
         await tester.pump();
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
 
-        // Watch MUST NOT be paused and Shorts MUST stay paused!
         expect(backend.pauseCallsFor('main'), mainPausesBeforeCollapse);
         expect(container.read(shortsProvider).isPlaying, isFalse);
 
-        // Explicitly switch away to Home then back to Shorts tab -> Watch pauses & Shorts plays!
         await tester.tap(find.text('Trang chủ'));
         await tester.pump();
         await tester.tap(find.text('Shorts'));
@@ -703,7 +764,6 @@ void main() {
     testWidgets(
       'fullscreen 9:16 vertical video has zero overflow, poster stays opaque when textureId is null, and loop switch updates live in options sheet',
       (tester) async {
-        // Start in portrait (360x720), then rotate to landscape (720x360) on fullscreen
         tester.view.physicalSize = const Size(360, 720);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
@@ -713,10 +773,10 @@ void main() {
           const KtuberPlayerState(
             status: PlaybackStatus.playing,
             currentVideo: sampleVideo,
-            textureId: null, // No texture yet!
+            textureId: null,
             isFirstFrameRendered: true,
             videoWidth: 720,
-            videoHeight: 1280, // Vertical 9:16 video
+            videoHeight: 1280,
             isLooping: false,
           ),
         );
@@ -738,15 +798,13 @@ void main() {
           findsOneWidget,
         );
 
-        // Toggle fullscreen on 9:16 video and rotate to landscape 720x360 -> must NOT overflow!
-        await tester.tap(find.byIcon(Icons.fullscreen_rounded));
+        await tester.tap(find.byIcon(KtuberIcons.fullscreen));
         tester.view.physicalSize = const Size(720, 360);
         await tester.pump();
         expect(tester.takeException(), isNull);
-        expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
+        expect(find.byIcon(KtuberIcons.fullscreenExit), findsOneWidget);
 
-        // Open options sheet and toggle loop switch -> switch updates live!
-        await tester.tap(find.byIcon(Icons.settings_outlined));
+        await tester.tap(find.byIcon(KtuberIcons.settings));
         await tester.pumpAndSettle();
         final switchFinder = find.byType(Switch);
         await tester.ensureVisible(switchFinder);
@@ -784,7 +842,6 @@ void main() {
           ),
         );
 
-        // Double tap on right half
         final rightPoint = tester.getTopLeft(find.byType(PlayerControlsOverlay)) +
             const Offset(320, 110);
         await tester.tapAt(rightPoint);
@@ -824,24 +881,18 @@ void main() {
         );
         await tester.pump();
 
-        // Opening ChannelScreen MUST NOT call getHomeFeed()
         expect(client.getHomeFeedCalls, 0);
-        // Shows 'Đã đăng ký' from remoteHint
         expect(find.text('Đã đăng ký'), findsOneWidget);
 
-        // Tapping 'Đã đăng ký' unsubscribes cleanly -> changes to 'Đăng ký'
         await tester.tap(find.text('Đã đăng ký'));
         await tester.pumpAndSettle();
         expect(find.text('Đăng ký'), findsOneWidget);
 
-        // Tapping 'Đăng ký' re-subscribes -> changes back to 'Đã đăng ký' and persists
         await tester.tap(find.text('Đăng ký'));
         await tester.pumpAndSettle();
         expect(find.text('Đã đăng ký'), findsOneWidget);
         expect(await store.isSubscribed('UC_remote_ch'), isTrue);
 
-        // Now initialize subscriptionsProvider (simulating SubscriptionsScreen open)
-        // and verify two-way sync when unsubscribing via localSubscribedIdsProvider!
         final container = ProviderScope.containerOf(
           tester.element(find.byType(ChannelScreen)),
         );
@@ -905,13 +956,9 @@ void main() {
         );
         await tester.pump();
 
-        // When isVisible == false (collapsed offstage in PersistentShell),
-        // _LivePlayerSeekBar suspends itself AND _VideoTextureSurface unmounts Texture
-        // so MiniplayerView holds the sole Texture(textureId) in the widget tree.
         expect(find.byType(Slider), findsNothing);
         expect(find.byType(Texture, skipOffstage: false), findsNothing);
 
-        // When visible, Slider mounts and like state is scoped per videoId
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
@@ -927,24 +974,22 @@ void main() {
         await tester.pump();
         expect(find.byType(Slider), findsOneWidget);
 
-        // Like Video A
-        await tester.tap(find.byIcon(Icons.thumb_up_outlined));
+        await tester.tap(find.byIcon(KtuberIcons.like));
         await tester.pump();
-        expect(find.byIcon(Icons.thumb_up_rounded), findsOneWidget);
+        expect(find.byIcon(KtuberIcons.likeActive), findsOneWidget);
 
-        // Switch to Video B -> like button resets to unliked!
         notifier.setStateForTest(
           notifier.state.copyWith(currentVideo: videoB),
         );
         await tester.pump();
-        expect(find.byIcon(Icons.thumb_up_rounded), findsNothing);
-        expect(find.byIcon(Icons.thumb_up_outlined), findsOneWidget);
+        expect(find.byIcon(KtuberIcons.likeActive), findsNothing);
+        expect(find.byIcon(KtuberIcons.like), findsOneWidget);
       },
     );
   });
 }
 
-class _ShortsRealBackend implements KtuberPlayerBackend {
+class _ShortsRealBackend extends KtuberPlayerBackend {
   Future<BackendPlayResult?> Function(String videoId)? onPlayShort;
   final _events = StreamController<BackendPlayerEvent>.broadcast();
   final Map<String, int> _pausesBySlot = {};
@@ -978,6 +1023,7 @@ class _ShortsRealBackend implements KtuberPlayerBackend {
     List<String> videoIds, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
+    Map<String, String>? standbyMetadata,
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
   }) async => true;
@@ -1002,6 +1048,7 @@ class _ShortsRealBackend implements KtuberPlayerBackend {
     String? thumbnailUrl,
     bool preferVietnameseAudio = true,
     bool loop = true,
+    bool forceRefresh = false,
   }) async => playVideo(
     slot: KtuberPlayerBackend.shortsSlot,
     videoId: videoId,
@@ -1012,6 +1059,7 @@ class _ShortsRealBackend implements KtuberPlayerBackend {
     preferVietnameseAudio: preferVietnameseAudio,
     autoPlay: true,
     loop: loop,
+    forceRefresh: forceRefresh,
   );
 
   @override
@@ -1062,7 +1110,11 @@ class _ShortsRealBackend implements KtuberPlayerBackend {
   Future<bool> setVolume(String slot, double volume) async => true;
 
   @override
-  Future<bool> setQuality(String slot, int maxHeight) async => true;
+  Future<bool> setQuality(
+    String slot,
+    int maxHeight, {
+    bool fixedMode = false,
+  }) async => true;
 
   @override
   Future<bool> setAudioTrack(
@@ -1214,6 +1266,7 @@ class _ShellFakePlayerService extends KtuberPlayerService {
     String? thumbnailUrl,
     bool preferVietnameseAudio = true,
     bool loop = true,
+    bool forceRefresh = false,
   }) async {
     await playShort(
       videoId,
@@ -1233,6 +1286,7 @@ class _ShellFakePlayerService extends KtuberPlayerService {
     List<String> videoIds, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
+    Map<String, String>? standbyMetadata,
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
     bool deduplicate = true,
@@ -1251,10 +1305,11 @@ class _ShellFakePlayerService extends KtuberPlayerService {
   }
 
   @override
-  Future<void> resumeShorts() async {
+  Future<bool> resumeShorts() async {
     resumeShortsCalls++;
     _shortsState = _shortsState.copyWith(status: PlaybackStatus.playing);
     _shortsController.add(_shortsState);
+    return true;
   }
 
   @override

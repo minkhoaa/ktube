@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/video_item.dart';
+import '../../../../core/theme/yt_theme.dart';
 import '../../../player/presentation/widgets/related_videos_list.dart';
 
 class ChannelVideosTab extends StatelessWidget {
@@ -16,13 +17,14 @@ class ChannelVideosTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     if (videos.isEmpty) {
-      return const Center(
+      return Center(
         child: Padding(
-          padding: EdgeInsets.all(24.0),
+          padding: const EdgeInsets.all(24.0),
           child: Text(
             'Kênh này chưa tải lên video nào',
-            style: TextStyle(color: Colors.white60),
+            style: TextStyle(color: p.inkSecondary),
           ),
         ),
       );

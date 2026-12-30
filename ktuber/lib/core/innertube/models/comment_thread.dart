@@ -7,6 +7,8 @@ class CommentThread {
   final int likeCount;
   final int replyCount;
   final bool isChannelOwner;
+  final bool isPinned;
+  final bool isHearted;
   final String? replyContinuationToken;
   String? get nextRepliesContinuationToken => replyContinuationToken;
   final String? createReplyParams;
@@ -25,6 +27,8 @@ class CommentThread {
       likeCount: (likeCount + delta).clamp(0, 1 << 53),
       replyCount: replies ?? replyCount,
       isChannelOwner: isChannelOwner,
+      isPinned: isPinned,
+      isHearted: isHearted,
       replyContinuationToken: replyContinuationToken,
       createReplyParams: createReplyParams,
       actions: actions,
@@ -41,6 +45,8 @@ class CommentThread {
     this.likeCount = 0,
     this.replyCount = 0,
     this.isChannelOwner = false,
+    this.isPinned = false,
+    this.isHearted = false,
     this.replyContinuationToken,
     this.createReplyParams,
     this.actions = const {},

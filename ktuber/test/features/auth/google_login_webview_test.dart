@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:ktuber/features/auth/services/silent_cookie_refresher.dart';
+import 'package:webview_flutter/webview_flutter.dart' show WebViewCookieManager;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/features/auth/presentation/google_login_webview.dart';
 import 'package:ktuber/features/auth/providers/auth_provider.dart';
 // ignore: depend_on_referenced_packages
 import 'package:webview_flutter_platform_interface/webview_flutter_platform_interface.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -16,6 +20,23 @@ void main() {
     setUp(() {
       fakePlatform = _FakeWebViewPlatform();
       WebViewPlatform.instance = fakePlatform;
+    });
+
+    test('fake cookie manager bypasses the native bridge', () async {
+      const channel = MethodChannel('com.ktuber/auth_cookies');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var calls = 0;
+      messenger.setMockMethodCallHandler(channel, (_) async {
+        calls++;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      fakePlatform.cookiesToReturn = const [
+        WebViewCookie(name: 'SAPISID', value: 'fake==', domain: 'youtube.com'),
+      ];
+      final auth = await collectYouTubeAuthCookies(WebViewCookieManager());
+      expect(auth?.sapisid, 'fake==');
+      expect(calls, 0);
     });
 
     testWidgets(
@@ -68,15 +89,11 @@ void main() {
           ),
         );
 
-        // Push GoogleLoginWebView onto the navigation stack
-        // (Cannot use pumpAndSettle while _isLoading shows CircularProgressIndicator)
         await tester.tap(find.text('Underlying Library Route'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         expect(find.byType(GoogleLoginWebView), findsOneWidget);
 
-        // Fire rapid overlapping onPageStarted & onPageFinished callbacks
-        // while getCookies AND saveLoginSession are still in flight.
         final cookieCompleter = Completer<List<WebViewCookie>>();
         fakePlatform.pendingCookies = cookieCompleter;
 
@@ -87,28 +104,23 @@ void main() {
         delegate.onPageFinished?.call('https://m.youtube.com/?redirect=2');
         await tester.pump();
 
-        // All 4 overlapping _checkCookies calls resolve with SAPISID simultaneously!
         cookieCompleter.complete(fakePlatform.cookiesToReturn);
         await tester.pump();
         await tester.pump();
 
-        // Tapping the Close button while login is already handled must also be ignored
-        await tester.tap(find.byIcon(Icons.close));
+        await tester.tap(find.byIcon(KtuberIcons.close));
         await tester.pump();
 
         expect(saveCount, 1);
         expect(find.byType(GoogleLoginWebView), findsOneWidget);
 
-        // Resolve saveLoginSession -> pops GoogleLoginWebView(true) EXACTLY once
         saveCompleter.complete();
         await tester.pumpAndSettle();
 
         expect(loginResult, isTrue);
         expect(find.byType(GoogleLoginWebView), findsNothing);
-        // Underlying route MUST remain alive (no double-pop!)
         expect(find.text('Underlying Library Route'), findsOneWidget);
 
-        // Subsequent delayed native callbacks after unmount must NOT throw setState after dispose!
         delegate.onPageStarted?.call('https://m.youtube.com/late_start');
         delegate.onPageFinished?.call('https://m.youtube.com/late_finish');
         await tester.pump();
@@ -167,14 +179,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 400));
         final delegate = fakePlatform.lastDelegate!;
 
-        // First attempt throws -> stays open, _loginHandled reset to false
         delegate.onPageFinished?.call('https://m.youtube.com/attempt1');
         await tester.pump();
         await tester.pump();
         expect(saveAttempts, 1);
         expect(find.byType(GoogleLoginWebView), findsOneWidget);
 
-        // Second attempt succeeds -> pops once with true
         delegate.onPageFinished?.call('https://m.youtube.com/attempt2');
         await tester.pump();
         await tester.pumpAndSettle();

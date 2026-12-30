@@ -14,6 +14,7 @@ import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/search/presentation/search_screen.dart';
 import 'package:ktuber/features/search/providers/search_provider.dart';
 import 'search_history_and_filters_test.dart' show MockSearchHistoryStore;
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 class _HeldHistory extends MockSearchHistoryStore {
   final gate = Completer<void>();
@@ -191,7 +192,7 @@ void main() {
       expect(before, greaterThan(300));
       await t.enterText(find.byType(TextField), 'draft');
       await t.pump();
-      await t.tap(find.byIcon(Icons.arrow_back));
+      await t.tap(find.byIcon(KtuberIcons.back));
       await t.pumpAndSettle();
       expect(offset(), closeTo(before, 1));
       expect(client.requests, ['first']);
@@ -201,6 +202,47 @@ void main() {
       expect(find.text('second 0'), findsOneWidget);
     },
   );
+
+  testWidgets('Hide Undo survives a cancelled draft but not a new submission', (
+    t,
+  ) async {
+    await open(t);
+    await submit(t, 'saved');
+    await t.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      t.element(find.byType(SearchScreen)),
+    );
+    List<String> titles() =>
+        container.read(searchProvider).results.map((r) => r.title).toList();
+
+    Future<void> hideSecond() async {
+      await t.tap(find.byTooltip('Thao tác khác').at(1));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Không quan tâm'));
+      await t.pumpAndSettle();
+      expect(titles(), isNot(contains('saved 1')));
+    }
+
+    final original = titles();
+    await hideSecond();
+    await t.enterText(find.byType(TextField), 'draft');
+    await t.pump();
+    await t.tap(find.byIcon(KtuberIcons.back));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Hoàn tác'));
+    await t.pumpAndSettle();
+    expect(titles(), original);
+    expect(client.requests, ['saved']);
+
+    await hideSecond();
+    await submit(t, 'different');
+    await t.pumpAndSettle();
+    final replacement = titles();
+    expect(replacement.first, 'different 0');
+    await t.tap(find.text('Hoàn tác'));
+    await t.pumpAndSettle();
+    expect(titles(), replacement);
+  });
 
   testWidgets('Filter resets old position and ignores a superseded request', (
     t,

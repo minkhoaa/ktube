@@ -1,12 +1,19 @@
+import 'dart:async';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/shorts_item.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/yt_theme.dart';
 import 'shorts_action_bar.dart';
 
 class ShortsVideoCard extends StatefulWidget {
   final ShortsItem item;
   final bool isPlaying;
   final bool isCurrent;
+  final bool buffering;
+  final bool cleanMode;
+  final Future<bool> Function(bool)? onSpeedHold;
   final int? textureId;
   final bool isFirstFrameRendered;
   final bool instantReveal;
@@ -15,6 +22,7 @@ class ShortsVideoCard extends StatefulWidget {
   final int videoHeight;
   final String? errorMessage;
   final VoidCallback? onRetry;
+  final VoidCallback? onMore;
   final VoidCallback onTogglePlay;
   final VoidCallback onLike;
   final VoidCallback onComments;
@@ -27,6 +35,9 @@ class ShortsVideoCard extends StatefulWidget {
     required this.item,
     required this.isPlaying,
     this.isCurrent = true,
+    this.buffering = false,
+    this.cleanMode = false,
+    this.onSpeedHold,
     this.textureId,
     this.isFirstFrameRendered = false,
     this.instantReveal = false,
@@ -35,6 +46,7 @@ class ShortsVideoCard extends StatefulWidget {
     this.videoHeight = 0,
     this.errorMessage,
     this.onRetry,
+    this.onMore,
     required this.onTogglePlay,
     required this.onLike,
     required this.onComments,
@@ -60,24 +72,73 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
   bool _paused = false;
   bool _expanded = false;
   Offset _heartAt = Offset.zero;
+  Timer? _bufferDelay;
+  bool _loadingVisible = false;
+  bool _speedVisible = false;
+  bool _holding = false;
+
+  bool get _waiting =>
+      widget.isCurrent &&
+      widget.errorMessage == null &&
+      widget.isPlaying &&
+      (widget.buffering || !widget.isFirstFrameRendered);
+
+  @override
+  void initState() {
+    super.initState();
+    _syncBufferDelay();
+  }
+
+  void _syncBufferDelay() {
+    if (!_waiting) {
+      _bufferDelay?.cancel();
+      _bufferDelay = null;
+      _loadingVisible = false;
+    } else if (_bufferDelay == null && !_loadingVisible) {
+      _bufferDelay = Timer(const Duration(milliseconds: 350), () {
+        _bufferDelay = null;
+        if (mounted && _waiting) setState(() => _loadingVisible = true);
+      });
+    }
+  }
+
+  Future<void> _beginSpeedHold() async {
+    _holding = true;
+    final accepted = await widget.onSpeedHold!(true);
+    if (mounted && _holding && accepted) setState(() => _speedVisible = true);
+  }
+
+  void _endSpeedHold() {
+    if (!_holding) return;
+    _holding = false;
+    unawaited(widget.onSpeedHold!(false));
+    if (mounted) setState(() => _speedVisible = false);
+  }
 
   @override
   void didUpdateWidget(ShortsVideoCard oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.videoId != widget.item.videoId ||
         oldWidget.isCurrent != widget.isCurrent) {
+      _bufferDelay?.cancel();
+      _bufferDelay = null;
+      _loadingVisible = false;
+      _holding = false;
+      _speedVisible = false;
       _feedback.reset();
       _expanded = false;
     }
+    _syncBufferDelay();
   }
 
   @override
   void dispose() {
+    _bufferDelay?.cancel();
     _feedback.dispose();
     super.dispose();
   }
 
-  void _pulse(bool heart) {
+  void _playReactionAnimation(bool heart) {
     _heart = heart;
     _paused = widget.isPlaying;
     _feedback.duration = Duration(milliseconds: heart ? 650 : 350);
@@ -85,17 +146,17 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
   }
 
   void _handleTap() {
-    _pulse(false);
+    _playReactionAnimation(false);
     widget.onTogglePlay();
   }
 
   void _handleDoubleTap() {
     if (!widget.isCurrent) return;
-    _pulse(true);
+    _playReactionAnimation(true);
     if (!widget.item.isLiked) widget.onLike();
   }
 
-  Widget _reaction() {
+  Widget _buildReactionOverlay() {
     return IgnorePointer(
       child: AnimatedBuilder(
         animation: _feedback,
@@ -115,8 +176,8 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                     color: Colors.black54,
                   ),
                   child: Icon(
-                    _paused ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                    size: 36,
+                    _paused ? KtuberIcons.pause : KtuberIcons.play,
+                    size: 32,
                     color: Colors.white,
                   ),
                 ),
@@ -131,9 +192,9 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                 opacity: 1 - const Interval(.54, 1).transform(t),
                 child: Transform.scale(
                   scale: Curves.easeOutBack.transform((t * 3).clamp(0.0, 1.0)),
-                  child: const Icon(
-                    Icons.favorite_rounded,
-                    color: Color(0xffff0033),
+                  child: Icon(
+                    KtuberIcons.heart,
+                    color: KtuberPalette.dark.actionBg,
                     size: 76,
                     shadows: _shadow,
                   ),
@@ -164,7 +225,6 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
     return Stack(
       fit: StackFit.expand,
       children: [
-        // Background Thumbnail + Shared "shorts" Texture layer on top
         Semantics(
           button: canInteract ? true : null,
           label: canInteract
@@ -173,6 +233,11 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
           child: GestureDetector(
             excludeFromSemantics: !canInteract,
             onTap: showError ? null : _handleTap,
+            onLongPressStart: canInteract && widget.onSpeedHold != null
+                ? (_) => _beginSpeedHold()
+                : null,
+            onLongPressEnd: (_) => _endSpeedHold(),
+            onLongPressCancel: _endSpeedHold,
             onDoubleTapDown: canInteract
                 ? (event) => _heartAt =
                       event.localPosition - context.size!.center(Offset.zero)
@@ -188,16 +253,17 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                     LayoutBuilder(
                       builder: (context, bounds) => CachedNetworkImage(
                         imageUrl: widget.item.thumbnailUrl!,
-                        memCacheWidth: (bounds.maxWidth *
-                                MediaQuery.devicePixelRatioOf(context))
-                            .round()
-                            .clamp(160, 1280),
+                        memCacheWidth:
+                            (bounds.maxWidth *
+                                    MediaQuery.devicePixelRatioOf(context))
+                                .round()
+                                .clamp(160, 1280),
                         fit: BoxFit.cover,
                         errorWidget: (context, url, error) => const Center(
                           child: Icon(
-                            Icons.videocam_rounded,
+                            KtuberIcons.videoCamera,
                             color: Colors.white24,
-                            size: 64,
+                            size: 56,
                           ),
                         ),
                       ),
@@ -205,9 +271,9 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                   else
                     const Center(
                       child: Icon(
-                        Icons.videocam_rounded,
+                        KtuberIcons.videoCamera,
                         color: Colors.white24,
-                        size: 64,
+                        size: 56,
                       ),
                     ),
                   if (widget.isCurrent && hasValidTexture)
@@ -267,10 +333,24 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
             ),
           ),
         ),
-        _reaction(),
+        _buildReactionOverlay(),
+        if (_loadingVisible)
+          const IgnorePointer(
+            child: Center(child: _ShortPill(label: 'Đang tải…')),
+          ),
+        if (_speedVisible)
+          const Positioned(
+            top: 56,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Center(child: _ShortPill(label: '2×')),
+            ),
+          ),
         if (showError)
-          _error()
-        else
+          _buildErrorOverlay()
+        else if (!widget.cleanMode)
           SafeArea(
             child: Padding(
               padding: const EdgeInsets.fromLTRB(12, 56, 4, 40),
@@ -280,12 +360,11 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                   Expanded(
                     child: SingleChildScrollView(
                       primary: false,
-                      child: _metadata(),
+                      child: _buildMetadataOverlay(),
                     ),
                   ),
                   const SizedBox(width: 8),
                   SizedBox(
-                    // Keep both words of “Không thích” intact at large scales.
                     width: (MediaQuery.textScalerOf(context).scale(12) * 3.2)
                         .clamp(80.0, 116.0),
                     child: SingleChildScrollView(
@@ -300,6 +379,7 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                         onDislike: widget.onDislike ?? () {},
                         onComments: widget.onComments,
                         onShare: widget.onShare,
+                        onMore: widget.onMore,
                       ),
                     ),
                   ),
@@ -311,7 +391,7 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
     );
   }
 
-  Widget _error() {
+  Widget _buildErrorOverlay() {
     const heading = 'Không thể phát video Shorts';
     return ColoredBox(
       key: ValueKey('shorts_error_overlay_${widget.item.videoId}'),
@@ -326,9 +406,9 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   if (!compact)
-                    const Icon(
-                      Icons.error_outline_rounded,
-                      color: Color(0xffff0033),
+                    Icon(
+                      KtuberIcons.error,
+                      color: KtuberPalette.dark.danger,
                       size: 44,
                     ),
                   Flexible(
@@ -364,11 +444,12 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                   if (widget.onRetry != null)
                     ElevatedButton.icon(
                       onPressed: widget.onRetry,
-                      icon: const Icon(Icons.refresh_rounded, size: 18),
+                      icon: const Icon(KtuberIcons.refresh, size: 18),
                       label: const Text('Thử lại'),
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: const Color(0xfff1f1f1),
-                        foregroundColor: const Color(0xff0f0f0f),
+                        backgroundColor: KtuberPalette.dark.actionBg,
+                        foregroundColor: KtuberPalette.dark.actionFg,
+                        side: BorderSide.none,
                       ),
                     ),
                 ],
@@ -380,11 +461,11 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
     );
   }
 
-  Widget _metadata() {
+  Widget _buildMetadataOverlay() {
     final item = widget.item;
     final channel = item.channelTitle?.trim() ?? '';
     final avatar = item.channelAvatarUrl?.trim() ?? '';
-    const fallback = Icon(Icons.person, color: Colors.white, size: 18);
+    const fallback = Icon(KtuberIcons.person, color: Colors.white, size: 18);
     return DefaultTextStyle(
       style: const TextStyle(
         color: Colors.white,
@@ -469,11 +550,18 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                           child: Container(
                             constraints: const BoxConstraints(minHeight: 28),
                             padding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 4,
+                              horizontal: 12,
+                              vertical: 5,
                             ),
                             decoration: BoxDecoration(
-                              color: const Color(0xfff1f1f1),
+                              color: widget.isSubscribed
+                                  ? KtuberPalette.dark.surfaceTonal.withValues(
+                                      alpha: 0.85,
+                                    )
+                                  : null,
+                              gradient: widget.isSubscribed
+                                  ? null
+                                  : KtuberPalette.dark.primaryActionGradient,
                               borderRadius: BorderRadius.circular(20),
                             ),
                             child: Center(
@@ -482,9 +570,11 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
                               child: Text(
                                 widget.isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
                                 textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Color(0xff0f0f0f),
-                                  shadows: [],
+                                style: TextStyle(
+                                  color: widget.isSubscribed
+                                      ? KtuberPalette.dark.inkPrimary
+                                      : KtuberPalette.dark.actionFg,
+                                  shadows: const [],
                                   fontWeight: FontWeight.w600,
                                   fontSize: 12,
                                 ),
@@ -535,7 +625,7 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
           Row(
             children: [
               const Icon(
-                Icons.music_note_rounded,
+                KtuberIcons.music,
                 color: Colors.white,
                 size: 16,
                 shadows: _shadow,
@@ -557,4 +647,24 @@ class _ShortsVideoCardState extends State<ShortsVideoCard>
       ),
     );
   }
+}
+
+class _ShortPill extends StatelessWidget {
+  const _ShortPill({required this.label});
+  final String label;
+
+  @override
+  Widget build(BuildContext context) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: Colors.black54,
+      borderRadius: BorderRadius.circular(16),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+      child: Text(
+        label,
+        style: const TextStyle(color: Colors.white, fontSize: 13),
+      ),
+    ),
+  );
 }

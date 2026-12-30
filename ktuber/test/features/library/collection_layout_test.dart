@@ -128,7 +128,14 @@ class _Subs extends StateNotifier<SubscriptionsState>
 }
 
 class _Trends extends StateNotifier<TrendingState> implements TrendingNotifier {
-  _Trends() : super(const TrendingState(pages: {TrendingTab.now: PagedResult(items: [video])}));
+  _Trends()
+    : super(
+        const TrendingState(
+          pages: {
+            TrendingTab.now: PagedResult(items: [video]),
+          },
+        ),
+      );
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -312,9 +319,7 @@ void main() {
       expect(t.takeException(), isNull);
     },
   );
-  testWidgets('EQ fits large text with both strength sliders', (
-    t,
-  ) async {
+  testWidgets('EQ fits large text with both strength sliders', (t) async {
     await mount(t, const EqualizerScreen());
     expect(t.takeException(), isNull);
     expect(find.byType(Slider), findsNWidgets(7));
@@ -324,7 +329,16 @@ void main() {
     t,
   ) async {
     await mount(t, const SettingsScreen());
-    await t.scrollUntilVisible(find.text('Xóa bộ nhớ đệm (Cache)'), 300);
+    await t.scrollUntilVisible(
+      find.text('Xóa bộ nhớ đệm (Cache)'),
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const ValueKey('settings-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     await t.ensureVisible(find.text('Xóa bộ nhớ đệm (Cache)'));
     await t.pumpAndSettle();
     expect(
@@ -352,14 +366,13 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Kênh tin tức'), findsWidgets);
   });
-  testWidgets(
-    'Trending labels the feed positions, separates categories',
-    (t) async {
-      await mount(t, const TrendingScreen(), width: 360);
-      expect(find.text('#1'), findsOneWidget);
-      expect(find.text('Trò chơi'), findsOneWidget);
-      expect(find.text('Phim ảnh'), findsOneWidget);
-      expect(t.takeException(), isNull);
-    },
-  );
+  testWidgets('Trending labels the feed positions, separates categories', (
+    t,
+  ) async {
+    await mount(t, const TrendingScreen(), width: 360);
+    expect(find.text('#1'), findsOneWidget);
+    expect(find.text('Trò chơi'), findsOneWidget);
+    expect(find.text('Phim ảnh'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
 }

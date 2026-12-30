@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-/// A tab tap and a horizontal swipe must fetch the same page.
 class DiscoveryTabs extends StatefulWidget {
   final ValueChanged<int> onSelected;
   final List<Widget> children;
@@ -21,11 +20,12 @@ class _DiscoveryTabsState extends State<DiscoveryTabs> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _controller?.removeListener(_change);
-    _controller = DefaultTabController.of(context)..addListener(_change);
+    _controller?.removeListener(_handleTabSelectionChange);
+    _controller = DefaultTabController.of(context)
+      ..addListener(_handleTabSelectionChange);
   }
 
-  void _change() {
+  void _handleTabSelectionChange() {
     final index = _controller!.index;
     if (index == _selected) return;
     _selected = index;
@@ -34,7 +34,7 @@ class _DiscoveryTabsState extends State<DiscoveryTabs> {
 
   @override
   void dispose() {
-    _controller?.removeListener(_change);
+    _controller?.removeListener(_handleTabSelectionChange);
     super.dispose();
   }
 

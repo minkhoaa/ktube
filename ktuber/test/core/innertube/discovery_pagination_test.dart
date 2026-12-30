@@ -1019,6 +1019,9 @@ void main() {
         var active = 0;
         var peak = 0;
         final client = clientWith((path, body) async {
+          if (path == 'subscribe' || path == 'unsubscribe') {
+            return {'success': true};
+          }
           if (path != 'browse') return 200;
           if (body['browseId'] == 'FEsubscriptions') {
             expect(authenticated, isTrue);

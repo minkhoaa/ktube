@@ -13,7 +13,6 @@ class ChannelEndpoint {
     String? description;
 
     try {
-      // Fallback metadata from channelMetadataRenderer (always present on WEB)
       final metaRenderer = json['metadata']?['channelMetadataRenderer'] as Map?;
       if (metaRenderer != null) {
         channelId = metaRenderer['externalId'] as String? ?? channelId;
@@ -24,7 +23,6 @@ class ChannelEndpoint {
         );
       }
 
-      // Legacy c4TabbedHeaderRenderer
       final c4 = json['header']?['c4TabbedHeaderRenderer'] as Map?;
       if (c4 != null) {
         channelId = (c4['channelId'] as String?)?.isNotEmpty == true
@@ -42,7 +40,6 @@ class ChannelEndpoint {
         description = _extractText(c4['description']) ?? description;
       }
 
-      // YouTube 2025/2026 pageHeaderRenderer -> pageHeaderViewModel
       final pageHeader = json['header']?['pageHeaderRenderer'] as Map?;
       final vm = pageHeader?['content']?['pageHeaderViewModel'] as Map?;
       if (vm != null) {
@@ -164,9 +161,7 @@ class ChannelEndpoint {
     }
     return header.copyWith(
       channelId: header.channelId.isEmpty ? id : header.channelId,
-      isSubscribed:
-          json['header']?['c4TabbedHeaderRenderer']?['subscribeButton']?['subscribeButtonRenderer']?['subscribed'] ==
-          true,
+      isSubscribed: _extractIsSubscribed(json),
       endpoints: endpoints,
       pages: pages,
       sorts: pages[ChannelTab.videos]?.chips,
@@ -175,6 +170,51 @@ class ChannelEndpoint {
       shortsVideos: pages[ChannelTab.shorts]?.videos,
       description: pages[ChannelTab.about]?.description,
     );
+  }
+
+  static bool _extractIsSubscribed(Json json) {
+    if (json['header']?['c4TabbedHeaderRenderer']?['subscribeButton']?['subscribeButtonRenderer']?['subscribed'] ==
+        true) {
+      return true;
+    }
+    final mutations =
+        json['frameworkUpdates']?['entityBatchUpdate']?['mutations'] as List?;
+    if (mutations != null) {
+      for (final mutation in mutations) {
+        if (mutation is! Map) continue;
+        final sub = mutation['payload']?['subscriptionStateEntity'];
+        if (sub is Map && sub['subscribed'] is bool) {
+          return sub['subscribed'] as bool;
+        }
+      }
+    }
+    bool found = false;
+    void visit(dynamic node) {
+      if (found) return;
+      if (node is List) {
+        for (final item in node) {
+          visit(item);
+        }
+      } else if (node is Map) {
+        final vm = node['subscribeButtonViewModel'];
+        if (vm is Map &&
+            (vm['subscribed'] == true || vm['isSubscribed'] == true)) {
+          found = true;
+          return;
+        }
+        final legacy = node['subscribeButtonRenderer'];
+        if (legacy is Map && legacy['subscribed'] == true) {
+          found = true;
+          return;
+        }
+        for (final value in node.values) {
+          visit(value);
+        }
+      }
+    }
+
+    visit(json['header']);
+    return found;
   }
 
   static String? _extractLastImageUrl(dynamic list) {

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/features/player/presentation/widgets/video_metadata_section.dart';
 import 'package:ktuber/features/player/presentation/widgets/action_buttons_bar.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 void main() {
   testWidgets('VideoMetadataSection displays title, channel, and action buttons', (tester) async {
@@ -43,7 +44,7 @@ void main() {
     await tester.tap(find.text('Đăng ký'));
     expect(subscribeTapped, isTrue);
 
-    await tester.tap(find.byIcon(Icons.thumb_up_outlined));
+    await tester.tap(find.byIcon(KtuberIcons.like));
     expect(likeTapped, isTrue);
   });
 
@@ -69,12 +70,12 @@ void main() {
     );
 
     expect(find.text('Chia sẻ'), findsOneWidget);
-    expect(find.text('Phát nền'), findsOneWidget);
+    expect(find.text('Chỉ âm thanh'), findsOneWidget);
 
     await tester.tap(find.text('Chia sẻ'));
     expect(shareTapped, isTrue);
 
-    await tester.tap(find.text('Phát nền'));
+    await tester.tap(find.text('Chỉ âm thanh'));
     expect(bgTapped, isTrue);
   });
 }

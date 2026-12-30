@@ -1,6 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/yt_theme.dart';
 
 class PageScroll extends StatelessWidget {
   const PageScroll({super.key, required this.onMore, required this.child});
@@ -46,16 +48,28 @@ class PageFooter extends StatelessWidget {
   final String? error;
 
   @override
-  Widget build(BuildContext context) => Center(
-    child: loading
-        ? const Padding(
-            padding: EdgeInsets.all(16),
-            child: CircularProgressIndicator(),
-          )
-        : TextButton.icon(
-            onPressed: onMore,
-            icon: Icon(error == null ? Icons.expand_more : Icons.refresh),
-            label: Text(error == null ? 'Tải thêm' : 'Thử lại'),
-          ),
-  );
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Center(
+      child: loading
+          ? Padding(
+              padding: const EdgeInsets.all(16),
+              child: SizedBox.square(
+                dimension: 24,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.5,
+                  color: p.actionBg,
+                ),
+              ),
+            )
+          : TextButton.icon(
+              onPressed: onMore,
+              icon: Icon(
+                error == null ? KtuberIcons.chevronDown : KtuberIcons.refresh,
+                size: 18,
+              ),
+              label: Text(error == null ? 'Tải thêm' : 'Thử lại'),
+            ),
+    );
+  }
 }

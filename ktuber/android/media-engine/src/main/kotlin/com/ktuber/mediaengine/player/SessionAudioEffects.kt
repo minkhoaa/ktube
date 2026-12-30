@@ -1,30 +1,35 @@
-@file:Suppress("DEPRECATION") // Virtualizer is still the per-session effect on older Android releases.
+@file:Suppress("DEPRECATION")
 
 package com.ktuber.mediaengine.player
 
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.Virtualizer
 
-/** Desired settings survive session changes, but DSP handles belong to one session only. */
 internal class SessionAudioEffects {
     private var gains = emptyList<Double>()
     private var bassStrength = 0
     private var surroundStrength = 0
+    private var loudnessGainMb = 0
     private var session = 0
     private var eq: Equalizer? = null
     private var bass: BassBoost? = null
     private var surround: Virtualizer? = null
+    private var loudness: LoudnessEnhancer? = null
     val hasEqualizer get() = eq != null
     val hasGains get() = gains.isNotEmpty()
-    val requested get() = hasGains || bassStrength > 0 || surroundStrength > 0
+    val hasLoudness get() = loudness != null
+    val hasPendingLoudness get() = loudnessGainMb > 0
+    val requested get() = hasGains || bassStrength > 0 || surroundStrength > 0 || loudnessGainMb > 0
 
-    fun configure(bands: List<Double>, bassBoost: Int, virtualizer: Int) {
+    fun configure(bands: List<Double>, bassBoost: Int, virtualizer: Int, loudnessMb: Int = 0) {
         gains = bands.map { if (it.isFinite()) it else 0.0 }
             .takeIf { values -> values.any { kotlin.math.abs(it) >= 0.01 } }.orEmpty()
         bassStrength = bassBoost.coerceIn(0, 1000)
         surroundStrength = virtualizer.coerceIn(0, 1000)
+        loudnessGainMb = loudnessMb.coerceIn(0, 1000)
     }
 
     fun bind(id: Int): Map<String, Any?> {
@@ -32,6 +37,7 @@ internal class SessionAudioEffects {
         val errors = mutableListOf<String>()
         var bassSupported: Boolean? = null
         var surroundSupported: Boolean? = null
+        var loudnessSupported: Boolean? = null
         if (id > 0 && requested) {
             session = id
             if (!hasGains) {
@@ -83,11 +89,26 @@ internal class SessionAudioEffects {
                     errors.add("Virtualizer")
                 }.isSuccess
             }
+            if (loudnessGainMb == 0) {
+                loudness?.dispose()
+                loudness = null
+            } else {
+                loudnessSupported = runCatching {
+                    val effect = loudness ?: LoudnessEnhancer(id).also { loudness = it }
+                    effect.setTargetGain(loudnessGainMb)
+                    check(effect.setEnabled(true) == AudioEffect.SUCCESS)
+                }.onFailure {
+                    loudness?.dispose()
+                    loudness = null
+                    errors.add("Loudness")
+                }.isSuccess
+            }
         }
         return mapOf(
             "applied" to (!requested || (id > 0 && errors.isEmpty())),
             "bassBoostSupported" to bassSupported,
             "virtualizerSupported" to surroundSupported,
+            "loudnessSupported" to loudnessSupported,
             "error" to errors.takeIf { it.isNotEmpty() }?.joinToString(),
         )
     }
@@ -101,9 +122,11 @@ internal class SessionAudioEffects {
         eq?.dispose()
         bass?.dispose()
         surround?.dispose()
+        loudness?.dispose()
         eq = null
         bass = null
         surround = null
+        loudness = null
         session = 0
     }
 }

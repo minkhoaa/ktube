@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
+import '../../../../core/theme/yt_theme.dart';
 
-/// One paint-only shimmer for the viewport; no timers per card, image requests,
-/// frame-by-frame widget rebuilds or per-frame offscreen shader masks.
 class FeedSkeleton extends StatefulWidget {
   const FeedSkeleton({super.key});
 
@@ -36,42 +35,63 @@ class _FeedSkeletonState extends State<FeedSkeleton>
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     return Semantics(
       container: true,
       label: 'Đang tải video',
       child: RepaintBoundary(
-        child: CustomPaint(size: Size.infinite, painter: _FeedPainter(_phase)),
+        child: CustomPaint(
+          size: Size.infinite,
+          painter: _FeedPainter(
+            _phase,
+            baseColor: p.shimmerBase,
+            highlightColor: p.shimmerHighlight,
+          ),
+        ),
       ),
     );
   }
 }
 
 class _FeedPainter extends CustomPainter {
-  _FeedPainter(this.phase) : super(repaint: phase);
+  _FeedPainter(
+    this.phase, {
+    required this.baseColor,
+    required this.highlightColor,
+  }) : super(repaint: phase);
 
   final Animation<double> phase;
+  final Color baseColor;
+  final Color highlightColor;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.isEmpty) return;
     final w = size.width;
-    final height = w * 9 / 16;
+    final thumbWidth = (w - 24).clamp(0.0, double.infinity);
+    final height = thumbWidth * 9 / 16;
     final x = (2 * phase.value - 1) * w;
     final brush = Paint()
-      ..shader = const LinearGradient(
-        colors: [Color(0xFF1C1C1C), Color(0xFF2A2A2A), Color(0xFF1C1C1C)],
+      ..shader = LinearGradient(
+        colors: [baseColor, highlightColor, baseColor],
       ).createShader(Rect.fromLTWH(x, 0, w, size.height));
     canvas.save();
     canvas.clipRect(Offset.zero & size);
-    for (double y = 0; y < size.height; y += height + 88) {
-      canvas.drawRect(Rect.fromLTWH(0, y, w, height), brush);
-      final line = y + height + 12;
-      canvas.drawCircle(Offset(30, line + 18), 18, brush);
+    for (double y = 6; y < size.height; y += height + 88) {
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(
+          Rect.fromLTWH(12, y, thumbWidth, height),
+          const Radius.circular(14),
+        ),
+        brush,
+      );
+      final line = y + height + 10;
+      canvas.drawCircle(Offset(32, line + 18), 18, brush);
       if (w <= 120) continue;
       for (final (i, factor) in const [1.0, .72, .45].indexed) {
         canvas.drawRRect(
           RRect.fromRectAndRadius(
-            Rect.fromLTWH(60, line + 20 * i, (w - 120) * factor, 12),
+            Rect.fromLTWH(62, line + 20 * i, (w - 120) * factor, 12),
             const Radius.circular(4),
           ),
           brush,
@@ -82,5 +102,8 @@ class _FeedPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_FeedPainter oldDelegate) => oldDelegate.phase != phase;
+  bool shouldRepaint(_FeedPainter oldDelegate) =>
+      oldDelegate.phase != phase ||
+      oldDelegate.baseColor != baseColor ||
+      oldDelegate.highlightColor != highlightColor;
 }

@@ -1,10 +1,5 @@
 package com.ktuber.mediaengine.extractor
 
-/**
- * Compact, zero-dependency RFC-8259 JSON parser & serializer.
- * Avoids Android `org.json` pitfalls (e.g. `optString` returning literal `"null"`,
- * JVM unit test stub errors, and imprecise 64-bit integer parsing).
- */
 internal sealed class JsonNode {
     fun asObjectOrNull(): JsonObject? = this as? JsonObject
     fun asArrayOrNull(): JsonArray? = this as? JsonArray
@@ -150,9 +145,9 @@ internal object MiniJson {
                 '\n' -> sb.append("\\n")
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
-                '<' -> sb.append("\\u003c") // Safe for inline HTML/JS embedding
-                '\u2028' -> sb.append("\\u2028") // Line separator breaks older JS string literals
-                '\u2029' -> sb.append("\\u2029") // Paragraph separator breaks older JS string literals
+                '<' -> sb.append("\\u003c")
+                '\u2028' -> sb.append("\\u2028")
+                '\u2029' -> sb.append("\\u2029")
                 else -> {
                     if (ch.code < 0x20) {
                         sb.append("\\u")
@@ -204,7 +199,7 @@ internal object MiniJson {
         }
 
         private fun parseObject(depth: Int): JsonObject {
-            pos++ // '{'
+            pos++
             skipWhitespace()
             if (pos < src.length && src[pos] == '}') {
                 pos++
@@ -221,7 +216,7 @@ internal object MiniJson {
                 if (pos >= src.length || src[pos] != ':') {
                     throw IllegalArgumentException("Expected ':' after key '$key' at index $pos")
                 }
-                pos++ // ':'
+                pos++
                 val value = parseValue(depth)
                 map[key] = value
                 skipWhitespace()
@@ -240,7 +235,7 @@ internal object MiniJson {
         }
 
         private fun parseArray(depth: Int): JsonArray {
-            pos++ // '['
+            pos++
             skipWhitespace()
             if (pos < src.length && src[pos] == ']') {
                 pos++
@@ -265,9 +260,8 @@ internal object MiniJson {
         }
 
         private fun parseString(): String {
-            pos++ // opening '"'
+            pos++
             val start = pos
-            // Fast path: scan for strings with no escape sequences.
             while (pos < src.length) {
                 val c = src[pos]
                 if (c == '"') {

@@ -262,7 +262,6 @@ void main() {
                     },
                   },
                 },
-                // Non-video playlist lockup should be skipped
                 {
                   'lockupViewModel': {
                     'contentId': 'PL_mix_skip',
@@ -274,7 +273,6 @@ void main() {
                     },
                   },
                 },
-                // Nested inside itemSectionRenderer + deduplication check
                 {
                   'itemSectionRenderer': {
                     'contents': [

@@ -1,4 +1,6 @@
 import 'dart:io';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -36,6 +38,35 @@ void main() {
     expect(restored.map((item) => item.channelId), ['UC_local']);
     expect(await JsonSubscriptionsStore().isSubscribed('UC_local'), isTrue);
   });
+
+  test(
+    'HTTP 200 rejection reports sync failure but keeps the local decision',
+    () async {
+      final store = _MemorySubscriptionsStore();
+      final client = InnertubeClient(
+        httpClient: MockClient(
+          (request) async => http.Response(
+            request.url.path.endsWith('/subscribe')
+                ? '{"success":false}'
+                : '{"responseContext":{"mainAppWebResponseContext":{"loggedOut":true}}}',
+            200,
+          ),
+        ),
+      )..setAuthCredentials(cookie: 'SID=A', sapisid: 'key');
+      addTearDown(client.dispose);
+      final ids = LocalSubscribedIdsNotifier(store: store, client: client);
+      addTearDown(ids.dispose);
+      await ids.ready;
+      for (final subscribed in [true, false]) {
+        await expectLater(
+          ids.toggleSubscribe(channel),
+          throwsA(isA<SubscriptionSyncException>()),
+        );
+        expect(await store.isSubscribed(channel.channelId), subscribed);
+        expect(ids.state.contains(channel.channelId), subscribed);
+      }
+    },
+  );
 
   test('toggleSubscribe adds and removes a local subscription', () async {
     final store = _MemorySubscriptionsStore();

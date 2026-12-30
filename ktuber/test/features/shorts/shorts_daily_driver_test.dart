@@ -75,12 +75,13 @@ class _Likes extends Fake implements LocalPlaylistsStore {
       ids.contains(videoId);
 
   @override
-  Future<void> toggleVideoInPlaylist(
+  Future<bool> toggleVideoInPlaylist(
     String playlistId,
     String videoId, {
     VideoItem? video,
   }) async {
     if (!ids.remove(videoId)) ids.add(videoId);
+    return ids.contains(videoId);
   }
 
   @override
@@ -298,11 +299,39 @@ void main() {
         'positionMs': 25000,
       });
 
-      // Comments opened on A must not move B, nor an unknown video.
       await shorts.seek('b', const Duration(seconds: 10));
       await shorts.seek('zzz', const Duration(seconds: 10));
       expect(backend.calling('seekTo'), hasLength(1));
     });
+
+    test(
+      'each promotion and cold fallback gets the selected speed, including 1x',
+      () async {
+        feed.pages[null] = PagedResult(
+          items: [
+            for (final id in ['a', 'b', 'c', 'd', 'e', 'f']) _s(id),
+          ],
+        );
+        backend.onActivatePreparedShort = (id) async => PlayVideoResult(
+          videoId: id,
+          preDecodedHit: id != 'f',
+          firstFrameRendered: true,
+          textureId: ['a', 'c', 'e'].contains(id) ? 202 : 303,
+        );
+        await shorts.activateAndLoad(isActive: true);
+        await shorts.setPlaybackSpeed(1.5);
+        for (var i = 1; i <= 5; i++) {
+          backend.calls.clear();
+          shorts.setIndex(i);
+          await tick();
+          expect(
+            backend.calling('setPlaybackRate').single.args['rate'],
+            i == 1 ? 1.5 : 1.0,
+          );
+          if (i == 1) await shorts.setPlaybackSpeed(1.0);
+        }
+      },
+    );
 
     test('a swipe makes timestamps from the previous Short stale', () async {
       feed.pages[null] = PagedResult(items: [_s('a'), _s('b')]);
@@ -341,6 +370,91 @@ void main() {
       }
     }
 
+    testWidgets('Shorts playback options toggle clean mode and auto-next', (t) async {
+      await mount(t, [_s('a'), _s('b')]);
+      await t.tap(find.byTooltip('Tùy chọn phát Shorts'));
+      await t.pumpAndSettle();
+      expect(find.text('Mở trong trình phát đầy đủ'), findsOneWidget);
+      await t.tap(find.text('Tự chuyển Short kế tiếp'));
+      await t.pumpAndSettle();
+      expect(backend.calling('setLooping').last.args['looping'], false);
+      await t.tap(find.text('Chế độ xem gọn'));
+      await t.pumpAndSettle();
+      expect(find.text('Hiện điều khiển'), findsOneWidget);
+      await t.tap(find.text('Hiện điều khiển'));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Tùy chọn phát Shorts'), findsOneWidget);
+      backend.emit('shorts', 'state', {'videoId': 'a', 'status': 'completed'});
+      await t.pumpAndSettle();
+      expect(container.read(shortsProvider).currentIndex, 1);
+      expect(t.widget<PageView>(find.byType(PageView)).controller?.page, 1);
+    });
+
+    for (final delay in [100, 400]) {
+      testWidgets('pause after ${delay}ms of loading removes the pill', (
+        t,
+      ) async {
+        backend.onActivatePreparedShort = (id) async =>
+            PlayVideoResult(videoId: id, playGeneration: 1);
+        await mount(t, [_s('a')]);
+        backend.emit('shorts', 'state', {
+          'videoId': 'a',
+          'status': 'loading',
+          'playGeneration': 1,
+        });
+        await t.pump();
+        await t.pump(Duration(milliseconds: delay));
+        expect(state.buffering, isTrue);
+        expect(
+          find.text('Đang tải…'),
+          delay > 350 ? findsOneWidget : findsNothing,
+        );
+        shorts.togglePlay();
+        expect(state.buffering, isFalse);
+        backend.emit('shorts', 'state', {
+          'status': 'idle',
+          'videoId': null,
+          'playGeneration': 2,
+        });
+        await t.pump();
+        await t.pump(const Duration(milliseconds: 500));
+        expect(state.isPlaying, isFalse);
+        expect(state.buffering, isFalse);
+        expect(find.text('Đang tải…'), findsNothing);
+      });
+    }
+
+    testWidgets('Shorts hold, buffering delay and scrub preview use the active slot', (t) async {
+      await mount(t, [_s('a')]);
+      backend.emit('shorts', 'state', {'videoId': 'a', 'status': 'loading'});
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 340));
+      expect(find.text('Đang tải…'), findsNothing);
+      await t.pump(const Duration(milliseconds: 15));
+      expect(find.text('Đang tải…'), findsOneWidget);
+      backend.emit('shorts', 'state', {'videoId': 'a', 'status': 'playing'});
+      backend.emit('shorts', 'progress', {'positionMs': 1000, 'durationMs': 20000});
+      await t.pump();
+      await t.pump();
+      expect(find.text('Đang tải…'), findsNothing);
+      final finger = await t.startGesture(const Offset(180, 250));
+      await t.pump(const Duration(milliseconds: 550));
+      await t.pump();
+      expect(find.text('2×'), findsOneWidget);
+      expect(backend.calling('setPlaybackRate').last.args, {'slot': 'shorts', 'rate': 2.0});
+      await finger.up();
+      await t.pump();
+      expect(backend.calling('setPlaybackRate').last.args['rate'], 1.0);
+      final bar = t.getRect(find.byKey(const ValueKey('shorts_scrubber')));
+      final scrub = await t.startGesture(bar.center);
+      await scrub.moveBy(Offset(bar.width * .25, 0));
+      await t.pump();
+      expect(find.text('0:15 / 0:20'), findsOneWidget);
+      await scrub.cancel();
+      await container.read(shortsProvider.notifier).setActive(false);
+      await t.pump();
+    });
+
     testWidgets('Like is persisted to liked_videos and toggles off again', (t) async {
       await mount(t, [_s('a', channel: 'UC1')]);
       await t.tap(find.bySemanticsLabel('Thích'));
@@ -358,7 +472,6 @@ void main() {
         t.widget<ShortsVideoCard>(find.byType(ShortsVideoCard)).item.isLiked,
         isTrue,
       );
-      // The explicit Like button toggles; only double-tap is like-only.
       await t.tap(find.bySemanticsLabel('Thích'));
       await t.pump();
       await t.pump();

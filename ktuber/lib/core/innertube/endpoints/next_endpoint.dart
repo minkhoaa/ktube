@@ -4,6 +4,19 @@ import '../models/watch_next_response.dart';
 import '../models/comment_thread.dart';
 
 class NextEndpoint {
+  static String? _explicitTarget(dynamic autoplay, String currentId) {
+    if (autoplay case {'autoplay': {'sets': List sets}}) {
+      for (final set in sets) {
+        if (set case {
+          'autoplayVideo': {'watchEndpoint': {'videoId': String id}},
+        } when WatchNextResponse.isWatchTarget(id, currentId)) {
+          return id;
+        }
+      }
+    }
+    return null;
+  }
+
   static WatchNextResponse parseWatchNextJson(
     Map<String, dynamic> json,
     String videoId,
@@ -19,9 +32,28 @@ class NextEndpoint {
     String? commentContinuationToken;
     int? commentCount;
     bool commentsDisabled = false;
-    final related = DiscoveryEndpoint.parse(
-      json['contents']?['twoColumnWatchNextResults']?['secondaryResults']?['secondaryResults']?['results'],
-    );
+    RemoteLikeStatus? likeStatus;
+    int? likeCount;
+    String? likeCountText;
+    bool? isSubscribed;
+    final watch = json['contents']?['twoColumnWatchNextResults'];
+    final explicitId = _explicitTarget(watch?['autoplay'], videoId);
+    final rows = watch?['secondaryResults']?['secondaryResults']?['results'];
+    final compact = DiscoveryEndpoint.compactAutoplay(
+      rows,
+    ).where((v) => WatchNextResponse.isWatchTarget(v.id, videoId)).toList();
+    final related = DiscoveryEndpoint.parse(rows);
+    final videos = related.videos;
+    final explicit = explicitId == null
+        ? null
+        : WatchNextResponse.resolveTarget(
+            explicitId,
+            videos.followedBy(compact),
+          );
+    final useExplicit = explicit != null && !explicit.isShort;
+    final target = useExplicit
+        ? explicit
+        : compact.where((v) => !v.isShort).firstOrNull;
 
     try {
       final results =
@@ -32,7 +64,6 @@ class NextEndpoint {
           if (item is! Map) continue;
           final map = Map<String, dynamic>.from(item);
 
-          // Primary Info
           if (map.containsKey('videoPrimaryInfoRenderer')) {
             final primary = Map<String, dynamic>.from(
               map['videoPrimaryInfoRenderer'] as Map,
@@ -48,13 +79,114 @@ class NextEndpoint {
               viewCount = _parseShortCount(viewsText);
             }
             publishDateText = _extractText(primary['dateText']);
+
+            final topButtons =
+                primary['videoActions']?['menuRenderer']?['topLevelButtons']
+                    as List?;
+            if (topButtons != null) {
+              for (final btn in topButtons) {
+                if (btn is! Map) continue;
+                final segVm = btn['segmentedLikeDislikeButtonViewModel'];
+                if (segVm is Map) {
+                  final likeVm =
+                      segVm['likeButtonViewModel']?['likeButtonViewModel']
+                          as Map?;
+                  final rawStatus =
+                      likeVm?['likeStatusEntity']?['likeStatus'] as String?;
+                  likeStatus ??= _parseLikeStatus(rawStatus);
+
+                  final likeToggle =
+                      likeVm?['toggleButtonViewModel']?['toggleButtonViewModel']
+                          as Map?;
+                  if (likeToggle != null) {
+                    if (likeToggle['isToggled'] == true) {
+                      likeStatus ??= RemoteLikeStatus.like;
+                    }
+                    final titleTxt = _extractText(
+                      likeToggle['defaultButtonViewModel']?['buttonViewModel']?['title'] ??
+                          likeToggle['toggledButtonViewModel']?['buttonViewModel']?['title'],
+                    );
+                    if (titleTxt != null && titleTxt.contains(RegExp(r'\d'))) {
+                      likeCountText ??= titleTxt.trim();
+                      likeCount ??= _parseShortCount(titleTxt);
+                    }
+                  }
+
+                  final dislikeToggle =
+                      segVm['dislikeButtonViewModel']?['dislikeButtonViewModel']?['toggleButtonViewModel']?['toggleButtonViewModel']
+                          as Map?;
+                  if (dislikeToggle?['isToggled'] == true) {
+                    likeStatus = RemoteLikeStatus.dislike;
+                  }
+                }
+
+                final segLegacy = btn['segmentedLikeDislikeButtonRenderer'];
+                if (segLegacy is Map) {
+                  final likeBtn =
+                      segLegacy['likeButton']?['toggleButtonRenderer'] as Map?;
+                  if (likeBtn != null) {
+                    if (likeBtn['isToggled'] == true) {
+                      likeStatus = RemoteLikeStatus.like;
+                    }
+                    final txt = _extractText(
+                      likeBtn['defaultText'] ?? likeBtn['toggledText'],
+                    );
+                    if (txt != null && txt.contains(RegExp(r'\d'))) {
+                      likeCountText ??= txt.trim();
+                      likeCount ??= _parseShortCount(txt);
+                    }
+                  }
+                  final dislikeBtn =
+                      segLegacy['dislikeButton']?['toggleButtonRenderer']
+                          as Map?;
+                  if (dislikeBtn?['isToggled'] == true) {
+                    likeStatus = RemoteLikeStatus.dislike;
+                  }
+                }
+
+                final toggle = btn['toggleButtonRenderer'];
+                if (toggle is Map) {
+                  final iconType =
+                      toggle['defaultIcon']?['iconType'] as String?;
+                  if (iconType == 'LIKE') {
+                    if (toggle['isToggled'] == true) {
+                      likeStatus = RemoteLikeStatus.like;
+                    }
+                    final txt = _extractText(
+                      toggle['defaultText'] ?? toggle['toggledText'],
+                    );
+                    if (txt != null && txt.contains(RegExp(r'\d'))) {
+                      likeCountText ??= txt.trim();
+                      likeCount ??= _parseShortCount(txt);
+                    }
+                  } else if (iconType == 'DISLIKE' &&
+                      toggle['isToggled'] == true) {
+                    likeStatus = RemoteLikeStatus.dislike;
+                  }
+                }
+              }
+            }
           }
 
-          // Secondary Info
           if (map.containsKey('videoSecondaryInfoRenderer')) {
             final secondary = Map<String, dynamic>.from(
               map['videoSecondaryInfoRenderer'] as Map,
             );
+            final subBtn = secondary['subscribeButton'] as Map?;
+            if (subBtn != null) {
+              final legacySub = subBtn['subscribeButtonRenderer'];
+              if (legacySub is Map && legacySub['subscribed'] is bool) {
+                isSubscribed = legacySub['subscribed'] as bool;
+              }
+              final vmSub = subBtn['subscribeButtonViewModel'];
+              if (vmSub is Map) {
+                if (vmSub['subscribed'] is bool) {
+                  isSubscribed ??= vmSub['subscribed'] as bool;
+                } else if (vmSub['isSubscribed'] is bool) {
+                  isSubscribed ??= vmSub['isSubscribed'] as bool;
+                }
+              }
+            }
             final owner = secondary['owner']?['videoOwnerRenderer'] as Map?;
             if (owner != null) {
               channelTitle = _extractText(owner['title']) ?? channelTitle;
@@ -81,7 +213,6 @@ class NextEndpoint {
             }
           }
 
-          // Comments Section
           if (map.containsKey('itemSectionRenderer')) {
             final itemSection = Map<String, dynamic>.from(
               map['itemSectionRenderer'] as Map,
@@ -113,7 +244,6 @@ class NextEndpoint {
               }
             }
 
-            // Extract continuation token
             final continuations = itemSection['continuations'] as List?;
             if (continuations != null &&
                 continuations.isNotEmpty &&
@@ -137,7 +267,6 @@ class NextEndpoint {
         }
       }
 
-      // Fallback: check engagementPanels for comment continuation token & count on WEB 2026
       if (commentContinuationToken == null || commentCount == null) {
         final panels = json['engagementPanels'] as List?;
         if (panels != null) {
@@ -219,7 +348,44 @@ class NextEndpoint {
           }
         }
         for (final key in node.keys) {
-          if (key != 'secondaryResults') visit(node[key]);
+          if (key != 'secondaryResults' && key != 'autoplay') visit(node[key]);
+        }
+      }
+    }
+
+    final mutations =
+        json['frameworkUpdates']?['entityBatchUpdate']?['mutations'] as List?;
+    if (mutations != null) {
+      for (final mutation in mutations) {
+        if (mutation is! Map) continue;
+        final payload = mutation['payload'];
+        if (payload is! Map) continue;
+        final likeEntity = payload['likeStatusEntity'];
+        if (likeEntity is Map) {
+          likeStatus ??= _parseLikeStatus(likeEntity['likeStatus'] as String?);
+        }
+        final likeCountEntity = payload['likeCountEntity'];
+        if (likeCountEntity is Map && likeCount == null) {
+          final numCount =
+              likeCountEntity['likeCountIfIndifferentNumber'] ??
+              likeCountEntity['likeCountIfLikedNumber'];
+          if (numCount is int) {
+            likeCount = numCount;
+          } else if (numCount is String) {
+            likeCount = int.tryParse(numCount);
+          }
+          final countStr = _extractText(
+            likeCountEntity['likeCountIfIndifferent'] ??
+                likeCountEntity['likeCountIfLiked'],
+          );
+          if (countStr != null && countStr.contains(RegExp(r'\d'))) {
+            likeCountText ??= countStr.trim();
+            likeCount ??= _parseShortCount(countStr);
+          }
+        }
+        final subEntity = payload['subscriptionStateEntity'];
+        if (subEntity is Map && subEntity['subscribed'] is bool) {
+          isSubscribed ??= subEntity['subscribed'] as bool;
         }
       }
     }
@@ -246,13 +412,31 @@ class NextEndpoint {
       subscriberCountText: subscriberCountText,
       viewCount: viewCount,
       publishDateText: publishDateText,
-      relatedVideos: related.videos,
+      autoplayVideoId: target?.id,
+      autoplayVideo: target,
+      autoplaySource: useExplicit
+          ? AutoplaySource.explicitSet
+          : target == null
+          ? null
+          : AutoplaySource.compactRenderer,
+      relatedVideos: videos,
       relatedContinuationToken: related.continuationToken,
       commentContinuationToken: commentContinuationToken,
       commentCount: commentCount,
       commentsDisabled: commentsDisabled,
+      likeStatus: likeStatus,
+      likeCount: likeCount,
+      likeCountText: likeCountText,
+      isSubscribed: isSubscribed,
     );
   }
+
+  static RemoteLikeStatus? _parseLikeStatus(String? raw) => switch (raw) {
+    'LIKE' => RemoteLikeStatus.like,
+    'DISLIKE' => RemoteLikeStatus.dislike,
+    'INDIFFERENT' => RemoteLikeStatus.indifferent,
+    _ => null,
+  };
 
   static int? _markerStart(Map marker) {
     final ms = int.tryParse(

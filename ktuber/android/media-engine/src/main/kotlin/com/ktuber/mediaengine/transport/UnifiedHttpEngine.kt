@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
@@ -35,18 +36,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.chromium.net.CronetEngine
 
-/**
- * Unified 3-tier HTTP engine shared across InnerTube API calls, PoToken requests,
- * and Media3 ExoPlayer DataSources:
- *  - Tier 1 (API 34+): Platform `android.net.http.HttpEngine` (HTTP/3 QUIC 0-RTT + Brotli)
- *  - Tier 2 (API 24-33): GMS `PlayServicesCronetProvider` / `CronetEngine` (HTTP/3 QUIC 0-RTT + Brotli)
- *  - Tier 3 (Fallback / Instant Cold-Start): `OkHttpClient` (HTTP/2 + transparent Gzip / optional Brotli)
- *
- * Heavy Tier 1 / Tier 2 initialization runs asynchronously on [ioExecutor] so constructing
- * [UnifiedHttpEngine] on the Main Thread never blocks cold start. Requests arriving during
- * the first milliseconds are served immediately by lightweight OkHttp and seamlessly upgrade
- * to `HttpEngine` / `CronetEngine` once async initialization completes.
- */
 class UnifiedHttpEngine internal constructor(
     context: Context,
     private val platformEngineFactory: (Context) -> Any?,
@@ -69,6 +58,9 @@ class UnifiedHttpEngine internal constructor(
     private val lifecycleLock = Any()
     private val initDoneLatch = CountDownLatch(1)
     private val prewarmRateLimiter = PrewarmRateLimiter(windowMs = PREWARM_DEDUP_WINDOW_MS)
+    private val activeNativeRequests = AtomicInteger(0)
+    @Volatile private var pendingPlatformShutdown: Any? = null
+    @Volatile private var pendingCronetShutdown: CronetEngine? = null
 
     private val ioExecutor: ExecutorService = Executors.newFixedThreadPool(
         IO_THREAD_POOL_SIZE,
@@ -88,7 +80,6 @@ class UnifiedHttpEngine internal constructor(
         }
     }
 
-    // Held as Any? so API 24-33 ART class verifiers do not eagerly load API 34 HttpEngine symbols.
     @Volatile
     private var platformEngine: Any? = null
 
@@ -97,6 +88,9 @@ class UnifiedHttpEngine internal constructor(
 
     @Volatile
     private var lazyOkHttpClient: OkHttpClient? = null
+
+    @Volatile
+    private var lazyStreamOkHttpClient: OkHttpClient? = null
 
     @Volatile
     private var currentTransport: String = TRANSPORT_OKHTTP_H2
@@ -175,8 +169,6 @@ class UnifiedHttpEngine internal constructor(
             }
 
             if (upgradedToQuic && !closed.get()) {
-                // Allow the newly upgraded HTTP/3 engine to prewarm sockets immediately,
-                // and proactively warm www.youtube.com so Video #1 hits a warm HTTP/3 QUIC socket.
                 prewarmRateLimiter.clear()
                 prewarmHost(DEFAULT_PREWARM_HOST)
             }
@@ -221,7 +213,141 @@ class UnifiedHttpEngine internal constructor(
         if (userAgent.isNotBlank()) {
             factory.setUserAgent(userAgent)
         }
-        return factory
+        return object : HttpDataSource.Factory {
+            @Volatile private var defaultProps: Map<String, String> = emptyMap()
+            override fun createDataSource(): HttpDataSource {
+                val props = defaultProps
+                if (props.isNotEmpty()) {
+                    factory.setDefaultRequestProperties(HashMap(props))
+                }
+                return AbortableOkHttpDataSource(factory.createDataSource() as OkHttpDataSource)
+            }
+            override fun setDefaultRequestProperties(
+                defaultRequestProperties: MutableMap<String, String>,
+            ): HttpDataSource.Factory {
+                defaultProps = if (defaultRequestProperties.isEmpty()) emptyMap() else HashMap(defaultRequestProperties)
+                factory.setDefaultRequestProperties(HashMap(defaultProps))
+                return this
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private class AbortableOkHttpDataSource(
+        private val delegate: OkHttpDataSource,
+    ) : HttpDataSource by delegate, DelegatingHttpDataSource {
+        override val delegateHttpDataSource: HttpDataSource
+            get() = delegate
+        private val abortLock = Any()
+        @Volatile private var aborted = false
+        @Volatile private var activeThread: Thread? = null
+        private var inflightOps = 0
+        private var closedForCurrentOp = false
+
+        override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
+            beginInflightOperation()
+            try {
+                if (aborted) {
+                    Thread.interrupted()
+                    throw java.io.InterruptedIOException("OkHttp DataSource aborted")
+                }
+                return delegate.open(dataSpec).also {
+                    if (aborted) {
+                        Thread.interrupted()
+                        runCatching { delegate.close() }
+                        throw java.io.InterruptedIOException("OkHttp DataSource aborted")
+                    }
+                }
+            } catch (t: Throwable) {
+                if (aborted) {
+                    Thread.interrupted()
+                    throw java.io.InterruptedIOException("OkHttp DataSource aborted").apply { initCause(t) }
+                }
+                throw t
+            } finally {
+                endInflightOperation()
+            }
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (aborted) {
+                Thread.interrupted()
+                throw java.io.InterruptedIOException("OkHttp DataSource aborted")
+            }
+            beginInflightOperation()
+            try {
+                if (aborted) {
+                    Thread.interrupted()
+                    throw java.io.InterruptedIOException("OkHttp DataSource aborted")
+                }
+                return delegate.read(buffer, offset, length)
+            } catch (t: Throwable) {
+                if (aborted) {
+                    Thread.interrupted()
+                    throw java.io.InterruptedIOException("OkHttp DataSource aborted").apply { initCause(t) }
+                }
+                throw t
+            } finally {
+                endInflightOperation()
+            }
+        }
+
+        override fun close() {
+            val threadToInterrupt: Thread?
+            val runCloseNow: Boolean
+            synchronized(abortLock) {
+                aborted = true
+                threadToInterrupt = activeThread
+                val isLoaderThread = threadToInterrupt == null || threadToInterrupt === Thread.currentThread()
+                runCloseNow = isLoaderThread && inflightOps == 0 && !closedForCurrentOp
+                if (runCloseNow) {
+                    closedForCurrentOp = true
+                }
+            }
+            if (threadToInterrupt != null && threadToInterrupt !== Thread.currentThread()) {
+                abortOkHttpResponse(delegate)
+                threadToInterrupt.interrupt()
+                return
+            }
+            if (runCloseNow) {
+                Thread.interrupted()
+                runCatching { delegate.close() }
+                synchronized(abortLock) {
+                    aborted = false
+                    closedForCurrentOp = false
+                }
+            } else {
+                abortOkHttpResponse(delegate)
+            }
+        }
+
+        private fun beginInflightOperation() {
+            synchronized(abortLock) {
+                if (aborted) {
+                    Thread.interrupted()
+                    throw java.io.InterruptedIOException("OkHttp DataSource aborted")
+                }
+                activeThread = Thread.currentThread()
+                inflightOps++
+                closedForCurrentOp = false
+            }
+        }
+
+        private fun endInflightOperation() {
+            synchronized(abortLock) {
+                inflightOps = (inflightOps - 1).coerceAtLeast(0)
+                if (inflightOps == 0) {
+                    activeThread = null
+                }
+            }
+        }
+
+        private fun abortOkHttpResponse(source: OkHttpDataSource) {
+            runCatching {
+                val respField = OkHttpDataSource::class.java.getDeclaredField("response").apply { isAccessible = true }
+                (respField.get(source) as? Response)?.close()
+            }
+        }
     }
 
     @OptIn(UnstableApi::class)
@@ -252,88 +378,276 @@ class UnifiedHttpEngine internal constructor(
         }
     }
 
+    @Throws(java.io.IOException::class)
+    fun <T> postStream(
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        shouldCancel: () -> Boolean = { false },
+        onCallCreated: ((() -> Unit) -> Unit)? = null,
+        onResponse: (statusCode: Int, inputStream: java.io.InputStream, abortCall: () -> Unit) -> T,
+    ): T {
+        if (shouldCancel()) throw java.io.InterruptedIOException("Streaming POST cancelled before start")
+        val contentType = headers.entries
+            .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+            ?.value
+            ?.toMediaTypeOrNull()
+            ?: "application/x-protobuf".toMediaType()
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .post(bodyBytes.toRequestBody(contentType))
+        for ((k, v) in headers) {
+            reqBuilder.header(k, v)
+        }
+        val call = getOrCreateStreamOkHttpClient().newCall(reqBuilder.build())
+        val abortCall: () -> Unit = { call.cancel() }
+        onCallCreated?.invoke(abortCall)
+        if (shouldCancel()) {
+            call.cancel()
+            throw java.io.InterruptedIOException("Streaming POST cancelled")
+        }
+        return call.execute().use { response ->
+            val stream = response.body?.byteStream() ?: java.io.ByteArrayInputStream(ByteArray(0))
+            onResponse(response.code, stream, abortCall)
+        }
+    }
+
+    suspend fun postBinary(
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        policy: TransportRequestPolicy = TransportRequestPolicy.DEFAULT_EXTRACTION,
+    ): HttpResult {
+        return executeWithPolicy(
+            method = "POST",
+            url = url,
+            headers = headers,
+            bodyBytes = bodyBytes,
+            policy = policy,
+        )
+    }
+
     suspend fun postJson(
         url: String,
         headers: Map<String, String>,
         body: String,
+    ): HttpResult = postJson(url, headers, body, TransportRequestPolicy.DEFAULT_EXTRACTION)
+
+    suspend fun postJson(
+        url: String,
+        headers: Map<String, String>,
+        body: String,
+        policy: TransportRequestPolicy,
     ): HttpResult {
-        ensureOpen()
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
         val effectiveHeaders = if (TransportUtils.hasHeader(headers, "Content-Type")) {
             headers
         } else {
             headers + ("Content-Type" to "application/json; charset=UTF-8")
         }
-
-        val engine = platformEngine
-        if (engine != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return PlatformHttpEngineBridge.executeRequest(
-                engineObj = engine,
-                executor = ioExecutor,
-                method = "POST",
-                url = url,
-                headers = effectiveHeaders,
-                bodyBytes = bodyBytes,
-            )
-        }
-
-        val cronet = cronetEngine
-        if (cronet != null) {
-            return GmsCronetBridge.executeRequest(
-                engine = cronet,
-                executor = ioExecutor,
-                method = "POST",
-                url = url,
-                headers = effectiveHeaders,
-                bodyBytes = bodyBytes,
-            )
-        }
-
-        return executeOkHttp(
-            client = getOrCreateOkHttpClient(),
+        return executeWithPolicy(
             method = "POST",
             url = url,
             headers = effectiveHeaders,
             bodyBytes = bodyBytes,
+            policy = policy,
         )
     }
 
     suspend fun get(
         url: String,
         headers: Map<String, String> = emptyMap(),
+    ): HttpResult = get(url, headers, TransportRequestPolicy.DEFAULT_EXTRACTION)
+
+    suspend fun get(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        policy: TransportRequestPolicy,
     ): HttpResult {
-        ensureOpen()
-        val engine = platformEngine
-        if (engine != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            return PlatformHttpEngineBridge.executeRequest(
-                engineObj = engine,
-                executor = ioExecutor,
-                method = "GET",
-                url = url,
-                headers = headers,
-                bodyBytes = null,
-            )
-        }
-
-        val cronet = cronetEngine
-        if (cronet != null) {
-            return GmsCronetBridge.executeRequest(
-                engine = cronet,
-                executor = ioExecutor,
-                method = "GET",
-                url = url,
-                headers = headers,
-                bodyBytes = null,
-            )
-        }
-
-        return executeOkHttp(
-            client = getOrCreateOkHttpClient(),
+        return executeWithPolicy(
             method = "GET",
             url = url,
             headers = headers,
             bodyBytes = null,
+            policy = policy,
         )
+    }
+
+    internal suspend fun executeWithPolicy(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray?,
+        policy: TransportRequestPolicy = TransportRequestPolicy.DEFAULT_EXTRACTION,
+    ): HttpResult {
+        ensureOpen()
+        val candidates = resolveTransportCandidates()
+        val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(policy.totalDeadlineMs)
+        val safeForFallback = policy.allowAlternateTransportFallback &&
+            policy.maxAlternateAttempts > 0 &&
+            policy.isMethodSafeForFallback(method)
+        val maxAttempts = if (safeForFallback) {
+            minOf(candidates.size, 1 + policy.maxAlternateAttempts)
+        } else {
+            1
+        }
+
+        val attempted = ArrayList<String>(maxAttempts)
+        var lastError: Throwable? = null
+
+        for (attemptIdx in 0 until maxAttempts) {
+            ensureOpen()
+            val candidate = candidates[attemptIdx]
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+            if (remainingMs <= 0L) {
+                val timeoutError = lastError ?: java.net.SocketTimeoutException(
+                    "HTTP request timed out after ${policy.totalDeadlineMs}ms",
+                )
+                throw enrichTransportError(timeoutError, attempted, candidate.name)
+            }
+            val attemptPolicy = policy.withRemainingDeadline(remainingMs)
+            attempted.add(candidate.name)
+
+            try {
+                val rawResult = executeOnCandidate(candidate, method, url, headers, bodyBytes, attemptPolicy)
+                val normalizedProtocol = TransportUtils.normalizeProtocol(rawResult.negotiatedProtocol)
+                return rawResult.copy(
+                    protocol = normalizedProtocol,
+                    negotiatedProtocol = normalizedProtocol,
+                    actualTransport = candidate.name,
+                    fallbackAttempted = attempted.size > 1,
+                    attemptedTransports = attempted.toList(),
+                    failureKind = TransportFailureKind.fromStatusCode(rawResult.statusCode),
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                lastError = t
+                val failureKind = TransportUtils.classifyFailure(t)
+                val hasNextAttempt = attemptIdx + 1 < maxAttempts
+                val remainingAfterFailureMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                val canFallback = hasNextAttempt &&
+                    safeForFallback &&
+                    failureKind.isTransientTransportFailure &&
+                    !closed.get() &&
+                    remainingAfterFailureMs > 0L
+
+                if (!canFallback) {
+                    throw enrichTransportError(t, attempted, candidate.name)
+                }
+                Log.w(
+                    TAG,
+                    "Transient $failureKind on ${candidate.name} for $method; attempting bounded fallback to ${candidates[attemptIdx + 1].name}",
+                )
+            }
+        }
+
+        throw enrichTransportError(
+            lastError ?: IOException("No available HTTP transports"),
+            attempted,
+            attempted.lastOrNull() ?: "unknown",
+        )
+    }
+
+    private sealed class TransportCandidate(val name: String) {
+        class Platform(val engine: Any) : TransportCandidate(TRANSPORT_HTTP_ENGINE_H3)
+        class Cronet(val engine: CronetEngine) : TransportCandidate(TRANSPORT_GMS_CRONET_H3)
+        object OkHttp : TransportCandidate(TRANSPORT_OKHTTP_H2)
+    }
+
+    private fun resolveTransportCandidates(): List<TransportCandidate> {
+        val candidates = ArrayList<TransportCandidate>(3)
+        val engine = platformEngine
+        if (engine != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            candidates.add(TransportCandidate.Platform(engine))
+        }
+        val cronet = cronetEngine
+        if (cronet != null) {
+            candidates.add(TransportCandidate.Cronet(cronet))
+        }
+        candidates.add(TransportCandidate.OkHttp)
+        return candidates
+    }
+
+    private suspend fun executeOnCandidate(
+        candidate: TransportCandidate,
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray?,
+        policy: TransportRequestPolicy,
+    ): HttpResult {
+        activeNativeRequests.incrementAndGet()
+        try {
+        return when (candidate) {
+            is TransportCandidate.Platform -> {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    throw TransportRequestException(
+                        failureKind = TransportFailureKind.CONNECT,
+                        message = "Platform HttpEngine unavailable on SDK ${Build.VERSION.SDK_INT}",
+                        transport = candidate.name,
+                    )
+                }
+                PlatformHttpEngineBridge.executeRequest(
+                    engineObj = candidate.engine,
+                    executor = ioExecutor,
+                    method = method,
+                    url = url,
+                    headers = headers,
+                    bodyBytes = bodyBytes,
+                    policy = policy,
+                    timeoutScheduler = prewarmTimeoutExecutor,
+                )
+            }
+            is TransportCandidate.Cronet -> {
+                GmsCronetBridge.executeRequest(
+                    engine = candidate.engine,
+                    executor = ioExecutor,
+                    method = method,
+                    url = url,
+                    headers = headers,
+                    bodyBytes = bodyBytes,
+                    policy = policy,
+                    timeoutScheduler = prewarmTimeoutExecutor,
+                )
+            }
+            TransportCandidate.OkHttp -> {
+                executeOkHttp(
+                    client = getOrCreateOkHttpClient(),
+                    method = method,
+                    url = url,
+                    headers = headers,
+                    bodyBytes = bodyBytes,
+                    policy = policy,
+                )
+            }
+        }
+        } finally {
+            if (activeNativeRequests.decrementAndGet() == 0 && closed.get()) {
+                tryFlushPendingEngineShutdowns()
+            }
+        }
+    }
+
+    private fun enrichTransportError(
+        error: Throwable,
+        attempted: List<String>,
+        lastTransport: String,
+    ): Throwable {
+        if (error is CancellationException) return error
+        val fallbackAttempted = attempted.size > 1
+        if (error is TransportRequestException) {
+            return TransportRequestException(
+                failureKind = error.failureKind,
+                message = error.message ?: "HTTP request failed",
+                cause = error.cause,
+                transport = if (error.transport == "unknown") lastTransport else error.transport,
+                httpStatusCode = error.httpStatusCode,
+                fallbackAttempted = fallbackAttempted,
+                attemptedTransports = attempted.toList(),
+            )
+        }
+        return error
     }
 
     internal fun resetPrewarmRateLimiter() = prewarmRateLimiter.clear()
@@ -349,8 +663,6 @@ class UnifiedHttpEngine internal constructor(
     fun prewarmDualSockets(host: String) {
         if (closed.get()) return
         val cleanHost = TransportUtils.sanitizeHost(host) ?: return
-        // Fire 2 lightweight probes concurrently to warm dual QUIC/TCP+TLS sockets (video + audio).
-        // If prewarmHost() already warmed socket #1 recently, still fire ?conn2 immediately.
         when (prewarmRateLimiter.planDual(cleanHost)) {
             PrewarmAction.DUAL -> {
                 firePrewarmUrl("https://$cleanHost/generate_204")
@@ -378,18 +690,44 @@ class UnifiedHttpEngine internal constructor(
             cronetEngine = null
             okHttpToClose = lazyOkHttpClient
             lazyOkHttpClient = null
+            lazyStreamOkHttpClient = null
+            pendingPlatformShutdown = platformToClose
+            pendingCronetShutdown = cronetToClose
         }
         prewarmRateLimiter.clear()
-
-        if (platformToClose != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            PlatformHttpEngineBridge.shutdown(platformToClose)
-        }
-        cronetToClose?.let { GmsCronetBridge.shutdown(it) }
         okHttpToClose?.let { shutdownOkHttp(it) }
+        tryFlushPendingEngineShutdowns()
         prewarmTimeoutExecutor.shutdownNow()
-        val dropped = ioExecutor.shutdownNow()
-        if (dropped.any { it === initTask }) {
-            initDoneLatch.countDown()
+        ioExecutor.shutdown()
+        if (initDoneLatch.count > 0L) {
+            val terminated = runCatching { ioExecutor.awaitTermination(50L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (terminated) initDoneLatch.countDown()
+        }
+    }
+
+    private fun tryFlushPendingEngineShutdowns() {
+        val platformToClose: Any?
+        val cronetToClose: CronetEngine?
+        synchronized(lifecycleLock) {
+            if (activeNativeRequests.get() > 0) return
+            platformToClose = pendingPlatformShutdown
+            cronetToClose = pendingCronetShutdown
+        }
+        if (platformToClose != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val ok = PlatformHttpEngineBridge.shutdown(platformToClose)
+            if (ok) {
+                synchronized(lifecycleLock) {
+                    if (pendingPlatformShutdown === platformToClose) pendingPlatformShutdown = null
+                }
+            }
+        }
+        if (cronetToClose != null) {
+            val ok = GmsCronetBridge.shutdown(cronetToClose)
+            if (ok) {
+                synchronized(lifecycleLock) {
+                    if (pendingCronetShutdown === cronetToClose) pendingCronetShutdown = null
+                }
+            }
         }
     }
 
@@ -407,6 +745,21 @@ class UnifiedHttpEngine internal constructor(
     private fun getOrCreateOkHttpClient(): OkHttpClient {
         return getOrCreateOkHttpClientOrNull()
             ?: throw IOException("UnifiedHttpEngine has been closed")
+    }
+
+    private fun getOrCreateStreamOkHttpClient(): OkHttpClient {
+        if (closed.get()) throw IOException("UnifiedHttpEngine has been closed")
+        lazyStreamOkHttpClient?.let { return it }
+        return synchronized(lifecycleLock) {
+            if (closed.get()) throw IOException("UnifiedHttpEngine has been closed")
+            lazyStreamOkHttpClient ?: (
+                lazyOkHttpClient ?: buildOkHttpClient().also { lazyOkHttpClient = it }
+                ).newBuilder()
+                .retryOnConnectionFailure(false)
+                .callTimeout(STREAM_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build()
+                .also { lazyStreamOkHttpClient = it }
+        }
     }
 
     private fun ensureOpen() {
@@ -440,7 +793,6 @@ class UnifiedHttpEngine internal constructor(
                     return@execute
                 }
                 val baseClient = getOrCreateOkHttpClientOrNull() ?: return@execute
-                // Shallow-clone shares ConnectionPool + Dispatcher while blocking captive-portal redirects.
                 val prewarmClient = baseClient.newBuilder()
                     .followRedirects(false)
                     .followSslRedirects(false)
@@ -453,8 +805,6 @@ class UnifiedHttpEngine internal constructor(
                         override fun onFailure(call: Call, e: IOException) = Unit
                         override fun onResponse(call: Call, response: Response) {
                             response.use { res ->
-                                // Drain small non-204 bodies (<= 4096 B) so OkHttp returns the socket
-                                // to ConnectionPool without letting captive portals stream unbounded HTML.
                                 val body = res.body ?: return
                                 val contentLength = body.contentLength()
                                 if (contentLength in 1L..PREWARM_MAX_BYTES.toLong()) {
@@ -493,15 +843,23 @@ class UnifiedHttpEngine internal constructor(
         }
     }
 
+    private class RedirectCounter {
+        private val count = AtomicInteger(0)
+        fun incrementAndGet(): Int = count.incrementAndGet()
+    }
+
     private suspend fun executeOkHttp(
         client: OkHttpClient,
         method: String,
         url: String,
         headers: Map<String, String>,
         bodyBytes: ByteArray?,
-    ): HttpResult {
+        policy: TransportRequestPolicy,
+    ): HttpResult = withRequestTimeout(policy.totalDeadlineMs) {
         val startedNanos = System.nanoTime()
-        val requestBuilder = Request.Builder().url(url)
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .tag(RedirectCounter::class.java, RedirectCounter())
 
         var contentTypeValue = "application/json; charset=UTF-8"
         for ((key, value) in headers) {
@@ -516,17 +874,48 @@ class UnifiedHttpEngine internal constructor(
             requestBuilder.header(key, value)
         }
 
-        if (method.equals("POST", ignoreCase = true)) {
-            val mediaType = contentTypeValue.toMediaTypeOrNull()
-                ?: "application/json; charset=UTF-8".toMediaType()
-            val payload = (bodyBytes ?: ByteArray(0)).toRequestBody(mediaType)
-            requestBuilder.post(payload)
-        } else {
-            requestBuilder.get()
+        when {
+            method.equals("POST", ignoreCase = true) -> {
+                val mediaType = contentTypeValue.toMediaTypeOrNull()
+                    ?: "application/json; charset=UTF-8".toMediaType()
+                val payload = (bodyBytes ?: ByteArray(0)).toRequestBody(mediaType)
+                requestBuilder.post(payload)
+            }
+            method.equals("HEAD", ignoreCase = true) -> requestBuilder.head()
+            else -> requestBuilder.get()
         }
 
-        val call = client.newCall(requestBuilder.build())
-        return suspendCancellableCoroutine { continuation ->
+        val clientBuilder = client.newBuilder()
+            .connectTimeout(policy.connectTimeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(policy.readTimeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(policy.writeTimeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(policy.totalDeadlineMs, TimeUnit.MILLISECONDS)
+            .followRedirects(policy.followRedirects)
+            .followSslRedirects(policy.followRedirects)
+            .retryOnConnectionFailure(policy.isMethodSafeForFallback(method))
+
+        if (policy.followRedirects) {
+            clientBuilder.addNetworkInterceptor { chain ->
+                val response = chain.proceed(chain.request())
+                if (response.isRedirect && response.header("Location") != null) {
+                    val count = chain.request().tag(RedirectCounter::class.java)?.incrementAndGet() ?: 1
+                    if (count > policy.maxRedirects) {
+                        response.close()
+                        throw TransportRequestException(
+                            failureKind = TransportFailureKind.REDIRECT_LIMIT,
+                            message = "Too many redirects (>${policy.maxRedirects}) for $url",
+                            transport = TRANSPORT_OKHTTP_H2,
+                        )
+                    }
+                }
+                response
+            }
+        }
+
+        val call = clientBuilder.build().newCall(requestBuilder.build())
+        call.timeout().timeout(policy.totalDeadlineMs, TimeUnit.MILLISECONDS)
+
+        suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation {
                 call.cancel()
             }
@@ -543,21 +932,90 @@ class UnifiedHttpEngine internal constructor(
                             response.use { res ->
                                 val elapsedMs = (System.nanoTime() - startedNanos) / 1_000_000L
                                 val responseHeaders = res.headers.toMultimap()
-                                val rawBytes = res.body?.bytes() ?: ByteArray(0)
-                                val decodedBytes = TransportUtils.maybeDecompressGzip(rawBytes, responseHeaders)
+                                val networkContentEncoding = res.networkResponse?.header("Content-Encoding")
+                                val responseContentEncoding = res.header("Content-Encoding")
+                                val transparentlyDecoded = responseContentEncoding == null &&
+                                    TransportUtils.isCompressedEncodingValue(networkContentEncoding)
+
+                                val rawContentLength = res.networkResponse?.header("Content-Length")?.toLongOrNull()
+                                    ?: if (!transparentlyDecoded) res.body?.contentLength() else null
+                                if (rawContentLength != null && rawContentLength > policy.maxResponseBytes.toLong()) {
+                                    call.cancel()
+                                    throw TransportRequestException(
+                                        failureKind = TransportFailureKind.RESPONSE_TOO_LARGE,
+                                        message = "OkHttp response Content-Length $rawContentLength exceeded ${policy.maxResponseBytes} bytes for $url",
+                                        transport = TRANSPORT_OKHTTP_H2,
+                                    )
+                                }
+
+                                val body = res.body
+                                val decodedBytes = if (body == null) {
+                                    ByteArray(0)
+                                } else if (transparentlyDecoded) {
+                                    body.byteStream().use { stream ->
+                                        TransportUtils.readStreamWithLimit(
+                                            input = stream,
+                                            maxBytes = policy.maxDecodedResponseBytes,
+                                            failureKind = TransportFailureKind.DECODED_RESPONSE_TOO_LARGE,
+                                            transport = TRANSPORT_OKHTTP_H2,
+                                            url = url,
+                                            isCancelled = { !continuation.isActive },
+                                        )
+                                    }
+                                } else {
+                                    val compressed = TransportUtils.hasCompressedContentEncoding(responseHeaders)
+                                    val readLimit = if (compressed) {
+                                        policy.maxResponseBytes
+                                    } else {
+                                        minOf(policy.maxResponseBytes, policy.maxDecodedResponseBytes)
+                                    }
+                                    val readFailureKind = if (!compressed && policy.maxDecodedResponseBytes < policy.maxResponseBytes) {
+                                        TransportFailureKind.DECODED_RESPONSE_TOO_LARGE
+                                    } else {
+                                        TransportFailureKind.RESPONSE_TOO_LARGE
+                                    }
+                                    val rawBytes = body.byteStream().use { stream ->
+                                        TransportUtils.readStreamWithLimit(
+                                            input = stream,
+                                            maxBytes = readLimit,
+                                            failureKind = readFailureKind,
+                                            transport = TRANSPORT_OKHTTP_H2,
+                                            url = url,
+                                            isCancelled = { !continuation.isActive },
+                                        )
+                                    }
+                                    TransportUtils.decodeBodyWithLimit(
+                                        bytes = rawBytes,
+                                        headers = responseHeaders,
+                                        maxDecodedBytes = policy.maxDecodedResponseBytes,
+                                        url = url,
+                                        transport = TRANSPORT_OKHTTP_H2,
+                                    )
+                                }
+
                                 if (continuation.isActive) {
+                                    val proto = TransportUtils.normalizeProtocol(res.protocol.toString())
                                     continuation.resume(
                                         HttpResult(
                                             statusCode = res.code,
                                             bodyBytes = decodedBytes,
-                                            protocol = TransportUtils.normalizeProtocol(res.protocol.toString()),
+                                            protocol = proto,
                                             elapsedMs = elapsedMs.coerceAtLeast(0L),
                                             headers = responseHeaders,
+                                            actualTransport = TRANSPORT_OKHTTP_H2,
+                                            negotiatedProtocol = proto,
+                                            failureKind = TransportFailureKind.fromStatusCode(res.code),
                                         ),
                                     )
                                 }
                             }
                         } catch (t: Throwable) {
+                            if (t is TransportRequestException &&
+                                (t.failureKind == TransportFailureKind.RESPONSE_TOO_LARGE ||
+                                    t.failureKind == TransportFailureKind.DECODED_RESPONSE_TOO_LARGE)
+                            ) {
+                                call.cancel()
+                            }
                             if (continuation.isActive) {
                                 continuation.resumeWithException(
                                     if (t is IOException) t else IOException("OkHttp response read failed", t),
@@ -576,6 +1034,7 @@ class UnifiedHttpEngine internal constructor(
         private const val PREWARM_DEDUP_WINDOW_MS = 10_000L
         private const val PREWARM_MAX_BYTES = 4096
         private const val PREWARM_TIMEOUT_MS = 3_000L
+        private const val STREAM_CALL_TIMEOUT_SECONDS = 20L
         internal const val DEFAULT_PREWARM_HOST = "www.youtube.com"
 
         const val TRANSPORT_HTTP_ENGINE_H3 = "http_engine_h3"
@@ -611,7 +1070,6 @@ class UnifiedHttpEngine internal constructor(
                 .writeTimeout(15, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
 
-            // Attach optional okhttp-brotli interceptor if present on classpath; otherwise OkHttp handles gzip.
             try {
                 val brotliClass = Class.forName("okhttp3.brotli.BrotliInterceptor")
                 val instance = brotliClass.getField("INSTANCE").get(null) as? Interceptor

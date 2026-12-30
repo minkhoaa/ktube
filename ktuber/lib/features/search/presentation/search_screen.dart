@@ -1,6 +1,13 @@
 import 'package:flutter/material.dart';
+import '../../../core/theme/ktuber_icons.dart';
+import '../../../core/player/pip_controller.dart';
+import '../../../core/navigation/deep_link_handler.dart';
+import '../../settings/providers/settings_provider.dart';
+import '../../../core/theme/ktuber_surfaces.dart';
+import '../../../core/theme/yt_theme.dart';
 import '../../../core/player/viewport_idle_prefetcher.dart';
 import '../../../core/innertube/models/search_result_item.dart';
+import '../../../core/theme/dock_snackbar.dart';
 import '../../feed/presentation/widgets/pagination.dart';
 import 'widgets/discovery_result_card.dart';
 import '../../history/presentation/confirm_clear_history.dart';
@@ -17,7 +24,6 @@ class SearchScreen extends ConsumerStatefulWidget {
   final String? initialQuery;
   const SearchScreen({super.key, this.initialQuery});
 
-  // Multiple tabs and Watch can each have a live Search route.
   static Widget session({String? initialQuery}) => ProviderScope(
     overrides: [searchProvider.overrideWith(SearchNotifier.new)],
     child: SearchScreen(initialQuery: initialQuery),
@@ -50,8 +56,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     super.dispose();
   }
 
-  // Focus alone can be Tab traversal. Only an explicit tap or an actual
-  // edit should replace results and cancel any pending search.
   void _handleSearchBarTap() {
     if (!ref.read(searchProvider).showSuggestions) {
       ref.read(searchProvider.notifier).enterEditingMode(_controller.text);
@@ -171,6 +175,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Widget _buildResultsBody(BuildContext context, SearchState searchState) {
+    final p = context.palette;
     if (searchState.isLoading) {
       return const _SearchSkeleton();
     }
@@ -182,27 +187,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(
-                Icons.error_outline,
-                color: Color(0xFFFF0033),
-                size: 48,
-              ),
+              Icon(KtuberIcons.error, color: p.danger, size: 48),
               const SizedBox(height: 12),
               Text(
                 'Lỗi tìm kiếm: ${searchState.error}',
                 textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white70),
+                style: TextStyle(color: p.inkSecondary),
               ),
               const SizedBox(height: 16),
-              ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFFFF0033),
-                  foregroundColor: Colors.white,
-                ),
+              KtuberPillButton(
+                label: 'Thử lại',
                 onPressed: () {
                   ref.read(searchProvider.notifier).retrySearch();
                 },
-                child: const Text('Thử lại'),
               ),
             ],
           ),
@@ -217,39 +214,32 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const Icon(
-                Icons.search_off_rounded,
-                color: Colors.white38,
-                size: 56,
-              ),
+              Icon(KtuberIcons.searchEmpty, color: p.inkSecondary, size: 52),
               const SizedBox(height: 12),
-              const Text(
+              Text(
                 'Không tìm thấy kết quả',
                 style: TextStyle(
-                  color: Colors.white,
+                  color: p.inkPrimary,
                   fontSize: 16,
                   fontWeight: FontWeight.w600,
                 ),
               ),
               const SizedBox(height: 6),
-              const Text(
+              Text(
                 'Hãy thử từ khóa khác hoặc điều chỉnh bộ lọc',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: Color(0xFFAAAAAA), fontSize: 13),
+                style: TextStyle(color: p.inkSecondary, fontSize: 13),
               ),
               if (searchState.filter.hasActiveFilters) ...[
                 const SizedBox(height: 16),
-                OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    side: const BorderSide(color: Colors.white30),
-                  ),
+                KtuberPillButton(
+                  label: 'Đặt lại bộ lọc',
+                  variant: KtuberPillStyle.tonal,
                   onPressed: () {
                     ref
                         .read(searchProvider.notifier)
                         .applyFilter(const SearchFilter());
                   },
-                  child: const Text('Đặt lại bộ lọc'),
                 ),
               ],
             ],
@@ -260,6 +250,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     final notifier = ref.read(searchProvider.notifier);
     return ViewportPrefetch(
+      eagerInitial: true,
       canPrefetch: () {
         final current = ref.read(searchProvider);
         return !current.showSuggestions &&
@@ -272,21 +263,18 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ? notifier.loadMore
             : null,
         child: RefreshIndicator(
-          color: const Color(0xFFFF0033),
-          backgroundColor: const Color(0xFF212121),
+          color: p.actionBg,
+          backgroundColor: p.surface,
           onRefresh: () async {
             final error = await ref
                 .read(searchProvider.notifier)
                 .refreshSearch();
             if (error != null && context.mounted) {
-              ScaffoldMessenger.of(context)
-                ..hideCurrentSnackBar()
-                ..showSnackBar(
-                  SnackBar(
-                    content: Text('Không thể làm mới kết quả: $error'),
-                    behavior: SnackBarBehavior.floating,
-                  ),
-                );
+              showDockAwareSnackBar(
+                context,
+                Text('Không thể làm mới kết quả: $error'),
+                replace: true,
+              );
             }
           },
           child: ListView.separated(
@@ -296,11 +284,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             itemCount:
                 searchState.results.length +
                 (searchState.continuationToken == null ? 0 : 1),
-            separatorBuilder: (context, index) => const Divider(
-              color: Color(0xFF0F0F0F),
-              height: 8,
-              thickness: 8,
-            ),
+            separatorBuilder: (context, index) => const SizedBox(height: 4),
             itemBuilder: (context, index) {
               if (index == searchState.results.length) {
                 return PageFooter(
@@ -311,14 +295,38 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               }
               final result = searchState.results[index];
               if (result.type != SearchResultType.video) {
-                return DiscoveryResultCard(item: result);
+                final short = result.type == SearchResultType.short
+                    ? result.video
+                    : null;
+                return DiscoveryResultCard(
+                  item: result,
+                  onOpenShort: short == null
+                      ? null
+                      : () {
+                          FocusScope.of(context).unfocus();
+                          if (ref.read(settingsProvider).hideShorts) {
+                            openWatch(context, ref, short);
+                          } else {
+                            ref
+                                .read(pipControllerProvider)
+                                .deepLinks
+                                .open(
+                                  YouTubeLink(
+                                    YouTubeLinkType.shorts,
+                                    short.id,
+                                    shortVideo: short,
+                                  ),
+                                );
+                          }
+                        },
+                );
               }
               final video = result.video!;
               return ViewportPrefetchVideo(
                 key: ValueKey(result.key),
                 video: video,
                 child: VideoCard(
-                  onHide: () => notifier.hide(result),
+                  onHide: (_) => notifier.hide(result),
                   video: video,
                   onPointerDown: () {
                     ref
@@ -340,8 +348,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
-    // Keep one result offset while the user edits a draft. Drop it on a
-    // new submission/filter, even when the response arrives in one frame.
+    final p = context.palette;
+    final brightness = Theme.of(context).brightness;
     ref.listen(searchProvider.select((s) => s.isLoading), (_, loading) {
       if (loading) _resultPosition = PageStorageBucket();
     });
@@ -359,18 +367,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         }
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF0F0F0F),
         appBar: AppBar(
-          backgroundColor: const Color(0xFF0F0F0F),
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          leadingWidth: 44,
+          leadingWidth: 48,
           centerTitle: false,
           toolbarHeight: (MediaQuery.textScalerOf(context).scale(15) * 1.6 + 12)
               .clamp(56.0, double.infinity),
           titleSpacing: 0,
           leading: IconButton(
-            icon: const Icon(Icons.arrow_back, color: Colors.white),
+            icon: Icon(KtuberIcons.back, color: p.inkPrimary),
             tooltip: 'Quay lại',
             onPressed: () {
               if (canCancelEditing) {
@@ -385,10 +389,21 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               right: searchState.showSuggestions ? 12 : 4,
             ),
             child: Container(
-              constraints: const BoxConstraints(minHeight: 38),
+              constraints: const BoxConstraints(minHeight: 40),
               decoration: BoxDecoration(
-                color: const Color(0xFF222222),
-                borderRadius: BorderRadius.circular(20),
+                color: brightness == Brightness.light
+                    ? p.surface
+                    : p.surfaceTonal,
+                borderRadius: BorderRadius.circular(999),
+                boxShadow: brightness == Brightness.light
+                    ? [
+                        BoxShadow(
+                          color: p.ambientShadow,
+                          blurRadius: 10,
+                          offset: const Offset(0, 2),
+                        ),
+                      ]
+                    : null,
               ),
               alignment: Alignment.center,
               child: ValueListenableBuilder<TextEditingValue>(
@@ -400,30 +415,31 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     autofocus: widget.initialQuery == null,
                     textInputAction: TextInputAction.search,
                     textAlignVertical: TextAlignVertical.center,
-                    style: const TextStyle(color: Colors.white, fontSize: 15),
-                    cursorColor: const Color(0xFFFF0033),
+                    style: TextStyle(color: p.inkPrimary, fontSize: 15),
+                    cursorColor: p.actionBg,
                     decoration: InputDecoration(
                       hintText: 'Tìm kiếm trên KTuber...',
-                      hintStyle: const TextStyle(
-                        color: Color(0xFFAAAAAA),
-                        fontSize: 15,
-                      ),
+                      hintStyle: TextStyle(color: p.inkSecondary, fontSize: 15),
                       border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      disabledBorder: InputBorder.none,
                       isDense: true,
-                      contentPadding: const EdgeInsets.only(left: 16, right: 8),
-                      suffixIconConstraints: const BoxConstraints(
-                        minWidth: 44,
-                        maxWidth: 44,
-                        minHeight: 44,
-                        maxHeight: 44,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 10,
+                      ),
+                      suffixIconConstraints: const BoxConstraints.tightFor(
+                        width: 48,
+                        height: 48,
                       ),
                       suffixIcon: value.text.isNotEmpty
                           ? IconButton(
                               key: const ValueKey('search_clear_button'),
-                              icon: const Icon(
-                                Icons.clear,
-                                color: Colors.white70,
-                                size: 20,
+                              icon: Icon(
+                                KtuberIcons.close,
+                                color: p.inkSecondary,
+                                size: 18,
                               ),
                               tooltip: 'Xóa',
                               padding: EdgeInsets.zero,
@@ -451,7 +467,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 icon: Stack(
                   clipBehavior: Clip.none,
                   children: [
-                    const Icon(Icons.tune, color: Colors.white),
+                    Icon(KtuberIcons.filter, color: p.inkPrimary),
                     if (searchState.filter.hasActiveFilters)
                       Positioned(
                         right: -2,
@@ -460,8 +476,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           key: const ValueKey('search_filter_active_dot'),
                           width: 8,
                           height: 8,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFFFF0033),
+                          decoration: BoxDecoration(
+                            color: p.actionBg,
                             shape: BoxShape.circle,
                           ),
                         ),
@@ -478,8 +494,6 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ? _buildSuggestionsBody(searchState)
               : LayoutBuilder(
                   builder: (context, bounds) {
-                    // During IME dismissal the available landscape height can
-                    // briefly fall below a single row. Keep results mounted.
                     final showRail =
                         bounds.maxHeight >=
                         72 + MediaQuery.textScalerOf(context).scale(14) * 1.6;
@@ -518,10 +532,24 @@ class _QuickFilters extends StatelessWidget {
   Widget build(BuildContext context) {
     final presets = {
       'Tất cả': const SearchFilter(),
-      'Video': current.copyWith(type: SearchContentType.video),
-      'Shorts': current.copyWith(type: SearchContentType.shorts),
-      'Kênh': current.copyWith(type: SearchContentType.channel),
+      'Video': current.copyWith(type: SearchContentType.video, liveOnly: false),
+      'Shorts': current.copyWith(
+        type: SearchContentType.shorts,
+        liveOnly: false,
+      ),
+      'Kênh': current.copyWith(
+        type: SearchContentType.channel,
+        liveOnly: false,
+      ),
       'Mới nhất': current.copyWith(sortBy: SearchSortBy.uploadDate),
+      'Playlist': current.copyWith(
+        type: SearchContentType.playlist,
+        liveOnly: false,
+      ),
+      'Trực tiếp': current.copyWith(
+        type: SearchContentType.video,
+        liveOnly: true,
+      ),
     };
 
     return SingleChildScrollView(
@@ -532,28 +560,33 @@ class _QuickFilters extends StatelessWidget {
           for (final preset in presets.entries)
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 8),
-              child: _chip(context, preset.key, preset.value),
+              child: _buildQuickFilterChip(context, preset.key, preset.value),
             ),
         ],
       ),
     );
   }
 
-  Widget _chip(BuildContext context, String label, SearchFilter preset) {
+  Widget _buildQuickFilterChip(
+    BuildContext context,
+    String label,
+    SearchFilter preset,
+  ) {
+    final p = context.palette;
     final selected = current.matchesFilter(preset);
     return ChoiceChip(
-      selected: selected,
       label: Text(label),
-      labelStyle: TextStyle(
-        fontSize: 14,
-        fontWeight: FontWeight.w500,
-        color: selected ? const Color(0xFF0F0F0F) : const Color(0xFFF1F1F1),
-      ),
+      selected: selected,
       showCheckmark: false,
+      backgroundColor: p.surface,
+      selectedColor: p.selectBg,
       side: BorderSide.none,
-      selectedColor: const Color(0xFFF1F1F1),
-      backgroundColor: const Color(0xFF272727),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+      shape: const StadiumBorder(),
+      labelStyle: TextStyle(
+        color: selected ? p.selectFg : p.inkPrimary,
+        fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+        fontSize: 13.5,
+      ),
       onSelected: (_) => onChanged(preset),
     );
   }
@@ -590,35 +623,45 @@ class _SearchSkeletonState extends State<_SearchSkeleton>
 
   @override
   Widget build(BuildContext context) {
-    const placeholder = Color(0xFF272727);
+    final p = context.palette;
+    final placeholder = p.shimmerBase;
     final cards = ListView.builder(
       physics: const NeverScrollableScrollPhysics(),
-      itemBuilder: (context, index) => const Column(
+      itemBuilder: (context, index) => Column(
         children: [
-          AspectRatio(
-            aspectRatio: 16 / 9,
-            child: ColoredBox(color: placeholder),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+            child: ClipRRect(
+              borderRadius: YtTheme.thumbRadius,
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: ColoredBox(color: placeholder),
+              ),
+            ),
           ),
           Padding(
-            padding: EdgeInsets.all(12),
+            padding: const EdgeInsets.all(12),
             child: Row(
               children: [
                 CircleAvatar(radius: 18, backgroundColor: placeholder),
-                SizedBox(width: 12),
+                const SizedBox(width: 12),
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       ColoredBox(
                         color: placeholder,
-                        child: SizedBox(height: 14, width: double.infinity),
+                        child: const SizedBox(
+                          height: 14,
+                          width: double.infinity,
+                        ),
                       ),
-                      SizedBox(height: 8),
+                      const SizedBox(height: 8),
                       FractionallySizedBox(
                         widthFactor: .6,
                         child: ColoredBox(
                           color: placeholder,
-                          child: SizedBox(height: 12),
+                          child: const SizedBox(height: 12),
                         ),
                       ),
                     ],
@@ -647,9 +690,9 @@ class _SearchSkeletonState extends State<_SearchSkeleton>
                   shaderCallback: (bounds) => LinearGradient(
                     begin: Alignment(x - .8, -.1),
                     end: Alignment(x + .8, .1),
-                    colors: const [
+                    colors: [
                       Colors.transparent,
-                      Color(0x17FFFFFF),
+                      p.shimmerHighlight,
                       Colors.transparent,
                     ],
                   ).createShader(bounds),

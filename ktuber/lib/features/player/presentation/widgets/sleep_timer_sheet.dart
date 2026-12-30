@@ -7,6 +7,7 @@ class SleepTimerSheet extends StatelessWidget {
   final String? remaining;
   final VoidCallback? onEndOfVideo;
   final bool endOfVideo;
+  final bool isLive;
   final ValueChanged<Duration?> onTimerSelected;
 
   const SleepTimerSheet({
@@ -15,6 +16,7 @@ class SleepTimerSheet extends StatelessWidget {
     this.remaining,
     this.onEndOfVideo,
     this.endOfVideo = false,
+    this.isLive = false,
     required this.onTimerSelected,
   });
 
@@ -33,7 +35,9 @@ class SleepTimerSheet extends StatelessWidget {
       title: 'Hẹn giờ đi ngủ (Sleep Timer)',
       subtitle: remaining,
       children: [
-        if (onEndOfVideo != null)
+        if (isLive)
+          const PlayerOption(label: 'Hẹn theo thời lượng cho video trực tiếp.')
+        else if (onEndOfVideo != null)
           PlayerOption(
             label: 'Hết video hiện tại',
             selected: endOfVideo,

@@ -14,10 +14,6 @@ import com.ktuber.mediaengine.potoken.PoTokenProvider
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 
-/**
- * Media3 `DataSource.Factory` wrapping an `HttpDataSource.Factory` with bounded GGC range chunking,
- * `&range=start-end&rn=N` URL rewriting, automatic `&pot=<poToken>` injection, and optional `POST x\0`.
- */
 @OptIn(UnstableApi::class)
 class YouTubeRangeDataSourceFactory(
     private val upstreamFactory: HttpDataSource.Factory,
@@ -27,6 +23,7 @@ class YouTubeRangeDataSourceFactory(
     private val usePostBody: Boolean = false,
     private val expectedVisitorData: String? = null,
     private val redirectCache: RedirectUrlCache = RedirectUrlCache(),
+    private val injectPoToken: Boolean = true,
 ) : DataSource.Factory {
     private val requestCounter = AtomicLong(0L)
 
@@ -40,6 +37,7 @@ class YouTubeRangeDataSourceFactory(
             usePostBody = usePostBody,
             expectedVisitorData = expectedVisitorData,
             redirectCache = redirectCache,
+            injectPoToken = injectPoToken,
         )
     }
 }
@@ -54,6 +52,7 @@ internal class YouTubeRangeDataSource(
     usePostBody: Boolean,
     expectedVisitorData: String? = null,
     redirectCache: RedirectUrlCache? = null,
+    injectPoToken: Boolean = true,
 ) : DataSource {
     private var baseDataSpec: DataSpec? = null
 
@@ -61,6 +60,10 @@ internal class YouTubeRangeDataSource(
         override fun open(spec: ChunkRequestSpec): Long {
             val template = baseDataSpec
             val chunkSpecBuilder = template?.buildUpon() ?: DataSpec.Builder()
+            val uriPositionOffset = if (template != null && template.uriPositionOffset != 0L &&
+                isOrdinaryHttpUri(template.uri)) {
+                template.uriPositionOffset
+            } else 0L
             val mappedMethod = when (spec.httpMethod) {
                 RangeChunkEngine.HTTP_METHOD_GET -> DataSpec.HTTP_METHOD_GET
                 RangeChunkEngine.HTTP_METHOD_POST -> DataSpec.HTTP_METHOD_POST
@@ -68,7 +71,7 @@ internal class YouTubeRangeDataSource(
             }
             val chunkSpec = chunkSpecBuilder
                 .setUri(Uri.parse(spec.url))
-                .setUriPositionOffset(0L)
+                .setUriPositionOffset(uriPositionOffset)
                 .setPosition(spec.position)
                 .setLength(if (spec.length == RangeChunkEngine.LENGTH_UNSET) C.LENGTH_UNSET.toLong() else spec.length)
                 .setHttpMethod(mappedMethod)
@@ -81,7 +84,9 @@ internal class YouTubeRangeDataSource(
                 if (res == C.LENGTH_UNSET.toLong()) RangeChunkEngine.LENGTH_UNSET else res
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 if (e.responseCode == 416) {
-                    throw RangeSatisfiabilityException("HTTP 416 Range Not Satisfiable", e)
+                    val total = e.headerFields.entries.firstOrNull { it.key.equals("Content-Range", true) }
+                        ?.value?.singleOrNull()?.trim()?.substringAfter("*/", "")?.toLongOrNull()
+                    throw RangeSatisfiabilityException("HTTP 416 Range Not Satisfiable", e, total)
                 }
                 throw e
             } catch (e: DataSourceException) {
@@ -114,10 +119,22 @@ internal class YouTubeRangeDataSource(
         initialChunkBytes = initialChunkBytes,
         subsequentChunkBytes = subsequentChunkBytes,
         usePostBody = usePostBody,
-        poTokenBundleSupplier = { poTokenProvider.getCachedToken() },
+        poTokenBundleSupplier = if (injectPoToken) ({ poTokenProvider.getCachedToken() }) else null,
         expectedVisitorData = expectedVisitorData,
         redirectCache = redirectCache,
+        injectPoToken = injectPoToken,
     )
+
+    private fun isOrdinaryHttpUri(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "https" && scheme != "http") return false
+        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
+        return host != "googlevideo.com" && !host.endsWith(".googlevideo.com") &&
+            host != "youtube.com" && !host.endsWith(".youtube.com") &&
+            host != "youtube-nocookie.com" && !host.endsWith(".youtube-nocookie.com") &&
+            host != "youtu.be" && !host.endsWith(".youtu.be") &&
+            host != "youtube.googleapis.com" && !host.endsWith(".youtube.googleapis.com")
+    }
 
     override fun addTransferListener(transferListener: TransferListener) {
         upstream.addTransferListener(transferListener)
@@ -139,15 +156,30 @@ internal class YouTubeRangeDataSource(
             httpBody = dataSpec.httpBody,
             headers = dataSpec.httpRequestHeaders,
         )
-        val result = engine.open(spec)
+        val result = try {
+            engine.open(spec)
+        } catch (e: RangeSatisfiabilityException) {
+            baseDataSpec = null
+            throw createOutOfRangeDataSourceException(e)
+        } catch (t: Throwable) {
+            baseDataSpec = null
+            throw t
+        }
         return if (result == RangeChunkEngine.LENGTH_UNSET) C.LENGTH_UNSET.toLong() else result
     }
 
     @Throws(IOException::class)
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        val n = engine.read(buffer, offset, length)
+        val n = try {
+            engine.read(buffer, offset, length)
+        } catch (e: RangeSatisfiabilityException) {
+            throw createOutOfRangeDataSourceException(e)
+        }
         return if (n == RangeChunkEngine.RESULT_END_OF_INPUT) C.RESULT_END_OF_INPUT else n
     }
+
+    private fun createOutOfRangeDataSourceException(cause: RangeSatisfiabilityException) =
+        DataSourceException(cause, PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
 
     override fun getUri(): Uri? {
         return engine.currentUrl?.let { Uri.parse(it) }

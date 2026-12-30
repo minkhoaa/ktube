@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
-
-const _primary = Color(0xFFF1F1F1);
-const _secondary = Color(0xFFAAAAAA);
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/yt_theme.dart';
 
 class SearchHistoryView extends StatelessWidget {
   final List<String> history;
@@ -21,19 +20,20 @@ class SearchHistoryView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     if (history.isEmpty) {
-      return const Center(
+      return Center(
         child: SingleChildScrollView(
-          padding: EdgeInsets.all(16),
+          padding: const EdgeInsets.all(16),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.history, size: 56, color: _secondary),
-              SizedBox(height: 12),
+              Icon(KtuberIcons.history, size: 52, color: p.inkSecondary),
+              const SizedBox(height: 12),
               Text(
                 'Chưa có lịch sử tìm kiếm',
                 textAlign: TextAlign.center,
-                style: TextStyle(color: _secondary, fontSize: 16),
+                style: TextStyle(color: p.inkSecondary, fontSize: 16),
               ),
             ],
           ),
@@ -51,10 +51,10 @@ class SearchHistoryView extends StatelessWidget {
               alignment: WrapAlignment.spaceBetween,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: [
-                const Text(
+                Text(
                   'Lịch sử tìm kiếm',
                   style: TextStyle(
-                    color: _secondary,
+                    color: p.inkSecondary,
                     fontSize: 14,
                     fontWeight: FontWeight.w600,
                   ),
@@ -62,7 +62,7 @@ class SearchHistoryView extends StatelessWidget {
                 TextButton(
                   onPressed: onClearAll,
                   style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFF3EA6FF),
+                    foregroundColor: p.inkSecondary,
                     minimumSize: const Size(48, 48),
                   ),
                   child: const Text(
@@ -103,32 +103,30 @@ class SearchSuggestionTile extends StatelessWidget {
   final VoidCallback? onDelete;
 
   Future<void> _confirmDelete(BuildContext context) async {
+    final p = context.palette;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         scrollable: true,
-        backgroundColor: const Color(0xFF212121),
-        title: const Text(
+        title: Text(
           'Xóa khỏi lịch sử?',
-          style: TextStyle(color: _primary, fontSize: 18),
+          style: TextStyle(color: p.inkPrimary, fontSize: 18),
         ),
         content: Text(
           text,
           maxLines: 3,
           overflow: TextOverflow.ellipsis,
-          style: const TextStyle(color: _secondary),
+          style: TextStyle(color: p.inkSecondary),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
-            child: const Text('Hủy', style: TextStyle(color: _primary)),
+            child: const Text('Hủy'),
           ),
           TextButton(
+            style: TextButton.styleFrom(foregroundColor: p.danger),
             onPressed: () => Navigator.pop(context, true),
-            child: const Text(
-              'Xóa',
-              style: TextStyle(color: Color(0xFF3EA6FF)),
-            ),
+            child: const Text('Xóa'),
           ),
         ],
       ),
@@ -136,7 +134,7 @@ class SearchSuggestionTile extends StatelessWidget {
     if (confirmed == true && context.mounted) onDelete?.call();
   }
 
-  TextSpan _label() {
+  TextSpan _buildHighlightedQuerySpan() {
     final typed = query.trim();
     if (typed.isEmpty) return TextSpan(text: text);
     final match = RegExp(
@@ -159,6 +157,7 @@ class SearchSuggestionTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final history = onDelete != null;
     return ListTile(
       contentPadding: const EdgeInsetsDirectional.only(start: 16, end: 4),
@@ -168,33 +167,39 @@ class SearchSuggestionTile extends StatelessWidget {
       minVerticalPadding: 0,
       titleAlignment: ListTileTitleAlignment.center,
       leading: Icon(
-        history ? Icons.history : Icons.search,
-        color: _secondary,
+        history ? KtuberIcons.history : KtuberIcons.search,
+        color: p.inkSecondary,
         size: 20,
       ),
       title: Text.rich(
-        _label(),
+        _buildHighlightedQuerySpan(),
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
-        style: const TextStyle(fontSize: 15, color: _primary),
+        style: TextStyle(fontSize: 15, color: p.inkPrimary),
       ),
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (history && query.trim().isEmpty)
+          if (history)
             SizedBox.square(
               dimension: 48,
               child: IconButton(
                 tooltip: 'Xóa khỏi lịch sử',
-                onPressed: () => _confirmDelete(context),
-                icon: const Icon(Icons.close, color: _secondary, size: 18),
+                onPressed: query.trim().isEmpty
+                    ? () => _confirmDelete(context)
+                    : onDelete,
+                icon: Icon(KtuberIcons.close, color: p.inkSecondary, size: 18),
               ),
             ),
           if (onInsert != null)
             SizedBox.square(
               dimension: 48,
               child: IconButton(
-                icon: const Icon(Icons.north_west, color: _secondary, size: 20),
+                icon: Icon(
+                  KtuberIcons.arrowUpLeft,
+                  color: p.inkSecondary,
+                  size: 18,
+                ),
                 tooltip: 'Điền vào ô tìm kiếm',
                 onPressed: onInsert,
               ),

@@ -1,5 +1,6 @@
 package com.ktuber.mediaengine.extractor
 
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -57,10 +58,8 @@ class ManifestCacheTest {
         }
         assertEquals(60, cache.size())
 
-        // Touch vid_0 so vid_1 becomes the least recently used entry.
         assertNotNull(cache.get("vid_0", PlaybackRole.WATCH))
 
-        // Insert 61st entry -> vid_1 should be evicted while vid_0 remains.
         cache.put("vid_60", PlaybackRole.WATCH, fakeManifest("vid_60", expiresAtMs = now + 600_000L))
         assertEquals(60, cache.size())
         assertNotNull(cache.get("vid_0", PlaybackRole.WATCH))
@@ -76,22 +75,36 @@ class ManifestCacheTest {
         cache.put("vid_ttl", PlaybackRole.WATCH, fakeManifest("vid_ttl", expiresAtMs = 200_000L, clientUsed = "WATCH_CLIENT"))
         cache.put("vid_ttl", PlaybackRole.SHORTS, fakeManifest("vid_ttl", expiresAtMs = 300_000L, clientUsed = "SHORTS_CLIENT"))
 
-        // Before 200_000: WATCH takes precedence in getAnyRole.
         assertEquals("WATCH_CLIENT", cache.getAnyRole("vid_ttl")?.clientUsed)
 
-        // At 199_999: still valid.
         now = 199_999L
         assertNotNull(cache.get("vid_ttl", PlaybackRole.WATCH))
 
-        // At 200_000: WATCH expires and is evicted; getAnyRole returns SHORTS.
         now = 200_000L
         assertNull(cache.get("vid_ttl", PlaybackRole.WATCH))
         assertEquals("SHORTS_CLIENT", cache.getAnyRole("vid_ttl")?.clientUsed)
 
-        // At 300_000: SHORTS also expires.
         now = 300_000L
         assertNull(cache.getAnyRole("vid_ttl"))
         assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun watchRejectionOnlyInvalidatesIdenticalLiveAliasForSameIntent() {
+        val cache = ManifestCache(clockMs = { 1_000L })
+        val rejected = fakeManifest("live", 90_000L).copy(broadcastLifecycle = BroadcastLifecycle.LIVE_ACTIVE)
+        val audio = rejected.copy(playbackIntent = PlaybackIntent.EXPLICIT_AUDIO_ONLY)
+        cache.put("live", PlaybackRole.LIVE, rejected)
+        cache.put("live", PlaybackRole.LIVE, audio)
+        cache.put("live", PlaybackRole.SHORTS, rejected)
+        cache.invalidate(rejected, PlaybackRole.WATCH)
+        assertNull(cache.get("live", PlaybackRole.LIVE))
+        assertSame(audio, cache.get("live", PlaybackRole.LIVE, audio.playbackIntent))
+        assertSame(rejected, cache.get("live", PlaybackRole.SHORTS))
+        val replacement = rejected.copy()
+        cache.put("live", PlaybackRole.LIVE, replacement)
+        cache.invalidate(rejected, PlaybackRole.WATCH)
+        assertSame(replacement, cache.get("live", PlaybackRole.LIVE))
     }
 
     @Test
@@ -133,7 +146,6 @@ class ManifestCacheTest {
                 }
             }
 
-            // Launch a separate SHORTS fetch for the same videoId; it must NOT coalesce with WATCH.
             val shortsCaller = async {
                 cache.getOrFetch(
                     videoId = "same_video",
@@ -231,7 +243,6 @@ class ManifestCacheTest {
         val allowWifiFinish = CompletableDeferred<Unit>()
 
         try {
-            // 1. Start Wi-Fi fetch (generation 0).
             val wifiFetch = async {
                 cache.getOrFetch(
                     videoId = "net_switch_vid",
@@ -247,10 +258,8 @@ class ManifestCacheTest {
 
             wifiStarted.await()
 
-            // 2. Network switches Wi-Fi -> 4G: clearCache() increments generation.
             cache.clear()
 
-            // 3. A new caller fills the cache on the new network.
             val cellularResult = cache.getOrFetch(
                 videoId = "net_switch_vid",
                 role = PlaybackRole.WATCH,
@@ -259,13 +268,57 @@ class ManifestCacheTest {
             ) {
                 fakeManifest("net_switch_vid", expiresAtMs = now + 600_000L, clientUsed = "FRESH_4G")
             }
-            // 4. The waiting caller must also receive the fresh URLs, even if Wi-Fi finishes last.
             allowWifiFinish.complete(Unit)
             assertSame(cellularResult, wifiFetch.await())
             assertEquals("FRESH_4G", cellularResult.clientUsed)
             assertEquals("FRESH_4G", cache.get("net_switch_vid", PlaybackRole.WATCH)?.clientUsed)
         } finally {
             flightScope.cancel()
+        }
+    }
+
+    @Test
+    fun disconnectedWifiWaitersRejoinCellularButCurrentNetworkErrorsAreNotRetried() = runBlocking {
+        val cache = ManifestCache(clockMs = { 10_000L })
+        val wifiStarted = CompletableDeferred<Unit>()
+        val wifi = CompletableDeferred<Unit>()
+        val requests = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val waiters = List(2) {
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    cache.getOrFetch("switch", PlaybackRole.WATCH, false, scope) {
+                        requests.incrementAndGet()
+                        wifiStarted.complete(Unit)
+                        wifi.await()
+                        throw InnerTubeException(
+                            "switch", "NETWORK_ERROR", "Wi-Fi disconnected", listOf("ANDROID"),
+                            cause = IOException("Connection reset"),
+                        )
+                    }
+                }
+            }
+            wifiStarted.await()
+            cache.clear()
+            val fresh = cache.getOrFetch("switch", PlaybackRole.WATCH, false, scope) {
+                fakeManifest("switch", 100_000L)
+            }
+            wifi.complete(Unit)
+            waiters.awaitAll().forEach { assertSame(fresh, it) }
+            assertEquals(1, requests.get())
+
+            val error = IOException("still offline")
+            val failure = runCatching {
+                cache.getOrFetch("switch", PlaybackRole.WATCH, true, scope) {
+                    requests.incrementAndGet()
+                    throw error
+                }
+            }.exceptionOrNull()
+            assertTrue(failure is IOException)
+            assertEquals(error.message, failure?.message)
+            assertEquals(2, requests.get())
+        } finally {
+            scope.cancel()
         }
     }
 
@@ -286,13 +339,11 @@ class ManifestCacheTest {
             }
             assertTrue(threw)
 
-            // Retry succeeds cleanly.
             val recovered = cache.getOrFetch("err_vid", PlaybackRole.WATCH, false, flightScope) {
                 fakeManifest("err_vid", expiresAtMs = now + 60_000L, clientUsed = "RECOVERED")
             }
             assertEquals("RECOVERED", recovered.clientUsed)
 
-            // forceRefresh replaces valid cached entry.
             val refreshed = cache.getOrFetch("err_vid", PlaybackRole.WATCH, true, flightScope) {
                 fakeManifest("err_vid", expiresAtMs = now + 60_000L, clientUsed = "REFRESHED")
             }
@@ -301,7 +352,6 @@ class ManifestCacheTest {
             flightScope.cancel()
         }
 
-        // Cancelled flightScope must fail immediately instead of hanging forever.
         var cancelled = false
         try {
             cache.getOrFetch("after_cancel", PlaybackRole.WATCH, false, flightScope) {
@@ -331,19 +381,100 @@ class ManifestCacheTest {
             }
             slowStarted.await()
 
-            // Concurrent forceRefresh completes immediately and caches NEW_FAST.
             val fresh = cache.getOrFetch("race_vid", PlaybackRole.WATCH, forceRefresh = true, flightScope = flightScope) {
                 fakeManifest("race_vid", expiresAtMs = now + 600_000L, clientUsed = "NEW_FAST")
             }
             assertEquals("NEW_FAST", fresh.clientUsed)
             assertEquals("NEW_FAST", cache.get("race_vid", PlaybackRole.WATCH)?.clientUsed)
 
-            // Now let the superseded slow fetch finish; it must NOT overwrite NEW_FAST in LRU!
             allowSlowFinish.complete(Unit)
             assertEquals("OLD_SLOW", slowFetch.await().clientUsed)
             assertEquals("NEW_FAST", cache.get("race_vid", PlaybackRole.WATCH)?.clientUsed)
         } finally {
             flightScope.cancel()
+        }
+    }
+
+    @Test
+    fun clearCancelsInFlightJobsImmediatelyAndRejoinsOnStaleHttpError() = runBlocking {
+        val now = 10_000L
+        val cache = ManifestCache(clockMs = { now })
+        val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val started = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Boolean>()
+        val attempts = AtomicInteger(0)
+
+        try {
+            val caller = async {
+                cache.getOrFetch("cancel_on_clear", PlaybackRole.WATCH, false, flightScope) {
+                    val attempt = attempts.incrementAndGet()
+                    if (attempt == 1) {
+                        started.complete(Unit)
+                        try {
+                            kotlinx.coroutines.awaitCancellation()
+                        } catch (ce: CancellationException) {
+                            cancelled.complete(true)
+                            throw ce
+                        }
+                    }
+                    fakeManifest("cancel_on_clear", expiresAtMs = now + 600_000L, clientUsed = "FRESH_AFTER_CLEAR")
+                }
+            }
+            started.await()
+            cache.clear()
+            assertTrue("clear() must cancel dead-network in-flight job immediately", cancelled.await())
+            val res = caller.await()
+            assertEquals("FRESH_AFTER_CLEAR", res.clientUsed)
+            assertEquals(2, attempts.get())
+        } finally {
+            flightScope.cancel()
+        }
+
+        val staleStarted = CompletableDeferred<Unit>()
+        val allowStaleFail = CompletableDeferred<Unit>()
+        val staleAttempts = AtomicInteger(0)
+        val staleScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val caller = async {
+                cache.getOrFetch("stale_parse_err", PlaybackRole.WATCH, false, staleScope) {
+                    if (staleAttempts.incrementAndGet() == 1) {
+                        staleStarted.complete(Unit)
+                        allowStaleFail.await()
+                        throw InnerTubeException("stale_parse_err", "PARSE_ERROR", "Captive portal HTML", listOf("VISIONOS"))
+                    }
+                    fakeManifest("stale_parse_err", expiresAtMs = now + 600_000L, clientUsed = "REJOINED")
+                }
+            }
+            staleStarted.await()
+            cache.clear()
+            allowStaleFail.complete(Unit)
+            assertEquals("REJOINED", caller.await().clientUsed)
+            assertEquals(2, staleAttempts.get())
+        } finally {
+            staleScope.cancel()
+        }
+    }
+
+    @Test
+    fun excludedClientsNeverReturnMatchingCachedManifestOnAttemptOrNetworkSwitch() = runBlocking {
+        val now = 10_000L
+        val cache = ManifestCache(clockMs = { now })
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val bad = fakeManifest("excl_vid", expiresAtMs = now + 600_000L, clientUsed = "VISIONOS_1_02")
+            cache.put("excl_vid", PlaybackRole.WATCH, bad)
+            val result = cache.getOrFetch(
+                videoId = "excl_vid",
+                role = PlaybackRole.WATCH,
+                forceRefresh = false,
+                flightScope = scope,
+                excludedClients = setOf("VISIONOS_1_02"),
+            ) {
+                fakeManifest("excl_vid", expiresAtMs = now + 600_000L, clientUsed = "IOS_PRODUCER_0_147_945")
+            }
+            assertEquals("IOS_PRODUCER_0_147_945", result.clientUsed)
+        } finally {
+            scope.cancel()
         }
     }
 }

@@ -10,11 +10,6 @@ import androidx.media3.exoplayer.source.MediaSource
 import com.ktuber.mediaengine.dash.InMemoryDashBuilder
 import com.ktuber.mediaengine.extractor.EngineStreamManifest
 
-/**
- * Priority-2 provider building an in-memory [androidx.media3.exoplayer.dash.manifest.DashManifest]
- * directly from `initRange` / `indexRange` (zero XML serialization/parsing) and feeding it
- * straight into Media3 [DashMediaSource.Factory].
- */
 @OptIn(UnstableApi::class)
 class InMemoryDashStreamSourceProvider(
     private val dashBuilder: InMemoryDashBuilder = InMemoryDashBuilder(),
@@ -45,8 +40,26 @@ class InMemoryDashStreamSourceProvider(
             .setMimeType(MimeTypes.APPLICATION_MPD)
             .build()
 
-        return DashMediaSource.Factory(dataSourceFactory)
+        return DashMediaSource.Factory(androidx.media3.exoplayer.dash.DefaultDashChunkSource.Factory(dataSourceFactory),
+            MediaUpstreams.plain(dataSourceFactory))
             .setLoadErrorHandlingPolicy(KtuberLoadErrorHandlingPolicy)
             .createMediaSource(dashManifest, mediaItem)
+    }
+
+    override fun resolveCandidates(
+        manifest: EngineStreamManifest,
+        dataSourceFactory: DataSource.Factory,
+    ): List<StreamSourceCandidate> {
+        if (!supports(manifest)) return emptyList()
+        return listOf(
+            StreamSourceCandidate(
+                id = "$providerName:${PresentationType.VOD_IN_MEMORY_DASH.name}",
+                providerName = providerName,
+                priority = priority,
+                presentationType = PresentationType.VOD_IN_MEMORY_DASH,
+                isLivePresentation = false,
+                createMediaSource = { createMediaSource(manifest, dataSourceFactory) },
+            ),
+        )
     }
 }

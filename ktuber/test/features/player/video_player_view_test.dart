@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import '../../core/player/queue_fixture.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -24,6 +25,7 @@ import 'package:ktuber/features/player/presentation/widgets/player_seek_bar.dart
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/settings/presentation/settings_screen.dart';
 import 'package:ktuber/features/playlist/providers/user_playlists_provider.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 const _track = CaptionTrack(
   languageCode: 'vi',
@@ -69,11 +71,11 @@ class _Comments implements InnertubeClient {
     return (pages[token] = Completer<List<CommentThread>>()).future.then((rows) => CommentsPageResult(threads: rows));
   }
 
-  void finish(String token) => pages[token]!.complete([
+  void finish(String token, {String? text}) => pages[token]!.complete([
     CommentThread(
       commentId: token,
       authorName: 'Author $token',
-      text: 'Comment $token',
+      text: text ?? 'Comment $token',
       publishedTimeText: '',
     ),
   ]);
@@ -100,6 +102,14 @@ class _Player extends StateNotifier<KtuberPlayerState>
           ],
         ),
       );
+  void setVideoSize(int width, int height) {
+    state = state.copyWith(videoWidth: width, videoHeight: height);
+  }
+
+  void waitForWatchNext() {
+    state = state.copyWith(clearWatchNextData: true);
+  }
+
   void setOffline({bool audioOnly = false}) {
     state = state.copyWith(isOffline: true, isAudioOnlyMode: audioOnly);
   }
@@ -117,7 +127,29 @@ class _Player extends StateNotifier<KtuberPlayerState>
   }
 
   int retries = 0;
+  int liveEdgeCalls = 0;
   final seeks = <Duration>[];
+
+  void setCapabilities({
+    required bool isSeekable,
+    required bool durationKnown,
+    String? resolvedLifecycle,
+    bool? isLive,
+    int? surfaceEpoch,
+  }) {
+    state = state.copyWith(
+      isSeekable: isSeekable,
+      durationKnown: durationKnown,
+      resolvedLifecycle: resolvedLifecycle,
+      isLive: isLive,
+      surfaceEpoch: surfaceEpoch,
+    );
+  }
+
+  @override
+  Future<void> seekToLiveEdge() async {
+    liveEdgeCalls++;
+  }
 
   void showVideo(
     VideoItem video, {
@@ -144,6 +176,15 @@ class _Player extends StateNotifier<KtuberPlayerState>
 
   @override
   Future<void> skipNext() => playVideo(_nextClip);
+
+  @override
+  void warmUpNextStandby({
+    bool fromControls = false,
+    bool fromEndWindow = false,
+  }) {}
+
+  @override
+  Future<bool> prefetchRelatedCandidates(List<VideoItem> videos) async => false;
 
   @override
   Future<void> playVideo(
@@ -300,7 +341,7 @@ void main() {
         'Video đề xuất tiếp theo']) {
       expect(find.text(text), findsNothing);
     }
-    expect(find.text('Phát nền'), findsOneWidget);
+    expect(find.text('Chỉ âm thanh'), findsOneWidget);
     expect(find.text('Hẹn giờ'), findsOneWidget);
     expect(find.byType(PlayerControlsOverlay), findsOneWidget);
   });
@@ -423,6 +464,54 @@ void main() {
     },
   );
 
+  testWidgets('vertical fullscreen requests portrait orientation', (t) async {
+    final orientations = <Object?>[];
+    final messenger = t.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemChrome.setPreferredOrientations') {
+        orientations.add(call.arguments);
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    await _watch(t, _Player()..setVideoSize(1080, 1920));
+    await t.tap(find.byTooltip('Toàn màn hình'));
+    await t.pumpAndSettle();
+    expect(orientations.last, ['DeviceOrientation.portraitUp']);
+  });
+
+  testWidgets('open comments waits for Watch metadata and then loads its token', (t) async {
+    final client = _Comments();
+    final player = _Player()..waitForWatchNext();
+    await _watch(t, player, client: client);
+    await t.tap(find.text('Bình luận'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 350));
+    expect(t.widget<CommentsBottomSheet>(find.byType(CommentsBottomSheet)).isLoading, isTrue);
+    expect(find.text('0 bình luận'), findsNothing);
+    player.showVideo(_clip);
+    await t.pump();
+    await t.pump();
+    expect(client.requests, [_clip.id]);
+    client.finish(_clip.id, text: 'Xem ở 0:12');
+    await t.pumpAndSettle();
+    expect(find.text('Author ${_clip.id}'), findsOneWidget);
+    final sheet = find.byType(CommentsBottomSheet);
+    final expanded = t.getSize(sheet).height;
+    final timestamp = t.widgetList<RichText>(find.descendant(
+      of: sheet, matching: find.byType(RichText),
+    )).expand((widget) => (widget.text as TextSpan).children ?? const <InlineSpan>[])
+      .whereType<TextSpan>().singleWhere((span) => span.text == '0:12');
+    (timestamp.recognizer! as TapGestureRecognizer).onTap!();
+    await t.pumpAndSettle();
+    expect(player.seeks, [const Duration(seconds: 12)]);
+    expect(t.getSize(sheet).height, lessThan(expanded / 2));
+    await t.tap(find.descendant(of: sheet, matching: find.text('Bình luận')));
+    await t.pumpAndSettle();
+    expect(t.getSize(sheet).height, expanded);
+    expect(find.text('Author ${_clip.id}'), findsOneWidget);
+  });
+
   testWidgets('fullscreen zoom switches texture fit and resets on exit', (
     t,
   ) async {
@@ -506,19 +595,19 @@ void main() {
         .videoIds
         .contains(_clip.id);
     await mount();
-    await t.tap(find.byIcon(Icons.thumb_up_outlined));
+    await t.tap(find.byIcon(KtuberIcons.like));
     await t.pumpAndSettle();
     expect(liked(), isTrue);
     await mount();
-    expect(find.byIcon(Icons.thumb_up_rounded), findsOneWidget);
-    await t.tap(find.byIcon(Icons.thumb_down_outlined));
+    expect(find.byIcon(KtuberIcons.likeActive), findsOneWidget);
+    await t.tap(find.byIcon(KtuberIcons.dislike));
     await t.pumpAndSettle();
     expect(liked(), isFalse);
-    expect(find.byIcon(Icons.thumb_down), findsOneWidget);
-    await t.tap(find.byIcon(Icons.thumb_up_outlined));
+    expect(find.byIcon(KtuberIcons.dislikeActive), findsOneWidget);
+    await t.tap(find.byIcon(KtuberIcons.like));
     await t.pumpAndSettle();
     expect(liked(), isTrue);
-    expect(find.byIcon(Icons.thumb_down), findsNothing);
+    expect(find.byIcon(KtuberIcons.dislikeActive), findsNothing);
   });
 
   testWidgets('only a non-fullscreen video accepts a short downward fling', (
@@ -530,7 +619,7 @@ void main() {
     await tester.fling(video, const Offset(0, 70), 1200);
     await tester.pumpAndSettle();
     expect(collapses, 1);
-    await tester.tap(find.byIcon(Icons.fullscreen_rounded));
+    await tester.tap(find.byIcon(KtuberIcons.fullscreen));
     await tester.pumpAndSettle();
     await tester.drag(video, const Offset(0, 150));
     await tester.pumpAndSettle();
@@ -579,6 +668,67 @@ void main() {
     },
   );
 
+  testWidgets('a delayed standby reply reveals video before the controls and details', (tester) async {
+    final player = _Player();
+    await _watch(tester, player);
+    player.showVideo(_nextClip, ready: false);
+    await tester.pump();
+    final poster = find.byKey(const ValueKey('video_poster_overlay'));
+    expect(poster, findsOneWidget);
+    expect(find.text(_nextClip.title), findsNothing);
+    player.setTelemetry({'videoId': _nextClip.id, 'preDecodedHit': true});
+    player.showVideo(_nextClip);
+    await tester.pump(const Duration(milliseconds: 16));
+    expect(poster, findsNothing);
+    expect(find.byType(Texture), findsOneWidget);
+    expect(find.byType(PlayerControlsOverlay), findsNothing);
+    expect(find.text(_nextClip.title), findsNothing);
+    await tester.pump();
+    expect(find.byType(PlayerControlsOverlay), findsOneWidget);
+    expect(find.text(_nextClip.title), findsOneWidget);
+  });
+
+  testWidgets('buffering standby delays chrome but never signals a frame', (tester) async {
+    final player = _Player();
+    await _watch(tester, player);
+    final container = ProviderScope.containerOf(tester.element(find.byType(VideoPlayerView)));
+    container.read(watchStandbyCandidatesProvider.notifier).state = (
+      ids: {'first', _nextClip.id},
+      expires: DateTime.now().add(const Duration(seconds: 5)),
+    );
+    player.showVideo(_nextClip, ready: false);
+    await tester.pump();
+    final poster = find.byKey(const ValueKey('video_poster_overlay'));
+    expect(poster, findsOneWidget);
+    expect(find.byType(PlayerControlsOverlay), findsNothing);
+    player.setTelemetry({'videoId': _nextClip.id, 'standbyBufferingHit': true});
+    player.showVideo(_nextClip);
+    await tester.pump(const Duration(milliseconds: 40));
+    expect(poster, findsNothing);
+    expect(find.byType(PlayerControlsOverlay), findsNothing);
+    await tester.pump();
+    expect(find.byType(PlayerControlsOverlay), findsOneWidget);
+
+    container.read(watchStandbyCandidatesProvider.notifier).state = (
+      ids: {_clip.id},
+      expires: DateTime.now().subtract(const Duration(seconds: 1)),
+    );
+    player.showVideo(_clip, ready: false);
+    await tester.pump();
+    expect(poster, findsOneWidget);
+    expect(find.byType(PlayerControlsOverlay), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 130));
+  });
+
+  testWidgets('a cold start keeps controls and shows details without waiting for video', (tester) async {
+    final player = _Player()..showVideo(_clip, ready: false);
+    await _watch(tester, player);
+    expect(find.byType(PlayerControlsOverlay), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 130));
+    expect(find.byKey(const ValueKey('video_poster_overlay')), findsOneWidget);
+    expect(find.text(_clip.title), findsOneWidget);
+  });
+
   testWidgets(
     'Watch reveals the first frame immediately and shows mid-playback buffering',
     (tester) async {
@@ -606,7 +756,7 @@ void main() {
       await tester.pump();
       expect(poster, findsNothing);
       expect(image, findsNothing);
-      expect(spinner, findsNothing);
+      expect(spinner, findsOneWidget);
       player.setBufferingAfterFrame(const Duration(seconds: 2));
       await tester.pump();
       expect(poster, findsNothing);
@@ -703,6 +853,160 @@ void main() {
   );
 
   testWidgets(
+    'W2.1/F2/L6: authoritative live lifecycle, live-edge button and seek gating',
+    (tester) async {
+      final player = _Player()..moveTo(480);
+      await _watch(tester, player);
+      final seekBar = find.byType(PlayerSeekBar, skipOffstage: false);
+
+      player.setCapabilities(
+        isSeekable: false,
+        durationKnown: false,
+        resolvedLifecycle: 'LIVE_ACTIVE',
+        isLive: true,
+      );
+      await tester.pump();
+      var bar = tester.widget<PlayerSeekBar>(seekBar);
+      expect(bar.isLive, isTrue);
+      expect(bar.isSeekable, isFalse);
+      expect(bar.durationKnown, isFalse);
+      for (var i = 0; i < 2; i++) {
+        await tester.tapAt(const Offset(376, 110));
+        await tester.pump(const Duration(milliseconds: 65));
+      }
+      expect(player.seeks, isEmpty);
+
+      player.setCapabilities(
+        isSeekable: true,
+        durationKnown: true,
+        resolvedLifecycle: 'LIVE_ARCHIVED',
+        isLive: false,
+      );
+      await tester.pump();
+      bar = tester.widget<PlayerSeekBar>(seekBar);
+      expect(bar.isLive, isFalse);
+      for (var i = 0; i < 2; i++) {
+        await tester.tapAt(const Offset(376, 110));
+        await tester.pump(const Duration(milliseconds: 65));
+      }
+      expect(player.seeks, isNotEmpty);
+
+      player.setCapabilities(
+        isSeekable: true,
+        durationKnown: true,
+        resolvedLifecycle: 'LIVE_ACTIVE',
+        isLive: true,
+      );
+      await tester.pump();
+      final seeksBefore = player.seeks.length;
+      await tester.tap(find.byKey(const ValueKey('live_status_badge')));
+      await tester.pump();
+      expect(player.liveEdgeCalls, 1);
+      expect(player.seeks.length, seeksBefore);
+    },
+  );
+
+  testWidgets(
+    'fullscreen live player shows title, hides autoplay, and toggles side live chat',
+    (tester) async {
+      final player = _Player();
+      final client = _Comments();
+      const liveVideo = VideoItem(
+        id: 'live1',
+        title: 'Chung kết trực tiếp',
+        author: 'Kênh Esports',
+        duration: 'LIVE',
+        thumbnailUrl: '',
+      );
+      player.showVideo(liveVideo, ready: true, chat: 'chat_token_1');
+      player.setCapabilities(
+        isSeekable: true,
+        durationKnown: true,
+        resolvedLifecycle: 'LIVE_ACTIVE',
+        isLive: true,
+      );
+
+      tester.view.physicalSize = const Size(800, 400);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playerProvider.overrideWith((ref) => player),
+            innertubeClientProvider.overrideWithValue(client),
+            playerFullscreenProvider.overrideWith((ref) => true),
+          ],
+          child: MaterialApp(
+            home: Scaffold(body: VideoPlayerView(onCollapse: () {})),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.text('Chung kết trực tiếp'), findsOneWidget);
+      expect(find.text('Kênh Esports'), findsOneWidget);
+      expect(find.byTooltip('Tắt tự động phát'), findsNothing);
+      expect(find.byKey(const ValueKey('fullscreen_live_chat_panel')), findsNothing);
+
+      await tester.tap(find.byKey(const ValueKey('player_live_chat_toggle')));
+      await tester.pump();
+      expect(
+        find.byKey(const ValueKey('fullscreen_live_chat_panel')),
+        findsOneWidget,
+      );
+      expect(find.text('Trò chuyện trực tiếp'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Đóng trò chuyện'));
+      await tester.pump();
+      expect(find.byKey(const ValueKey('fullscreen_live_chat_panel')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'portrait VOD swipe-up enters fullscreen and ambient bottom progress appears when faded',
+    (tester) async {
+      final player = _Player();
+      final container = ProviderContainer(
+        overrides: [playerProvider.overrideWith((ref) => player)],
+      );
+      addTearDown(container.dispose);
+
+      tester.view.physicalSize = const Size(360, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: MaterialApp(
+            home: Scaffold(body: VideoPlayerView(onCollapse: () {})),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      await tester.pump(const Duration(milliseconds: 3500));
+      await tester.pump(const Duration(milliseconds: 220));
+      expect(
+        find.byKey(const ValueKey('ambient_bottom_progress')),
+        findsOneWidget,
+      );
+
+      expect(container.read(playerFullscreenProvider), isFalse);
+      await tester.fling(
+        find.byType(PlayerControlsOverlay),
+        const Offset(0, -120),
+        900,
+      );
+      await tester.pump();
+      expect(container.read(playerFullscreenProvider), isTrue);
+    },
+  );
+
+  testWidgets(
     'watch player wires native PiP, default CC, isolated ticks and error retry',
     (tester) async {
       final player = _Player();
@@ -723,7 +1027,7 @@ void main() {
         ),
       );
       await tester.pump();
-      final cc = find.byIcon(Icons.closed_caption_outlined);
+      final cc = find.byIcon(KtuberIcons.captions);
       await tester.tap(cc);
       await tester.pump();
       expect(find.byKey(const ValueKey('cc_enabled')), findsOneWidget);
@@ -755,7 +1059,12 @@ void main() {
       await tester.pump();
       expect(find.byKey(const ValueKey('cc_enabled')), findsNothing);
       expect(find.text('Tiếng Việt'), findsNothing);
-      await tester.tap(find.byIcon(Icons.picture_in_picture_alt_rounded));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(PlayerControlsOverlay),
+          matching: find.byIcon(KtuberIcons.pip),
+        ),
+      );
       await tester.pump();
       expect(pip.dims, (1920, 1080));
       player.fail();

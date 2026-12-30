@@ -2,6 +2,11 @@ package com.ktuber.ktuber
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.app.PendingIntent
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
+import android.graphics.drawable.Icon
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,6 +18,8 @@ import android.net.ConnectivityManager
 import android.net.Uri
 import android.provider.Settings
 import kotlin.math.roundToInt
+import android.webkit.CookieManager
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.os.Build
 import android.os.Bundle
@@ -21,11 +28,14 @@ import android.util.Rational
 import androidx.annotation.OptIn
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.media3.common.util.UnstableApi
+import com.ktuber.mediaengine.host.EngineDeepLinks
 import com.ktuber.mediaengine.extractor.PlaybackRole
 import com.ktuber.mediaengine.player.KtuberEngineHolder
 import com.ktuber.mediaengine.player.KtuberMedia3Engine
 import com.ktuber.mediaengine.player.PlayVideoRequest
+import com.ktuber.mediaengine.player.WatchGesture
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -35,6 +45,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.cancelChildren
 
 @OptIn(UnstableApi::class)
 class MainActivity : FlutterActivity() {
@@ -43,6 +54,12 @@ class MainActivity : FlutterActivity() {
 
     private var playerPlugin: KtuberPlayerPlugin? = null
     private var systemChannel: MethodChannel? = null
+    private var authCookies: MethodChannel? = null
+
+    private fun detachCookieChannel() {
+        authCookies?.setMethodCallHandler(null)
+        authCookies = null
+    }
 
     @Volatile
     private var autoPipEnabled: Boolean = false
@@ -62,49 +79,97 @@ class MainActivity : FlutterActivity() {
     @Volatile
     private var sourceRectHint: Rect? = null
 
-    private var lastNotifiedPipMode: Boolean? = null
-    private var notificationPermissionRequested: Boolean = false
-    private var pendingDeepLink: String? = null
-    private var deepLinkReady = false
-
-    private fun deepLink(intent: Intent): String? = when (intent.action) {
-        Intent.ACTION_VIEW -> intent.dataString
-        Intent.ACTION_SEND -> if (intent.type == "text/plain") {
-            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-        } else null
-        else -> null
+    private val pipActionFilter get() = "$packageName.PIP_ACTION"
+    private var pipPrevious = false
+    private var pipNext = false
+    private var pipPlaying: Boolean? = null
+    private val pipReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action != pipActionFilter ||
+                Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPictureInPictureMode
+            ) return
+            val command = intent.getStringExtra("command")
+            if (command == "toggle" || command == "previous" && pipPrevious ||
+                command == "next" && pipNext
+            ) {
+                systemChannel?.invokeMethod("onPipAction", command)
+            }
+        }
     }
 
+    private var lastNotifiedPipMode: Boolean? = null
+    private var notificationPermissionRequested: Boolean = false
+    private var restoringActivity = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        pendingDeepLink = deepLink(intent)
+        restoringActivity = savedInstanceState != null
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.registerReceiver(
+                this, pipReceiver, IntentFilter(pipActionFilter), ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }
+    }
+
+    override fun onFlutterUiDisplayed() {
+        super.onFlutterUiDisplayed()
         maybeLaunchBenchmarkFromIntent(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        maybeLaunchBenchmarkFromIntent(intent)
-        deepLink(intent)?.let { link ->
-            if (deepLinkReady) systemChannel?.invokeMethod("onDeepLink", link)
-            else pendingDeepLink = link
+        if (flutterEngine?.renderer?.isDisplayingFlutterUi == true) {
+            maybeLaunchBenchmarkFromIntent(intent)
         }
+        val channel = systemChannel ?: return
+        val engine = flutterEngine ?: return
+        deepLinks.accept(engine, intent) { channel.invokeMethod("onDeepLink", it) }
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_UP) {
+            playerPlugin?.recordTouch(WatchGesture(event.downTime, event.eventTime))
+        }
+        return super.dispatchTouchEvent(event)
+    }
+
+    override fun onStop() {
+        playerPlugin?.setWatchForeground(false)
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!isChangingConfigurations && !inPip) {
+            KtuberEngineHolder.getOrNull()?.let { engine ->
+                if (!engine.isBackgroundPlaybackEnabled()) {
+                    engine.pause(KtuberMedia3Engine.SLOT_MAIN)
+                }
+            }
+        }
+        super.onStop()
     }
 
     override fun onResume() {
         super.onResume()
+        (flutterEngine?.plugins?.get(ConnectivityPlugin::class.java) as? ConnectivityPlugin)?.refresh()
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!isFinishing && !isDestroyed && !inPip) {
+            playerPlugin?.setWatchForeground(true)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
             !isInPictureInPictureMode &&
             lastNotifiedPipMode == true
         ) {
             notifyPipModeChanged(false)
         }
-        refreshAutoPipParams()
+        if (!isFinishing && !isDestroyed) {
+            refreshAutoPipParams()
+        }
     }
 
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) unregisterReceiver(pipReceiver)
         systemChannel?.setMethodCallHandler(null)
         systemChannel = null
+        detachCookieChannel()
         activityScope.cancel()
         super.onDestroy()
         playerPlugin = null
@@ -119,11 +184,13 @@ class MainActivity : FlutterActivity() {
     override fun shouldDestroyEngineWithHost(): Boolean = !KtuberDownloadService.hasDownloads
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        detachCookieChannel()
         playerPlugin?.onMainPlaybackChanged = null
         playerPlugin?.onRequestNotificationPermission = null
         systemChannel?.setMethodCallHandler(null)
+        systemChannel = null
+        activityScope.coroutineContext.cancelChildren()
         if (KtuberDownloadService.hasDownloads) {
-            // Dart owns the transfers. Keep its runtime alive if Android destroys the Activity.
             detachedDownloadEngine = flutterEngine
             KtuberDownloadService.onDownloadsIdle = {
                 android.os.Handler(mainLooper).post {
@@ -140,12 +207,33 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        detachCookieChannel()
+        authCookies = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "com.ktuber/auth_cookies").also {
+            it.setMethodCallHandler { call, result ->
+                if (call.method != "getYouTubeCookies") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                runCatching {
+                    readYouTubeCookies(CookieManager.getInstance()::getCookie)
+                }.fold(
+                    onSuccess = { headers -> result.success(headers) },
+                    onFailure = { result.error("read_failed", "Cookie store unavailable", null) },
+                )
+            }
+        }
         lastNotifiedPipMode = null
 
-        // Register native Media3 Flutter bridge plugin.
+        if (!flutterEngine.plugins.has(ConnectivityPlugin::class.java)) {
+            flutterEngine.plugins.add(ConnectivityPlugin())
+        }
+
         val plugin = (flutterEngine.plugins.get(KtuberPlayerPlugin::class.java) as? KtuberPlayerPlugin)
             ?: KtuberPlayerPlugin().also { flutterEngine.plugins.add(it) }
         plugin.onMainPlaybackChanged = { isPlaying, width, height ->
+            val prevPlaying = isMainVideoPlaying
+            val prevWidth = currentVideoWidth
+            val prevHeight = currentVideoHeight
             isMainVideoPlaying = isPlaying
             if (width < 0 || height < 0) {
                 hasNativeVideoSize = false
@@ -156,7 +244,9 @@ class MainActivity : FlutterActivity() {
                 currentVideoWidth = width
                 currentVideoHeight = height
             }
-            refreshAutoPipParams()
+            if (prevPlaying != isMainVideoPlaying || prevWidth != currentVideoWidth || prevHeight != currentVideoHeight) {
+                refreshAutoPipParams()
+            }
         }
         plugin.onRequestNotificationPermission = {
             requestNotificationPermissionIfNeeded(force = false)
@@ -177,6 +267,22 @@ class MainActivity : FlutterActivity() {
                                 putExtra(Intent.EXTRA_SUBJECT, call.argument<String>("subject"))
                             }
                             result.success(runCatching { startActivity(Intent.createChooser(send, null)) }.isSuccess)
+                        }
+                    }
+                    "openYouTubeVideo" -> {
+                        val id = call.arguments as? String
+                        if (id == null || !id.matches(Regex("[A-Za-z0-9_-]{11}"))) {
+                            result.success(false)
+                        } else {
+                            val uri = Uri.parse("https://www.youtube.com/watch?v=$id")
+                            val opened = runCatching {
+                                startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage("com.google.android.youtube"))
+                            }.isSuccess || runCatching {
+                                val chooser = Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), null)
+                                chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(componentName))
+                                startActivity(chooser)
+                            }.isSuccess
+                            result.success(opened)
                         }
                     }
                     "openUrl" -> {
@@ -218,9 +324,7 @@ class MainActivity : FlutterActivity() {
                         result.success(audio.getStreamVolume(stream).toDouble() / audio.getStreamMaxVolume(stream).coerceAtLeast(1))
                     }
                     "getInitialDeepLink" -> {
-                        deepLinkReady = true
-                        result.success(pendingDeepLink)
-                        pendingDeepLink = null
+                        result.success(deepLinks.initial(flutterEngine))
                     }
                     "isMeteredNetwork" -> result.success(
                         getSystemService(ConnectivityManager::class.java).isActiveNetworkMetered,
@@ -248,7 +352,10 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "setBackgroundPlaybackEnabled" -> {
-                        KtuberEngineHolder.getOrCreate(this).setBackgroundPlaybackEnabled(call.argument<Boolean>("enabled") == true)
+                        KtuberEngineHolder.getOrCreate(this).setBackgroundPlaybackEnabled(
+                            call.argument<Boolean>("enabled") == true,
+                            detachedRecovery = call.argument<Boolean>("detachedRecovery") == true,
+                        )
                         result.success(true)
                     }
                     "isPipSupported" -> {
@@ -263,8 +370,100 @@ class MainActivity : FlutterActivity() {
                         val force = call.argument<Boolean>("force") ?: false
                         result.success(requestNotificationPermissionIfNeeded(force = force))
                     }
+                    "getAppVersionInfo" -> {
+                        val info = runCatching {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.getPackageInfo(
+                                    packageName,
+                                    PackageManager.PackageInfoFlags.of(0),
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.getPackageInfo(packageName, 0)
+                            }
+                        }.getOrNull()
+                        val rawApkVersionCode = if (info == null) {
+                            1
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            info.longVersionCode.toInt()
+                        } else {
+                            @Suppress("DEPRECATION")
+                            info.versionCode
+                        }
+                        val metaBuildNumber = runCatching {
+                            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                packageManager.getApplicationInfo(
+                                    packageName,
+                                    PackageManager.ApplicationInfoFlags.of(PackageManager.GET_META_DATA.toLong()),
+                                )
+                            } else {
+                                @Suppress("DEPRECATION")
+                                packageManager.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+                            }
+                            appInfo.metaData?.getInt("com.ktuber.BUILD_NUMBER", 0) ?: 0
+                        }.getOrDefault(0)
+                        val logicalVersionCode = when {
+                            metaBuildNumber > 0 -> metaBuildNumber
+                            rawApkVersionCode >= 1000 -> rawApkVersionCode % 1000
+                            else -> rawApkVersionCode
+                        }
+                        result.success(
+                            mapOf(
+                                "versionName" to (info?.versionName ?: "1.0.0"),
+                                "versionCode" to logicalVersionCode,
+                                "apkVersionCode" to rawApkVersionCode,
+                                "supportedAbis" to Build.SUPPORTED_ABIS.toList(),
+                            ),
+                        )
+                    }
+                    "canInstallPackages" -> {
+                        val allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                            packageManager.canRequestPackageInstalls()
+                        result.success(allowed)
+                    }
+                    "openInstallUnknownAppsSettings" -> {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName"),
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            result.success(runCatching { startActivity(intent) }.isSuccess)
+                        } else {
+                            result.success(true)
+                        }
+                    }
+                    "installApk" -> {
+                        val path = call.argument<String>("path")?.trim().orEmpty()
+                        if (path.isEmpty()) {
+                            result.error("invalid", "Missing APK path", null)
+                        } else {
+                            activityScope.dispatchApkInstall(
+                                validate = { ApkInstallValidator.validate(applicationContext, path) },
+                                attached = { systemChannel === channel && !isFinishing && !isDestroyed },
+                                launchInstaller = { apkFile ->
+                                    val uri = FileProvider.getUriForFile(
+                                        this@MainActivity,
+                                        "$packageName.fileprovider",
+                                        apkFile,
+                                    )
+                                    startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                        setDataAndType(uri, "application/vnd.android.package-archive")
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    })
+                                },
+                                success = result::success,
+                                error = { code, message -> result.error(code, message, null) },
+                            )
+                        }
+                    }
                     else -> result.notImplemented()
                 }
+            }
+            deepLinks.accept(flutterEngine, intent, restoringActivity) {
+                channel.invokeMethod("onDeepLink", it)
             }
         }
     }
@@ -287,6 +486,15 @@ class MainActivity : FlutterActivity() {
     private fun notifyPipModeChanged(isInPictureInPictureMode: Boolean) {
         if (lastNotifiedPipMode == isInPictureInPictureMode) return
         lastNotifiedPipMode = isInPictureInPictureMode
+        if (isInPictureInPictureMode) {
+            playerPlugin?.setWatchForeground(false)
+        } else if (!lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+            KtuberEngineHolder.getOrNull()?.let { engine ->
+                if (!engine.isBackgroundPlaybackEnabled()) {
+                    engine.pause(KtuberMedia3Engine.SLOT_MAIN)
+                }
+            }
+        }
         runCatching {
             systemChannel?.invokeMethod(
                 "onPipModeChanged",
@@ -298,11 +506,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * Politely requests Android 13–16 runtime `POST_NOTIFICATIONS` permission at most once
-     * (unless [force] is explicitly requested) so Media3 lockscreen & background playback
-     * notification controls display cleanly on API 33+.
-     */
     private fun requestNotificationPermissionIfNeeded(force: Boolean): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
@@ -352,7 +555,6 @@ class MainActivity : FlutterActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        // Fallback for API 26-30 where setAutoEnterEnabled is unavailable.
         if (Build.VERSION.SDK_INT in Build.VERSION_CODES.O until Build.VERSION_CODES.S &&
             autoPipEnabled &&
             isMainVideoPlaying &&
@@ -401,6 +603,9 @@ class MainActivity : FlutterActivity() {
 
     private fun handleSetAutoPip(call: MethodCall, result: MethodChannel.Result) {
         call.argument<Boolean>("enabled")?.let { autoPipEnabled = it }
+        call.argument<Boolean>("previous")?.let { pipPrevious = it }
+        call.argument<Boolean>("next")?.let { pipNext = it }
+        call.argument<Boolean>("playing")?.let { pipPlaying = it }
         val argWidth = (call.argument<Number>("width"))?.toInt()?.takeIf { it > 0 }
         val argHeight = (call.argument<Number>("height"))?.toInt()?.takeIf { it > 0 }
         applyOptionalDartVideoSize(argWidth, argHeight)
@@ -409,12 +614,6 @@ class MainActivity : FlutterActivity() {
         result.success(true)
     }
 
-    /**
-     * Only overrides [currentVideoWidth]/[currentVideoHeight] from Dart arguments when both values
-     * are strictly positive AND either native Media3 has not yet reported real decoded dimensions
-     * or Dart passed explicit non-default aspect dimensions (so vertical 9:16 videos are never
-     * forced to 16:9).
-     */
     private fun applyOptionalDartVideoSize(width: Int?, height: Int?) {
         if (width == null || height == null || width <= 0 || height <= 0) return
         val isDefaultLandscapePlaceholder = width == 16 && height == 9
@@ -445,7 +644,18 @@ class MainActivity : FlutterActivity() {
         autoEnter: Boolean,
     ): PictureInPictureParams {
         val rational = clampPipAspectRatio(width, height)
+        val playing = pipPlaying ?: isMainVideoPlaying
+        val actions = listOf(
+            pipAction(1, "previous", android.R.drawable.ic_media_previous, "Trước", pipPrevious),
+            pipAction(
+                2, "toggle",
+                if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                if (playing) "Tạm dừng" else "Phát",
+            ),
+            pipAction(3, "next", android.R.drawable.ic_media_next, "Tiếp theo", pipNext),
+        )
         val builder = PictureInPictureParams.Builder()
+            .setActions(actions)
             .setAspectRatio(rational)
 
         if (rect != null && !rect.isEmpty) {
@@ -458,6 +668,23 @@ class MainActivity : FlutterActivity() {
         return builder.build()
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
+    private fun pipAction(
+        requestCode: Int,
+        command: String,
+        icon: Int,
+        label: String,
+        enabled: Boolean = true,
+    ): RemoteAction {
+        val intent = Intent(pipActionFilter).setPackage(packageName).putExtra("command", command)
+        val pending = PendingIntent.getBroadcast(
+            this, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        return RemoteAction(Icon.createWithResource(this, icon), label, label, pending).apply {
+            isEnabled = enabled
+        }
+    }
+
     private fun parseRect(map: Map<*, *>?): Rect? {
         if (map == null) return null
         val left = (map["left"] as? Number)?.toInt() ?: return null
@@ -468,10 +695,6 @@ class MainActivity : FlutterActivity() {
         return Rect(left, top, right, bottom)
     }
 
-    /**
-     * Clamps aspect ratio strictly inside Android's valid PiP bounds [0.42, 2.39] so vertical Shorts
-     * or ultra-wide videos never throw `IllegalArgumentException` on strict OEM float checks.
-     */
     private fun clampPipAspectRatio(width: Int, height: Int): Rational {
         val w = width.coerceAtLeast(1)
         val h = height.coerceAtLeast(1)
@@ -483,15 +706,9 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /**
-     * Automated CLI TTFF benchmark hook:
-     * `adb shell am start -n com.ktuber.ktuber/.MainActivity --es bench_video_id dQw4w9WgXcQ`
-     * Optional extras: `--es bench_role watch|shorts`, `--ei bench_quality 0`
-     */
     private fun maybeLaunchBenchmarkFromIntent(intent: Intent?) {
         val benchVideoId = intent?.getStringExtra(EXTRA_BENCH_VIDEO_ID)?.trim()
         if (benchVideoId.isNullOrEmpty()) return
-        // Consume extra so config changes don't re-trigger benchmark.
         intent.removeExtra(EXTRA_BENCH_VIDEO_ID)
         if (!BENCH_VIDEO_ID_REGEX.matches(benchVideoId)) {
             Log.w(BENCH_TAG, "Ignoring invalid bench_video_id intent extra")
@@ -514,8 +731,6 @@ class MainActivity : FlutterActivity() {
         activityScope.launch {
             runCatching {
                 val engine = KtuberEngineHolder.getOrCreate(applicationContext)
-                // Attach a real Flutter SurfaceProducer surface if available so MediaCodec video
-                // decoding and T6_FirstFrameRendered / KTUBER_TTFF fire even on cold CLI launches.
                 val textureId = playerPlugin?.ensureSlotSurface(slot)
                 if (textureId == null) {
                     engine.initializeSlot(slot)
@@ -542,6 +757,7 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
+        private val deepLinks = EngineDeepLinks<FlutterEngine>()
         private var detachedDownloadEngine: FlutterEngine? = null
         private const val TAG = "KtuberMainActivity"
         private const val SYSTEM_PLAYER_CHANNEL = "com.ktuber/system_player"

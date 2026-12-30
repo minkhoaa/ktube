@@ -37,7 +37,10 @@ class QueueFixture {
   Map<String, dynamic> get lastPlay =>
       backend.calls.lastWhere((call) => call.method == 'playVideo').args;
 
-  QueueFixture({bool renderWatchFrame = true}) {
+  QueueFixture({
+    bool renderWatchFrame = true,
+    List<Override> overrides = const [],
+  }) {
     backend.renderWatchFrameOnPlay = renderWatchFrame;
     final service = KtuberPlayerService(backend: backend);
     final client = _Client();
@@ -45,6 +48,7 @@ class QueueFixture {
       overrides: [
         playerServiceProvider.overrideWithValue(service),
         innertubeClientProvider.overrideWithValue(client),
+        ...overrides,
       ],
     );
     addTearDown(service.dispose);
@@ -55,5 +59,7 @@ class QueueFixture {
   void status(String status) =>
       backend.emit('main', 'state', {'status': status});
   void progress(int ms) =>
-      backend.emit('main', 'progress', {'positionMs': ms, 'durationMs': 60000});
+      backend.emit('main', 'progress', {
+        'positionMs': ms, 'durationMs': 60000, 'confirmedPositionMs': ms,
+      });
 }

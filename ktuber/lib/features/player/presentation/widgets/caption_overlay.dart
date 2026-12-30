@@ -4,14 +4,18 @@ import '../../../../core/innertube/models/caption_track.dart';
 class CaptionOverlay extends StatelessWidget {
   final bool controlsVisible;
   final double captionFontScale;
+  final double captionBgOpacity;
   final Duration position;
   final List<CaptionLine> lines;
+  final List<CaptionLine> secondaryLines;
   const CaptionOverlay({
     super.key,
     this.controlsVisible = true,
     this.captionFontScale = 1,
+    this.captionBgOpacity = .75,
     required this.position,
     required this.lines,
+    this.secondaryLines = const [],
   });
 
   CaptionLine? activeLine(Duration position) =>
@@ -20,10 +24,9 @@ class CaptionOverlay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final line = activeLine(position);
-    if (line == null) return const SizedBox.shrink();
+    final secondary = findActiveCaption(secondaryLines, position);
+    if (line == null && secondary == null) return const SizedBox.shrink();
     final insets = MediaQuery.paddingOf(context);
-    // Keep the full cue within the space between transport and the
-    // timer/seek row. Restore the normal caption size as controls fade.
     final timer = MediaQuery.textScalerOf(context).scale(12) * 1.15;
     return IgnorePointer(
       child: AnimatedPadding(
@@ -33,7 +36,7 @@ class CaptionOverlay extends StatelessWidget {
           16 + insets.left,
           0,
           16 + insets.right,
-          (controlsVisible ? 40 + timer : 12) + insets.bottom,
+          (controlsVisible ? 56 + timer : 12) + insets.bottom,
         ),
         child: Align(
           alignment: Alignment.bottomCenter,
@@ -48,18 +51,34 @@ class CaptionOverlay extends StatelessWidget {
                     vertical: 2,
                   ),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.75),
+                    color: Colors.black.withValues(alpha: captionBgOpacity),
                     borderRadius: BorderRadius.circular(4),
                   ),
-                  child: Text(
-                    line.text,
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 15 * captionFontScale,
-                      height: 1.2,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (line != null)
+                        Text(
+                          line.text,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 15 * captionFontScale,
+                            height: 1.2,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      if (secondary != null)
+                        Text(
+                          secondary.text,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            color: Colors.white.withValues(alpha: .85),
+                            fontSize: 13 * captionFontScale,
+                            height: 1.2,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
               ),

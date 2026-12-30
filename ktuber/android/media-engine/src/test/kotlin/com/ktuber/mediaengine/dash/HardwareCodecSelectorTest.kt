@@ -116,9 +116,8 @@ class HardwareCodecSelectorTest {
         val best1080 = selector.pickBestStreamForHeight(streams, 1080, flagshipProfile)
         assertEquals(248, best1080?.itag)
 
-        // Fat H.264 1080p duplicate should be dropped when HW VP9/AV1 cover 1080p.
         val rankedAll = selector.selectAndRankVideoStreams(streams, targetHeight = 0, profile = flagshipProfile)
-        assertFalse(rankedAll.any { it.itag == 137 })
+        assertTrue(rankedAll.indexOfFirst { it.itag == 137 } > rankedAll.indexOfFirst { it.itag == 248 })
     }
 
     @Test
@@ -231,10 +230,8 @@ class HardwareCodecSelectorTest {
         assertEquals(1080, HardwareCodecSelector.effectiveResolutionTier(portraitStreams[3]))
         assertTrue(HardwareCodecSelector.isPortrait(portraitStreams[3]))
 
-        // Picking 720p portrait MUST return 720x1280 (itag 247), not 360x640!
         assertEquals(247, selector.pickBestStreamForHeight(portraitStreams, 720, flagshipProfile)?.itag)
 
-        // 1080x1920 portrait is 1080p (not 4K), so Auto ranks VP9 (248) ahead of AV1 (399).
         val rankedAuto = selector.selectAndRankVideoStreams(portraitStreams, targetHeight = 0, profile = flagshipProfile)
         assertEquals(248, rankedAuto.first().itag)
     }
@@ -261,7 +258,6 @@ class HardwareCodecSelectorTest {
             selector.preferredVideoMimeTypesForStreams(vp9Only4k, targetHeight = 2160, profile = flagshipProfile).toList(),
         )
 
-        // When AV1 ALSO provides 2160p, HW AV1 remains first for 4K.
         val both4k = vp9Only4k + makeVideoStream(401, 2160, "video/mp4", "av01.0.12M.08")
         assertEquals(
             listOf(MimeTypes.VIDEO_AV1, MimeTypes.VIDEO_VP9, MimeTypes.VIDEO_H264),
@@ -314,13 +310,11 @@ class HardwareCodecSelectorTest {
         assertTrue("Warmup thread should start promptly", probeStarted.await(3, java.util.concurrent.TimeUnit.SECONDS))
         assertEquals("Warmup thread must run at NORM_PRIORITY to avoid priority inversion", Thread.NORM_PRIORITY, observedPriority.get())
 
-        // While probe is still holding lock, getCachedProfileOrFallback() returns immediately without blocking!
         val fallback = selector.getCachedProfileOrFallback()
         assertFalse(fallback.hwAv1)
         assertTrue(fallback.hwVp9)
         assertTrue(fallback.hwAvc)
 
-        // Release probe and verify cached profile updates to real capabilities including 10-bit HDR flags.
         allowProbeFinish.countDown()
         val realProfile = selector.getProfile()
         assertTrue(realProfile.hwAv1)

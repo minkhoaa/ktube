@@ -5,11 +5,6 @@ import java.net.URI
 import java.net.URLEncoder
 import java.util.Locale
 
-/**
- * Pure-JVM YouTube GGC URL classifier and query-preserving rewriter.
- * Preserves percent-encoding of signed parameters (`sparams`, `sig`, `n`, `lsig`, etc.)
- * byte-for-byte instead of decoding/re-encoding via `android.net.Uri.Builder`.
- */
 internal object YouTubeUrlRewriter {
     private val EXPIRE_PATH_REGEX = Regex("/expire/(\\d{9,12})(?:/|$)")
 
@@ -21,6 +16,9 @@ internal object YouTubeUrlRewriter {
         val path = uri.rawPath ?: return false
         return host.endsWith(".googlevideo.com") && path == "/videoplayback"
     }
+
+    fun supportsQueryRanges(url: String): Boolean = isGoogleVideoPlaybackUrl(url) &&
+        !isSabrPlaybackUrl(url) && !hasNonEmptyQueryParam(url, "range")
 
     fun isSabrPlaybackUrl(url: String): Boolean {
         return extractRawQueryParam(url, "sabr") == "1"
@@ -35,32 +33,24 @@ internal object YouTubeUrlRewriter {
         return if (host.lowercase(Locale.US).endsWith(".googlevideo.com")) host else null
     }
 
-    /**
-     * Extracts `clen=<bytes>` from a `/videoplayback` URL if present and valid (> 0).
-     */
     fun extractContentLength(url: String): Long? {
         val rawValue = extractRawQueryParam(url, "clen") ?: return null
         return rawValue.toLongOrNull()?.takeIf { it > 0L }
     }
 
-    /**
-     * Extracts `expire=<epochSeconds>` from either query string (`?expire=...`) or HLS/DASH path (`/expire/.../`).
-     */
     fun extractExpireEpochSeconds(url: String): Long? {
         extractRawQueryParam(url, "expire")?.toLongOrNull()?.takeIf { it > 0L }?.let { return it }
         val pathMatch = EXPIRE_PATH_REGEX.find(url)
         return pathMatch?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it > 0L }
     }
 
+    fun extractLastModified(url: String): Long? = extractRawQueryParam(url, "lmt")?.toLongOrNull()
+
     fun hasNonEmptyQueryParam(url: String, paramName: String): Boolean {
         val raw = extractRawQueryParam(url, paramName) ?: return false
         return !isEffectivelyBlankParamValue(raw)
     }
 
-    /**
-     * Removes all query parameters matching [paramName] while preserving every other parameter
-     * and percent-encoding byte-for-byte.
-     */
     fun stripQueryParam(url: String, paramName: String): String {
         val hashIdx = url.indexOf('#')
         val withoutFragment = if (hashIdx >= 0) url.substring(0, hashIdx) else url
@@ -99,18 +89,11 @@ internal object YouTubeUrlRewriter {
         return sb.toString()
     }
 
-    /**
-     * Extracts explicit `vd` or `visitor_data` query parameter from a playback URL if present.
-     */
     fun extractVisitorData(url: String): String? {
         return extractRawQueryParam(url, "vd")?.takeIf { it.isNotBlank() }
             ?: extractRawQueryParam(url, "visitor_data")?.takeIf { it.isNotBlank() }
     }
 
-    /**
-     * Compares two `visitorData` strings after normalizing percent-encoding (`%3D` / `%253D` -> `=`)
-     * while preserving literal `+` characters and ignoring trailing base64 `=` padding differences.
-     */
     fun visitorDataMatches(a: String, b: String): Boolean {
         val normA = normalizeVisitorData(a)
         val normB = normalizeVisitorData(b)
@@ -153,13 +136,6 @@ internal object YouTubeUrlRewriter {
         return String(out.toByteArray(), Charsets.UTF_8)
     }
 
-    /**
-     * Rewrites a YouTube `/videoplayback` URL to:
-     * 1. Strip any pre-existing `range=` and `rn=` query parameters.
-     * 2. Preserve all other signed query parameters byte-for-byte.
-     * 3. Append bounded `&range=start-end&rn=requestNumber`.
-     * 4. Append `&pot=<encoded>` if `poToken` is non-blank and URL does not already carry `pot=`.
-     */
     fun rewritePlaybackUrl(
         url: String,
         rangeStart: Long,
@@ -195,7 +171,6 @@ internal object YouTubeUrlRewriter {
                 }
                 if (key == "pot") {
                     if (isEffectivelyBlankParamValue(value)) {
-                        // Strip pre-existing empty `pot=` parameter so we never produce `&pot=&pot=...`.
                         continue
                     }
                     alreadyHasPot = true
@@ -262,8 +237,6 @@ internal object YouTubeUrlRewriter {
 
     private fun parseUriOrNull(url: String): URI? {
         return try {
-            // Strip query/fragment before URI parsing so unescaped query chars (e.g. brackets/pipes)
-            // never cause URISyntaxException and accidentally bypass bounded chunking.
             val authorityAndPath = url.substringBefore('?').substringBefore('#')
             URI(authorityAndPath)
         } catch (_: Throwable) {

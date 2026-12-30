@@ -9,35 +9,19 @@ import androidx.media3.exoplayer.dash.manifest.AdaptationSet
 import androidx.media3.exoplayer.dash.manifest.DashManifest
 import androidx.media3.exoplayer.dash.manifest.Period
 import androidx.media3.exoplayer.dash.manifest.Representation
-import com.ktuber.mediaengine.extractor.ByteRange
+import com.ktuber.mediaengine.extractor.PlaybackIntent
+import com.ktuber.mediaengine.upstream.YouTubeUrlRewriter
 import com.ktuber.mediaengine.extractor.EngineStreamFormat
+import com.ktuber.mediaengine.extractor.BroadcastLifecycle
 import com.ktuber.mediaengine.extractor.EngineStreamManifest
 
-/**
- * Constructs a Media3 [DashManifest] object directly in RAM from YouTube's
- * `initRange` and `indexRange` metadata with ZERO XML serialization or parsing.
- *
- * Video AdaptationSets are filtered/ordered using [HardwareCodecSelector] (VP9/HW AV1 for
- * 720p-1080p, HW AV1 for 4K, H.264 fallback only when HW VP9/AV1 is absent).
- *
- * Audio AdaptationSets are grouped by `(audioTrack.id / languageCode, containerMimeType)`
- * so Media3's [androidx.media3.exoplayer.trackselection.DefaultTrackSelector] can switch
- * between multi-dub audio tracks (e.g. `vi.3` <-> `en.4`) live WITHOUT reloading video!
- */
 @OptIn(UnstableApi::class)
 class InMemoryDashBuilder(
     private val codecSelector: HardwareCodecSelector = HardwareCodecSelector(),
 ) {
 
-    /**
-     * Quick eligibility check before building a full in-memory [DashManifest].
-     */
     fun canBuild(manifest: EngineStreamManifest): Boolean = hasDashCandidates(manifest)
 
-    /**
-     * Builds an in-memory static [DashManifest] or returns `null` if the manifest lacks
-     * valid DASH `initRange` / `indexRange` metadata.
-     */
     fun build(
         manifest: EngineStreamManifest,
         preferredQualityHeight: Int = 0,
@@ -46,8 +30,8 @@ class InMemoryDashBuilder(
     ): DashManifest? {
         if (!canBuild(manifest)) return null
 
-        val validVideos = manifest.videoStreams.filter(::hasValidDashRanges)
-        val validAudios = manifest.audioStreams.filter(::hasValidDashRanges)
+        val validVideos = manifest.videoStreams.filter { it.isVideo && hasValidDashRanges(it) }
+        val validAudios = manifest.audioStreams.filter { it.isAudio && hasValidDashRanges(it) }
 
         val selectedVideos = rankVideoStreams(validVideos, preferredQualityHeight, profile)
         if (selectedVideos.isEmpty()) return null
@@ -55,9 +39,6 @@ class InMemoryDashBuilder(
         val adaptationSets = mutableListOf<AdaptationSet>()
         var nextAdaptationSetId = 0L
 
-        // 1. Video AdaptationSets: separated by (codecFamily, containerMimeType, isHdr) so every
-        // AdaptationSet has a uniform container, codec family, and bit-depth/dynamic range (8-bit SDR
-        // is NEVER mixed with 10-bit HDR inside the same AdaptationSet).
         val videoGroups = LinkedHashMap<VideoAdaptationKey, MutableList<EngineStreamFormat>>()
         for (stream in selectedVideos) {
             val family = HardwareCodecSelector.classifyCodec(stream.codecs, stream.mimeType)
@@ -107,12 +88,7 @@ class InMemoryDashBuilder(
             }
         }
 
-        // 2. Audio AdaptationSets: separated by (audioTrackKey, containerMimeType) so
-        // TrackSelectionParameters / TrackSelectionOverride switches languages (e.g. vi.3)
-        // in-place without reloading the video MediaSource!
-        val preferredAudio = selectPreferredAudio(manifest, preferVietnameseAudio)
-        // Expose the precached representation as its own default group so audio ABR cannot
-        // start on a sibling Opus itag with the same MIME (e.g. 250 instead of 251).
+        val preferredAudio = selectPreferredAudio(manifest.copy(audioStreams = validAudios), preferVietnameseAudio)
         val alternateGroups = validAudios
             .filterNot { buildAudioFormatId(it) == preferredAudio?.let(::buildAudioFormatId) }
             .groupBy { resolveAudioTrackKey(it) to normalizeContainerMimeType(it.mimeType, isVideo = false) }
@@ -121,8 +97,11 @@ class InMemoryDashBuilder(
 
         for (groupStreams in orderedAudioGroups) {
             val reps = groupStreams
+                .sortedWith(
+                    compareBy<EngineStreamFormat> { if (it.isDrc) 1 else 0 }
+                        .thenByDescending { it.averageBitrate ?: it.bitrate },
+                )
                 .distinctBy { it.itag }
-                .sortedByDescending { it.averageBitrate ?: it.bitrate }
                 .mapNotNull { stream ->
                     buildAudioRepresentation(
                         videoId = manifest.videoId,
@@ -145,24 +124,26 @@ class InMemoryDashBuilder(
         }
 
         if (adaptationSets.none { it.type == C.TRACK_TYPE_VIDEO }) return null
+        if (manifest.playbackIntent != PlaybackIntent.SILENT_VIDEO_ALLOWED &&
+            adaptationSets.none { it.type == C.TRACK_TYPE_AUDIO }) return null
 
         val durationMs = resolveDurationMs(manifest, validVideos, validAudios)
         val period = Period(manifest.videoId, 0L, adaptationSets)
 
         return DashManifest(
-            /* availabilityStartTimeMs = */ C.TIME_UNSET,
-            /* durationMs = */ durationMs,
-            /* minBufferTimeMs = */ DEFAULT_MIN_BUFFER_TIME_MS,
-            /* dynamic = */ false,
-            /* minUpdatePeriodMs = */ C.TIME_UNSET,
-            /* timeShiftBufferDepthMs = */ C.TIME_UNSET,
-            /* suggestedPresentationDelayMs = */ C.TIME_UNSET,
-            /* publishTimeMs = */ C.TIME_UNSET,
-            /* programInformation = */ null,
-            /* utcTiming = */ null,
-            /* serviceDescription = */ null,
-            /* location = */ null,
-            /* periods = */ listOf(period),
+ C.TIME_UNSET,
+ durationMs,
+ DEFAULT_MIN_BUFFER_TIME_MS,
+ false,
+ C.TIME_UNSET,
+ C.TIME_UNSET,
+ C.TIME_UNSET,
+ C.TIME_UNSET,
+ null,
+ null,
+ null,
+ null,
+ listOf(period),
         )
     }
 
@@ -171,7 +152,6 @@ class InMemoryDashBuilder(
         targetHeight: Int,
         profile: HardwareCodecProfile,
     ): List<EngineStreamFormat> {
-        // Rank SDR and HDR independently so neither can suppress the other's fallback tiers.
         val (hdr, sdr) = filterEligibleVideoStreams(streams, profile).partition(::isHdrOrTenBitStream)
         return codecSelector.selectAndRankVideoStreams(sdr, targetHeight, profile) +
             codecSelector.selectAndRankVideoStreams(hdr, targetHeight, profile)
@@ -220,16 +200,16 @@ class InMemoryDashBuilder(
         }
 
         return Representation.SingleSegmentRepresentation.newInstance(
-            /* revisionId = */ Representation.REVISION_ID_DEFAULT,
-            /* format = */ formatBuilder.build(),
-            /* uri = */ stream.url,
-            /* initializationStart = */ initRange.start,
-            /* initializationEnd = */ initRange.end,
-            /* indexStart = */ indexRange.start,
-            /* indexEnd = */ indexRange.end,
-            /* inbandEventStreams = */ emptyList(),
-            /* cacheKey = */ buildCacheKey(videoId, stream),
-            /* contentLength = */ stream.contentLength ?: C.LENGTH_UNSET.toLong(),
+ Representation.REVISION_ID_DEFAULT,
+ formatBuilder.build(),
+ stream.url,
+ initRange.start,
+ initRange.end,
+ indexRange.start,
+ indexRange.end,
+ emptyList(),
+ buildCacheKey(videoId, stream),
+ stream.contentLength ?: C.LENGTH_UNSET.toLong(),
         )
     }
 
@@ -278,16 +258,16 @@ class InMemoryDashBuilder(
         audioTrack?.displayName?.takeIf { it.isNotBlank() }?.let { formatBuilder.setLabel(it) }
 
         return Representation.SingleSegmentRepresentation.newInstance(
-            /* revisionId = */ Representation.REVISION_ID_DEFAULT,
-            /* format = */ formatBuilder.build(),
-            /* uri = */ stream.url,
-            /* initializationStart = */ initRange.start,
-            /* initializationEnd = */ initRange.end,
-            /* indexStart = */ indexRange.start,
-            /* indexEnd = */ indexRange.end,
-            /* inbandEventStreams = */ emptyList(),
-            /* cacheKey = */ buildCacheKey(videoId, stream),
-            /* contentLength = */ stream.contentLength ?: C.LENGTH_UNSET.toLong(),
+ Representation.REVISION_ID_DEFAULT,
+ formatBuilder.build(),
+ stream.url,
+ initRange.start,
+ initRange.end,
+ indexRange.start,
+ indexRange.end,
+ emptyList(),
+ buildCacheKey(videoId, stream),
+ stream.contentLength ?: C.LENGTH_UNSET.toLong(),
         )
     }
 
@@ -305,27 +285,42 @@ class InMemoryDashBuilder(
     }
 
     companion object {
-        internal fun hasDashCandidates(manifest: EngineStreamManifest): Boolean =
-            !manifest.isLive && manifest.videoStreams.any(::hasValidDashRanges) &&
-                (manifest.audioStreams.isEmpty() || manifest.audioStreams.any(::hasValidDashRanges))
+        internal fun hasDashCandidates(manifest: EngineStreamManifest): Boolean {
+            if (manifest.isUnavailable || manifest.isActiveLive || manifest.broadcastLifecycle == BroadcastLifecycle.UNKNOWN) {
+                return false
+            }
+            if (!manifest.videoStreams.any { it.isVideo && hasValidDashRanges(it) }) return false
+            if (manifest.audioStreams.any { it.isAudio && hasValidDashRanges(it) }) return true
+            val hasCompleteAlternative = !manifest.hlsManifestUrl.isNullOrBlank() ||
+                manifest.progressiveStreams.any { it.url.isNotBlank() }
+            return manifest.playbackIntent == PlaybackIntent.SILENT_VIDEO_ALLOWED &&
+                manifest.audioStreams.isEmpty() && !hasCompleteAlternative
+        }
 
-        internal fun hasValidDashRanges(stream: EngineStreamFormat): Boolean =
-            stream.url.isNotBlank() && isValidRange(stream.initRange) && isValidRange(stream.indexRange)
-
-        private fun isValidRange(range: ByteRange?): Boolean =
-            range != null && range.start >= 0L && range.end >= range.start && range.end > 0L
+        internal fun hasValidDashRanges(stream: EngineStreamFormat): Boolean {
+            val init = stream.initRange ?: return false
+            val index = stream.indexRange ?: return false
+            if (stream.url.isBlank() || stream.codecs.isBlank() || stream.isVideo == stream.isAudio ||
+                init.start < 0 || init.end < init.start || index.start <= init.end || index.end < index.start ||
+                index.end == Long.MAX_VALUE || (stream.contentLength != null && index.end >= stream.contentLength)
+            ) return false
+            val container = stream.mimeType.substringBefore(';').trim().lowercase()
+            val sample = if (stream.isVideo) MimeTypes.getVideoMediaMimeType(stream.codecs)
+                else MimeTypes.getAudioMediaMimeType(stream.codecs)
+            return when (container) {
+                MimeTypes.VIDEO_WEBM -> stream.isVideo && sample in setOf(MimeTypes.VIDEO_VP8, MimeTypes.VIDEO_VP9, MimeTypes.VIDEO_AV1)
+                MimeTypes.VIDEO_MP4 -> stream.isVideo && sample in setOf(MimeTypes.VIDEO_H264, MimeTypes.VIDEO_H265, MimeTypes.VIDEO_AV1, MimeTypes.VIDEO_VP9)
+                MimeTypes.AUDIO_WEBM -> stream.isAudio && sample in setOf(MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_VORBIS)
+                MimeTypes.AUDIO_MP4 -> stream.isAudio && sample in setOf(MimeTypes.AUDIO_AAC, MimeTypes.AUDIO_OPUS, MimeTypes.AUDIO_AC3, MimeTypes.AUDIO_E_AC3)
+                else -> false
+            }
+        }
 
         private const val DEFAULT_MIN_BUFFER_TIME_MS = 1_500L
         private val HDR_CODEC_TOKEN_REGEX = Regex(
             """(?:^|[,\s])(?:vp09\.0[23](?:\.|$|[,\s])|av01\.\d+\.\d+[mh]\.(?:10|12)(?:\.|$|[,\s])|(?:hev1|hvc1)\.2(?:\.|$|[,\s]))""",
         )
 
-        /**
-         * Detects 10-bit / 12-bit HDR streams (`vp09.02` / `vp09.03`, `av01.P.LLT.10` / `.12`,
-         * `hev1.2` / `hvc1.2`, or explicit HDR quality label) across single or comma-separated
-         * codec lists while avoiding false positives on 8-bit SDR codecs such as `av01.0.10M.08`
-         * (Level 10M, 8-bit).
-         */
         fun isHdrOrTenBitCodec(codecs: String): Boolean {
             val lower = codecs.lowercase().trim()
             if (lower.isEmpty()) return false
@@ -352,10 +347,6 @@ class InMemoryDashBuilder(
             }
         }
 
-        /**
-         * Filters out unverified 10-bit HDR streams (or all HDR streams on SDR-only displays)
-         * whenever 8-bit SDR streams exist, falling back to all valid streams for HDR-only videos.
-         */
         fun filterEligibleVideoStreams(
             streams: List<EngineStreamFormat>,
             profile: HardwareCodecProfile,
@@ -369,17 +360,17 @@ class InMemoryDashBuilder(
             }.ifEmpty { sdrVideos }
         }
 
-        /**
-         * Stable SimpleCache key independent of ephemeral googlevideo.com URL signatures.
-         * Includes `audioTrack.id` so multi-dub audio tracks sharing the same `itag`
-         * (e.g., itag 140 `en.4` vs `vi.3`) NEVER collide in cache!
-         */
         fun buildCacheKey(videoId: String, stream: EngineStreamFormat): String {
             val audioPart = stream.audioTrack?.id
                 ?.takeIf { it.isNotBlank() }
                 ?.let { "/aud/$it" }
                 ?: ""
-            return "ktuber:/v/$videoId/itag/${stream.itag}$audioPart"
+            val drcPart = if (stream.isDrc) "/drc" else ""
+            val length = stream.contentLength ?: YouTubeUrlRewriter.extractContentLength(stream.url)
+            val revision = YouTubeUrlRewriter.extractLastModified(stream.url)
+            val container = stream.mimeType.substringBefore(';').trim().lowercase()
+            val geometry = "${stream.initRange?.start}-${stream.initRange?.end}:${stream.indexRange?.start}-${stream.indexRange?.end}"
+            return "ktuber:/v/$videoId/itag/${stream.itag}$audioPart$drcPart/rev/$length:$geometry:$revision:$container:${stream.codecs}"
         }
 
         internal fun buildVideoFormatId(stream: EngineStreamFormat): String = stream.itag.toString()
@@ -403,10 +394,6 @@ class InMemoryDashBuilder(
 
         private val BCP47_PREFIX_REGEX = Regex("^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$")
 
-        /**
-         * Resolves a BCP-47 language code from explicit `languageCode` or YouTube track ID
-         * prefixes such as `"vi.3"`, `"pt-BR.4"`, `"es-419.3"`, or `"zh-Hant.3"`.
-         */
         fun resolveAudioLanguageCode(languageCode: String?, trackId: String?): String? {
             languageCode?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
             val candidate = trackId?.substringBefore('.')?.replace('_', '-')?.trim()
@@ -418,12 +405,6 @@ class InMemoryDashBuilder(
             return primary.takeIf { it.length in 2..3 && it.all(Char::isLetter) }
         }
 
-        /**
-         * Ranks audio tracks consistently across DASH, Shorts preload, and fallback providers:
-         * - When [preferVietnameseAudio] is true: original/human Vietnamese (3) > auto-dubbed
-         *   Vietnamese (2) > default track (1) > other (0).
-         * - When [preferVietnameseAudio] is false: default track (1) > other (0).
-         */
         fun audioPreferenceScore(stream: EngineStreamFormat, preferVietnameseAudio: Boolean): Int {
             if (preferVietnameseAudio && isVietnameseAudio(stream)) {
                 return if (stream.audioTrack?.isAutoDubbed == true) 2 else 3
@@ -468,6 +449,7 @@ class InMemoryDashBuilder(
             }
             return available.filter(::hasValidDashRanges).ifEmpty { available }.minWithOrNull(
                 compareByDescending<EngineStreamFormat> { audioPreferenceScore(it, preferVietnameseAudio) }
+                    .thenBy { if (it.isDrc) 1 else 0 }
                     .thenBy {
                         when {
                             it.itag == 251 && audioSampleMimeType(it) == MimeTypes.AUDIO_OPUS -> 0

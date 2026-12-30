@@ -5,10 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   TestWidgetsFlutterBinding.ensureInitialized();
-  // Resolve the JSON stores' in-memory fallback inside the widget test clock.
   setUp(() {
-    // Secure storage has no host plugin under flutter_test. Back it with an
-    // empty in-memory store so eager auth restore completes on the test clock.
     final secureStore = <String, String>{};
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
@@ -37,7 +34,6 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
             throw MissingPluginException();
           },
         );
-    // Keep missing system methods on the widget test clock, like path_provider.
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('com.ktuber/system_player'),

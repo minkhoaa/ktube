@@ -68,7 +68,6 @@ class PoTokenComponentsTest {
         assertEquals("CHALLENGE_ABC_123", parsed.challengeToken)
         assertEquals("O43z0dpjhgX20SCx4KAo", parsed.requestKey)
 
-        // Untrusted host or plain HTTP must be rejected.
         assertNull(BotGuardChallengeParser.normalizeAndValidateScriptUrl("http://www.google.com/bg.js"))
         assertNull(BotGuardChallengeParser.normalizeAndValidateScriptUrl("https://evil.example.com/bg.js"))
         assertNull(BotGuardChallengeParser.normalizeAndValidateScriptUrl("https://google.com.evil.net/bg.js"))
@@ -108,17 +107,14 @@ class PoTokenComponentsTest {
         assertNotNull(cache.getValidToken())
         assertFalse(cache.needsTokenRefresh())
 
-        // Advance to 5h16m -> still valid to return immediately (0ms), but triggers background refresh.
         now += (sixHours - fortyFiveMin) + 60_000L
         assertNotNull(cache.getValidToken())
         assertTrue(cache.needsTokenRefresh())
 
-        // Advance past 6h -> expired.
         now = bundle.expiresAtMs
         assertNull(cache.getValidToken())
         assertTrue(cache.needsTokenRefresh())
 
-        // VisitorData still fresh until 12h, then falls back to stale-only.
         assertEquals(vd, cache.getFreshVisitorData())
         now = 1_000_000L + twelveHours
         assertNull(cache.getFreshVisitorData())
@@ -140,7 +136,6 @@ class PoTokenComponentsTest {
 
     @Test
     fun waaCreateResponseDescramblesInlineInterpreterAndIntegrityTokenAndLongPoToken() {
-        // Scramble a realistic Waa/Create JSON payload with exact inverse of (b + 97) & 0xFF.
         val descrambledJson = """["bfkj",[null,null,null,null,null,"window.trayride={a:function(){}};"],null,"HASH_ABC","PROGRAM_BYTECODE_XYZ","trayride",null,"[null]"]"""
         val rawBytes = descrambledJson.toByteArray(Charsets.UTF_8)
         val scrambledBytes = ByteArray(rawBytes.size) { i -> ((rawBytes[i].toInt() - 97) and 0xFF).toByte() }
@@ -156,7 +151,6 @@ class PoTokenComponentsTest {
         assertEquals("HASH_ABC", parsed.interpreterHash)
         assertEquals(BotGuardChallengeParser.DEFAULT_WAA_REQUEST_KEY, parsed.requestKey)
 
-        // /att/get without requestKey must default to DEFAULT_WAA_REQUEST_KEY.
         val realAttGetJson = """
         {
           "challenge": "CHALLENGE_123",
@@ -173,7 +167,6 @@ class PoTokenComponentsTest {
         assertNotNull(parsedAtt)
         assertEquals(BotGuardChallengeParser.DEFAULT_WAA_REQUEST_KEY, parsedAtt!!.requestKey)
 
-        // Parse GenerateIT response array.
         val itJson = """["IT_BASE64_VALUE...", 21600, 18000, "FALLBACK_TOK"]"""
         val itData = BotGuardChallengeParser.parseIntegrityTokenResponse(itJson)
         assertNotNull(itData)
@@ -182,7 +175,6 @@ class PoTokenComponentsTest {
         assertEquals(18_000L, itData.mintRefreshThresholdSecs)
         assertEquals("FALLBACK_TOK", itData.websafeFallbackToken)
 
-        // GVS poToken bound to a 450-char visitorData easily exceeds 512 chars (~700 chars) and MUST be accepted!
         val longRealLengthPoToken = "Mn" + "A1b2C3d4-_".repeat(75) + "=="
         assertTrue(longRealLengthPoToken.length > 700)
         assertTrue(BotGuardChallengeParser.isPlausiblePoToken(longRealLengthPoToken))

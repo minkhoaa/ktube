@@ -10,6 +10,7 @@ import 'package:ktuber/features/channel/presentation/channel_screen.dart';
 import 'package:ktuber/features/playlist/presentation/playlist_screen.dart';
 import 'package:ktuber/features/playlist/presentation/widgets/playlist_item_tile.dart';
 import 'package:ktuber/features/comments/presentation/comments_bottom_sheet.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 const video = VideoItem(
   id: 'vid',
@@ -80,7 +81,7 @@ void main() {
       t.getSize(find.byType(ClipRRect).first).aspectRatio,
       closeTo(16 / 9, .001),
     );
-    await t.tap(find.byIcon(Icons.more_vert));
+    await t.tap(find.byIcon(KtuberIcons.moreVert));
     await t.pumpAndSettle();
     expect(plays, 0);
     Navigator.of(t.element(find.text('Lưu vào danh sách phát'))).pop();
@@ -167,7 +168,6 @@ void main() {
         t.getSemantics(toggle),
         isSemantics(isExpanded: false, hasTapAction: true),
       );
-      // Vote and reply actions precede the toggle in traversal order.
       for (var i = 0; i < 8; i++) {
         if (Focus.of(t.element(toggle)).hasPrimaryFocus) break;
         await t.sendKeyEvent(LogicalKeyboardKey.tab);
@@ -252,7 +252,7 @@ void main() {
         ),
       );
       expect(tester.getSize(find.byType(ClipRRect).first), const Size(128, 72));
-      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.tap(find.byIcon(KtuberIcons.moreVert));
       await tester.pumpAndSettle();
       expect(down, 0);
       expect(play, 0);

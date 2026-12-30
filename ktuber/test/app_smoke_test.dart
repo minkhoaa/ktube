@@ -2,9 +2,11 @@ import 'package:ktuber/core/innertube/models/paged_result.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:ktuber/core/theme/yt_theme.dart';
 import 'package:ktuber/main.dart';
 import 'package:ktuber/features/feed/providers/feed_provider.dart';
 import 'package:ktuber/features/player/presentation/persistent_shell.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 void main() {
   setUpAll(() {
@@ -39,7 +41,7 @@ void main() {
       expect(find.text('Shorts'), findsOneWidget);
       expect(find.text('Thư viện'), findsOneWidget);
       expect(find.text('Tìm kiếm'), findsNothing);
-      expect(find.byIcon(Icons.search), findsOneWidget);
+      expect(find.byIcon(KtuberIcons.search), findsOneWidget);
     },
   );
 
@@ -59,13 +61,13 @@ void main() {
       ),
     );
     final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
-    expect(app.themeMode, ThemeMode.dark);
+    expect(app.themeMode, ThemeMode.system);
     final theme = app.darkTheme!;
-    expect(theme.scaffoldBackgroundColor, const Color(0xff0f0f0f));
-    expect(theme.colorScheme.primary, const Color(0xffff0033));
+    expect(theme.scaffoldBackgroundColor, KtuberPalette.dark.canvas);
+    expect(theme.colorScheme.primary, KtuberPalette.dark.actionBg);
     expect(
       theme.bottomSheetTheme.modalBackgroundColor,
-      const Color(0xff212121),
+      KtuberPalette.dark.sheet,
     );
     expect(theme.splashFactory, InkRipple.splashFactory);
     await tester.pumpWidget(const SizedBox());
@@ -91,17 +93,17 @@ void main() {
     final widget = tester.widget<BottomNavigationBar>(nav);
     expect(widget.selectedFontSize, 10.5);
     expect(widget.unselectedFontSize, 10.5);
-    expect(find.byIcon(Icons.home), findsOneWidget);
-    expect(find.byIcon(Icons.bolt_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.subscriptions_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.video_library_outlined), findsOneWidget);
+    expect(find.byIcon(KtuberIcons.homeActive), findsOneWidget);
+    expect(find.byIcon(KtuberIcons.shorts), findsOneWidget);
+    expect(find.byIcon(KtuberIcons.subscriptions), findsOneWidget);
+    expect(find.byIcon(KtuberIcons.library), findsOneWidget);
     await tester.tap(find.text('Shorts'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 90));
     expect(tester.getRect(label), rect);
     await tester.pumpAndSettle();
     expect(tester.getRect(label), rect);
-    expect(find.byIcon(Icons.home_outlined), findsOneWidget);
-    expect(find.byIcon(Icons.bolt), findsOneWidget);
+    expect(find.byIcon(KtuberIcons.home), findsOneWidget);
+    expect(find.byIcon(KtuberIcons.shortsActive), findsOneWidget);
   });
 }

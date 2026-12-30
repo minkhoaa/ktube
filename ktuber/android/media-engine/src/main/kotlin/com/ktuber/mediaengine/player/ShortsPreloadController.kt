@@ -16,7 +16,12 @@ import com.ktuber.mediaengine.extractor.EngineStreamFormat
 import com.ktuber.mediaengine.extractor.EngineStreamManifest
 import com.ktuber.mediaengine.extractor.InnerTubeExtractor
 import com.ktuber.mediaengine.extractor.PlaybackRole
+import com.ktuber.mediaengine.extractor.isCurrentFor
+import com.ktuber.mediaengine.extractor.preloadManifest
 import com.ktuber.mediaengine.potoken.PoTokenProvider
+import com.ktuber.mediaengine.sabr.cache.SabrPrefetcher
+import com.ktuber.mediaengine.sabr.cache.SabrSegmentCache
+import com.ktuber.mediaengine.sabr.media3.SabrHttpPostTransport
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
 import com.ktuber.mediaengine.upstream.RedirectUrlCache
 import com.ktuber.mediaengine.upstream.YouTubeRangeDataSourceFactory
@@ -32,21 +37,11 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
-/**
- * Controlled 2-tier Shorts preloader sharing the single `:media-engine` [SimpleCache]:
- * - `N+1` (`videoIds[0]`): extracts manifest, prewarms dual media CDN sockets, and downloads the
- *   full Segment-0 budget (`512–768 KiB` dynamic video + `192 KiB` audio) of the preferred
- *   `<= 30fps` SDR 720p/480p VP9/AV1 video + preferred audio streams into [SimpleCache] using the
- *   exact same [InMemoryDashBuilder.buildCacheKey] keys read by [InMemoryDashBuilder] / ExoPlayer.
- * - `N+2` (`videoIds[1]`): prefetches manifest JSON only (zero media byte congestion).
- *
- * Cancels stale in-flight [CacheWriter] downloads immediately on rapid swipes to avoid
- * starving the active Short or saturating HTTP/3 streams.
- */
 @OptIn(UnstableApi::class)
 class ShortsPreloadController(
     private val extractor: InnerTubeExtractor,
@@ -62,9 +57,23 @@ class ShortsPreloadController(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val preloadGeneration = AtomicLong(0L)
     private val activeJobRef = AtomicReference<Job?>(null)
-    private val activeWriters = mutableSetOf<CacheWriter>()
+    private val activeWriters = mutableMapOf<CacheWriter, PreloadAbortHandle?>()
+    private val outstandingWriters = ConcurrentHashMap<CacheWriter, String>()
+    private val stages = PrefetchStageHistory(activeWriters, preloadGeneration)
 
     internal fun currentGeneration(): Long = preloadGeneration.get()
+
+    fun getPrefetchStage(videoId: String): PrefetchStage? = stages.get(videoId.trim())
+
+    fun getPrefetchStages(): Map<String, PrefetchStage> = stages.snapshot()
+
+    fun outstandingWriterCount(): Int = outstandingWriters.size
+
+    fun getOutstandingWriterVideoIds(): Set<String> = outstandingWriters.values.toSet()
+
+    internal fun markPrepared(videoId: String) = stages.set(videoId.trim(), PrefetchStage.PREPARED)
+
+    internal fun markFrameReady(videoId: String) = stages.set(videoId.trim(), PrefetchStage.FRAME_READY)
 
     fun preloadShorts(
         videoIds: List<String>,
@@ -74,33 +83,45 @@ class ShortsPreloadController(
         val generation = cancelActivePreloadsInternal()
         if (cleaned.isEmpty()) return
 
+        stages.pin(cleaned, generation)
+        fun setStage(id: String, stage: PrefetchStage) = stages.set(id, stage, generation)
+
         val nextOne = cleaned[0]
         val nextTwo = cleaned.getOrNull(1)
 
-        // N+2: lightweight manifest-only prefetch.
         if (nextTwo != null) {
+            setStage(nextTwo, PrefetchStage.ACCEPTED)
             runCatching { extractor.prefetchManifest(nextTwo, PlaybackRole.SHORTS) }
         }
 
-        // If the dedicated standby Shorts ExoPlayer is already preparing/holding N+1, avoid
-        // spawning a competing CacheWriter on the exact same SimpleCache span.
         if (shouldSkipBytePrecache(nextOne)) {
+            setStage(nextOne, PrefetchStage.PREPARED)
             return
         }
 
-        // N+1: manifest + full Segment-0 video (512-768 KiB) & audio (192 KiB) into SimpleCache.
+        setStage(nextOne, PrefetchStage.ACCEPTED)
+
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 if (preloadGeneration.get() != generation) return@launch
-                val manifest = extractor.getManifest(nextOne, PlaybackRole.SHORTS)
+                setStage(nextOne, PrefetchStage.EXTRACTING)
+                val manifest = extractor.preloadManifest(nextOne, PlaybackRole.SHORTS)
                 if (preloadGeneration.get() != generation) return@launch
-                if (!isUnmeteredWifiProvider()) return@launch
+                if (!isUnmeteredWifiProvider()) {
+                    setStage(nextOne, PrefetchStage.CACHED)
+                    return@launch
+                }
                 prewarmMediaHost(manifest)
                 precacheInitialBytes(manifest, preferVietnameseAudio, generation)
+                if (preloadGeneration.get() == generation) {
+                    setStage(nextOne, PrefetchStage.CACHED)
+                }
             } catch (ce: CancellationException) {
+                setStage(nextOne, PrefetchStage.CANCELLED)
                 throw ce
             } catch (t: Throwable) {
-                Log.w(TAG, "Shorts preload failed for $nextOne: ${t.message}")
+                setStage(nextOne, PrefetchStage.FAILED)
+                Log.w(TAG, "Shorts preload failed for $nextOne: ${t.javaClass.simpleName}")
             }
         }
         val accepted = synchronized(activeWriters) {
@@ -134,10 +155,58 @@ class ShortsPreloadController(
         preferVietnameseAudio: Boolean,
         generation: Long,
     ) = coroutineScope {
-        if (manifest.isLive || generation != preloadGeneration.get()) return@coroutineScope
+        if (manifest.shouldBypassByteCache(PlaybackRole.SHORTS) || generation != preloadGeneration.get()) return@coroutineScope
 
         val videoStream = selectPreferredShortsVideo(manifest)
         val audioStream = selectPreferredShortsAudio(manifest, preferVietnameseAudio)
+
+        val configStore: com.ktuber.mediaengine.extractor.ClientConfigStore? =
+            runCatching { extractor.getClientConfigStore() }.getOrNull()
+        if (configStore != null && configStore.sabrEnabled && !manifest.serverAbrStreamingUrl.isNullOrBlank() &&
+            !manifest.isActiveLive && (videoStream != null || audioStream != null) &&
+            manifest.isCurrentFor(extractor)
+        ) {
+            val sabrCache = SabrSegmentCache(videoId = manifest.videoId, diskCache = simpleCache)
+            val transport = object : SabrHttpPostTransport {
+                override fun post(url: String, body: ByteArray, shouldCancel: () -> Boolean): ByteArray =
+                    postStream(url, body, shouldCancel) { it.readBytes() }
+
+                override fun <T> postStream(
+                    url: String,
+                    body: ByteArray,
+                    shouldCancel: () -> Boolean,
+                    onAbortHandle: (() -> Unit) -> Unit,
+                    onStream: (java.io.InputStream) -> T,
+                ): T {
+                    val headers = mapOf(
+                        "Content-Type" to "application/x-protobuf",
+                        "Accept" to "application/vnd.yt-ump",
+                        "Accept-Encoding" to "identity",
+                        "User-Agent" to manifest.userAgent,
+                        "Origin" to "https://www.youtube.com",
+                    )
+                    return httpEngine.postStream(url, headers, body, shouldCancel) { statusCode, stream, abort ->
+                        onAbortHandle(abort)
+                        if (statusCode !in 200..299) {
+                            throw java.io.IOException("SABR Shorts prefetch HTTP $statusCode for ${manifest.videoId}")
+                        }
+                        onStream(stream)
+                    }
+                }
+            }
+            val res = SabrPrefetcher.prefetchInitialSegments(
+                manifest = manifest,
+                clientConfigStore = configStore,
+                segmentCache = sabrCache,
+                transport = transport,
+                selectedVideo = videoStream,
+                selectedAudio = audioStream,
+                resumePositionMs = 0L,
+                shouldCancel = { generation != preloadGeneration.get() || !coroutineContext.isActive },
+            )
+            if (res.succeeded) return@coroutineScope
+        }
+
         val targets = listOfNotNull(
             videoStream?.let { it to resolveStreamBudgetBytes(it) },
             audioStream?.let { it to resolveStreamBudgetBytes(it) },
@@ -145,6 +214,7 @@ class ShortsPreloadController(
         if (targets.isEmpty()) return@coroutineScope
 
         val maxBudget = targets.maxOf { it.second }.coerceAtLeast(MIN_VIDEO_PRECACHE_BYTES)
+        if (!manifest.isCurrentFor(extractor)) return@coroutineScope
         val upstreamHttp = httpEngine.getMedia3DataSourceFactory(manifest.userAgent)
         val rangeFactory = YouTubeRangeDataSourceFactory(
             upstreamFactory = upstreamHttp,
@@ -152,21 +222,24 @@ class ShortsPreloadController(
             initialChunkBytes = maxBudget,
             expectedVisitorData = manifest.visitorDataUsed,
             redirectCache = redirectCache,
+            injectPoToken = manifest.supportsWebPoToken,
         )
         val stableUpstreamFactory = StableUriDataSourceFactory(rangeFactory)
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(simpleCache)
-            .setUpstreamDataSourceFactory(stableUpstreamFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         targets.map { (stream, budgetBytes) ->
             async(Dispatchers.IO) {
+                val abortHandle = PreloadAbortHandle()
+                val cacheDataSourceFactory = CacheDataSource.Factory()
+                    .setCache(simpleCache)
+                    .setUpstreamDataSourceFactory(abortHandle.wrap(stableUpstreamFactory))
+                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                 precacheStreamHead(
                     videoId = manifest.videoId,
                     stream = stream,
                     cacheDataSourceFactory = cacheDataSourceFactory,
                     generation = generation,
                     targetBytes = budgetBytes,
+                    abortHandle = abortHandle,
                 )
             }
         }.awaitAll()
@@ -178,6 +251,7 @@ class ShortsPreloadController(
         cacheDataSourceFactory: CacheDataSource.Factory,
         generation: Long = preloadGeneration.get(),
         targetBytes: Long = resolveStreamBudgetBytes(stream),
+        abortHandle: PreloadAbortHandle? = null,
     ) {
         if (stream.url.isBlank()) return
         if (generation != preloadGeneration.get() || !coroutineContext.isActive) return
@@ -206,7 +280,8 @@ class ShortsPreloadController(
         val writer = CacheWriter(cacheDataSource, dataSpec, null, null)
         val registered = synchronized(activeWriters) {
             if (generation == preloadGeneration.get() && coroutineContext.isActive) {
-                activeWriters.add(writer)
+                activeWriters[writer] = abortHandle
+                outstandingWriters[writer] = videoId
                 true
             } else {
                 false
@@ -219,15 +294,15 @@ class ShortsPreloadController(
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            // Isolate per-stream I/O errors so a failing audio track never cancels video Seg-0
-            // precaching (or vice versa) inside the enclosing coroutineScope.
             if (generation == preloadGeneration.get() && coroutineContext.isActive) {
-                Log.w(TAG, "Shorts stream precache failed for $videoId itag=${stream.itag}: ${t.message}")
+                Log.w(TAG, "Shorts stream precache failed for $videoId itag=${stream.itag}: ${t.javaClass.simpleName}")
             }
         } finally {
+            runCatching { cacheDataSource.close() }
             synchronized(activeWriters) {
                 activeWriters.remove(writer)
             }
+            outstandingWriters.remove(writer)
         }
     }
 
@@ -243,13 +318,8 @@ class ShortsPreloadController(
         }
     }
 
-    /**
-     * Checks whether any adaptive video stream of [manifest] already has initial bytes cached
-     * in [simpleCache] (preferring the canonical Shorts target stream first) so Shorts playback
-     * can steer `DefaultTrackSelector` straight onto the precached representation (100% cache hit).
-     */
     fun findPrecachedVideoStream(manifest: EngineStreamManifest): EngineStreamFormat? {
-        if (manifest.isLive || manifest.videoStreams.isEmpty()) return null
+        if (manifest.shouldBypassByteCache(PlaybackRole.SHORTS) || manifest.videoStreams.isEmpty()) return null
         val dashVideos = manifest.videoStreams.filter(::hasValidDashRanges)
         if (dashVideos.isEmpty()) return null
         val preferred = selectPreferredShortsVideo(manifest)
@@ -282,23 +352,26 @@ class ShortsPreloadController(
         cancelActivePreloadsInternal()
     }
 
-    private fun cancelActivePreloadsInternal(): Long {
+    private fun cancelActivePreloadsInternal(synchronousAbort: Boolean = false): Long {
         val (generation, previousJob, writersSnapshot) = synchronized(activeWriters) {
+            stages.cancelActive()
             val nextGen = preloadGeneration.incrementAndGet()
             val prevJob = activeJobRef.getAndSet(null)
-            val copy = activeWriters.toList()
+            val copy = activeWriters.entries.map { it.key to it.value }
             activeWriters.clear()
             Triple(nextGen, prevJob, copy)
         }
         previousJob?.cancel()
-        writersSnapshot.forEach { writer ->
+        for ((writer, abortHandle) in writersSnapshot) {
             runCatching { writer.cancel() }
+            abortHandle?.abort(scope, synchronous = synchronousAbort)
         }
         return generation
     }
 
     fun release() {
-        cancelActivePreloads()
+        stages.release()
+        cancelActivePreloadsInternal(synchronousAbort = true)
         scope.cancel()
     }
 
@@ -326,10 +399,6 @@ class ShortsPreloadController(
             return true
         }
 
-        /**
-         * Dynamically estimates the byte budget required to hold 100% of
-         * `initRange + indexRange + Segment 0 (~5s)` in [SimpleCache], clamped to `[512 KiB, 768 KiB]`.
-         */
         internal fun computeVideoPrecacheBytes(stream: EngineStreamFormat): Long {
             val initEnd = stream.initRange?.end?.coerceAtLeast(0L) ?: 0L
             val indexEnd = stream.indexRange?.end?.coerceAtLeast(0L) ?: 0L
@@ -370,11 +439,6 @@ class ShortsPreloadController(
             }.getOrDefault(false)
         }
 
-        /**
-         * Selects the optimal 8-bit SDR VP9/AV1 720p/480p stream for Segment-0 disk precaching:
-         * prefers `fps <= 30` (720p30 / 480p30) before 60fps so Segment 0 fits completely inside
-         * the disk precache budget, falling back to 60fps only when no `<= 30fps` stream exists.
-         */
         internal fun selectPreferredPrecacheVideo(
             manifest: EngineStreamManifest,
             codecSelector: HardwareCodecSelector,

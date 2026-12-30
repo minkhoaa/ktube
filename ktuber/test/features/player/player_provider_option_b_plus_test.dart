@@ -10,12 +10,16 @@ import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/core/player/ktuber_player_backend.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
 import 'package:ktuber/core/player/player_state.dart';
+import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
 import 'package:ktuber/features/history/providers/history_provider.dart';
+import 'package:ktuber/features/player/presentation/persistent_shell.dart';
+import 'package:ktuber/features/player/presentation/watch_navigation.dart';
 import 'package:ktuber/features/player/presentation/video_player_view.dart';
 import 'package:ktuber/features/player/presentation/widgets/quality_selector_sheet.dart';
 import 'package:ktuber/features/player/presentation/widgets/sleep_timer_sheet.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/settings/providers/settings_provider.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 void main() {
   const videoA = VideoItem(
@@ -32,6 +36,215 @@ void main() {
     duration: '06:00',
     thumbnailUrl: 'https://thumb/b.jpg',
   );
+
+  group('Native caption metadata', () {
+    const en = CaptionTrack(
+      languageCode: 'en',
+      name: 'English',
+      url: 'https://cc/old?lang=en',
+    );
+    const lines = [
+      CaptionLine(
+        start: Duration.zero,
+        duration: Duration(seconds: 2),
+        text: 'cue',
+      ),
+    ];
+    late _FakeMedia3Backend backend;
+    late ProviderContainer scope;
+    late List<String> requests;
+    late Completer<List<CaptionLine>> pending;
+    PlayerNotifier player() => scope.read(playerProvider.notifier);
+    KtuberPlayerState current() => scope.read(playerProvider);
+    Future<void> event(
+      String type,
+      int attempt,
+      Map<String, dynamic> data,
+    ) async {
+      backend.emitEvent(
+        BackendPlayerEvent(
+          slot: 'main',
+          type: type,
+          data: {'sourceAttemptId': attempt, ...data},
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    setUp(() {
+      requests = [];
+      pending = Completer<List<CaptionLine>>();
+      backend = _FakeMedia3Backend(
+        onPlayVideo: (_, id) async => BackendPlayResult(
+          videoId: id,
+          sourceAttemptId: 1,
+          captionTracks: const [en],
+          storyboardSpec: 'sheet1',
+        ),
+      );
+      final service = KtuberPlayerService(backend: backend);
+      scope = ProviderContainer(
+        overrides: [
+          playerServiceProvider.overrideWithValue(service),
+          innertubeClientProvider.overrideWithValue(
+            _ControllableInnertubeClient(
+              captionsHandler: (url) async {
+                requests.add(url);
+                if (url.contains('pending')) return pending.future;
+                return lines;
+              },
+            ),
+          ),
+        ],
+      );
+      addTearDown(service.dispose);
+      addTearDown(scope.dispose);
+    });
+
+    test('reattach loads preferred snapshot captions without a play', () async {
+      backend.snapshot = const BackendActiveSnapshot(
+        videoId: 'restored',
+        status: 'playing',
+        playGeneration: 4,
+        captionTracks: [
+          CaptionTrack(languageCode: 'ja', name: 'Japanese', url: 'ja'),
+          en,
+        ],
+      );
+      await scope.read(settingsProvider.notifier).ready;
+      scope
+          .read(settingsProvider.notifier)
+          .setCaptions(true, languageCode: 'en');
+      player();
+      await Future<void>.delayed(Duration.zero);
+      expect(current().captionTracks, hasLength(2));
+      expect(current().selectedCaptionTrack, en);
+      expect(current().captionLines, lines);
+      expect(requests, [en.url]);
+    });
+
+    test(
+      'timeline revokes old metadata; sparse events retain, explicit removals clear',
+      () async {
+        await player().playVideo(videoA);
+        await player().selectCaptionTrack(en);
+        await player().selectSecondaryCaption(
+          en.translatedTo('vi', 'Tiếng Việt'),
+        );
+        await event('state', 1, {'status': 'loading'});
+        await event('captionsChanged', 1, {});
+        expect(current().captionLines, lines);
+        expect(current().secondaryCaptionLines, lines);
+        expect(current().storyboardSpec, 'sheet1');
+        await event('timeline', 2, {});
+        expect(current().captionTracks, isEmpty);
+        expect(current().storyboardSpec, isNull);
+        await event('captionsChanged', 2, {'captionTracks': []});
+        expect(current().selectedCaptionTrack, isNull);
+        expect(current().secondaryCaptionTrack, isNull);
+        expect(current().captionLines, isEmpty);
+        expect(current().secondaryCaptionLines, isEmpty);
+        await event('captionsChanged', 1, {
+          'captionTracks': [en.toJson()],
+          'storyboardSpec': 'stale',
+        });
+        expect(current().captionTracks, isEmpty);
+        expect(current().storyboardSpec, isNull);
+        await event('captionsChanged', 2, {
+          'captionTracks': [en.toJson()],
+          'storyboardSpec': 'sheet2',
+        });
+        expect(current().captionLines, lines);
+        expect(current().storyboardSpec, 'sheet2');
+        await event('captionsChanged', 2, {
+          'captionTracks': [],
+          'storyboardSpec': null,
+        });
+        expect(current().selectedCaptionTrack, isNull);
+        expect(current().captionLines, isEmpty);
+        expect(current().storyboardSpec, isNull);
+      },
+    );
+
+    for (final primary in [false, true]) {
+      test(
+        'rotated source renews translated track (primary: $primary)',
+        () async {
+          await player().playVideo(videoA);
+          final vi = en.translatedTo('vi', 'Tiếng Việt');
+          await player().selectCaptionTrack(primary ? vi : en);
+          await player().selectSecondaryCaption(primary ? en : vi);
+          requests.clear();
+          await event('timeline', 2, {});
+          await event('state', 2, {'status': 'loading'});
+          await event('captionsChanged', 2, {
+            'captionTracks': [
+              {...en.toJson(), 'baseUrl': 'https://cc/new?lang=en'},
+            ],
+          });
+          expect(
+            requests,
+            unorderedEquals([
+              'https://cc/new?lang=en',
+              'https://cc/new?lang=en&tlang=vi',
+            ]),
+          );
+          expect(current().selectedCaptionTrack?.isTranslated, primary);
+          expect(current().secondaryCaptionTrack?.isTranslated, !primary);
+          expect(current().captionLines, lines);
+          expect(current().secondaryCaptionLines, lines);
+        },
+      );
+    }
+
+    test(
+      'only missing recovery metadata may be filled from an attempt-matched snapshot',
+      () async {
+        await player().playVideo(videoA);
+        await player().selectCaptionTrack(en);
+        for (final attempt in [2, 3]) {
+          final gate = backend.recovery = Completer<BackendActiveSnapshot?>();
+          await event('timeline', attempt, {});
+          expect(current().storyboardSpec, isNull);
+          if (attempt == 3) {
+            await event('captionsChanged', attempt, {
+              'captionTracks': [],
+              'storyboardSpec': null,
+            });
+          }
+          gate.complete(
+            BackendActiveSnapshot(
+              videoId: videoA.id,
+              sourceAttemptId: attempt,
+              captionTracks: const [en],
+              storyboardSpec: 'sheet$attempt',
+            ),
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(current().storyboardSpec, attempt == 2 ? 'sheet2' : isNull);
+          expect(current().captionLines, attempt == 2 ? lines : isEmpty);
+        }
+      },
+    );
+
+    test('a stale download cannot publish cues after removal', () async {
+      await player().playVideo(videoA);
+      await event('captionsChanged', 1, {
+        'captionTracks': [
+          {...en.toJson(), 'baseUrl': 'https://cc/pending'},
+        ],
+      });
+      final download = player().selectCaptionTrack(
+        current().captionTracks.single,
+      );
+      await event('timeline', 2, {});
+      await event('captionsChanged', 2, {'captionTracks': []});
+      pending.complete(lines);
+      await download;
+      expect(current().selectedCaptionTrack, isNull);
+      expect(current().captionLines, isEmpty);
+    });
+  });
 
   group('Media3 retry and restoration', () {
     late _FakeMedia3Backend backend;
@@ -88,6 +301,117 @@ void main() {
         expect(container.read(playerProvider).position.inMilliseconds, 24560);
       },
     );
+
+    test('speed rejection preserves confirmed rate and reports feedback', () async {
+      final player = container.read(playerProvider.notifier);
+      await player.playVideo(videoA);
+      await player.setSpeed(1.5);
+      expect(container.read(playerProvider).playbackRate, 1.5);
+      backend.acceptSpeed = false;
+      await player.setSpeed(2);
+      expect(container.read(playerProvider).playbackRate, 1.5);
+      expect(container.read(playerFeedbackProvider)?.message, 'Không thể đổi tốc độ phát.');
+    });
+
+    test('Repeat-One clears an end-of-video timer with feedback', () async {
+      final player = container.read(playerProvider.notifier);
+      await player.playVideo(videoA);
+      player.sleepAtEndOfVideo();
+      await player.toggleLoop(true);
+      expect(container.read(sleepTimerProvider), isNull);
+      expect(container.read(playerFeedbackProvider)?.message, contains('Đã tắt hẹn giờ'));
+    });
+
+    test('failed seek retains confirmed history and explicit retry target', () async {
+      final player = container.read(playerProvider.notifier);
+      final history = container.read(historyProvider.notifier);
+      await history.ready;
+      await player.playVideo(videoA, startPositionMs: 0);
+      backend.emitEvent(BackendPlayerEvent(
+        slot: 'main',
+        type: 'state',
+        data: {'videoId': videoA.id, 'status': 'playing'},
+      ));
+      backend.renderFrame(videoA.id);
+      backend.emitEvent(BackendPlayerEvent(
+        slot: 'main',
+        type: 'progress',
+        data: {
+          'videoId': videoA.id,
+          'positionMs': 10000,
+          'confirmedPositionMs': 10000,
+          'durationMs': 60000,
+        },
+      ));
+      await Future<void>.delayed(Duration.zero);
+      expect(history.getResumePosition(videoA.id), const Duration(seconds: 10));
+
+      await player.seek(const Duration(seconds: 42));
+      backend.emitEvent(BackendPlayerEvent(
+        slot: 'main',
+        type: 'progress',
+        data: {
+          'videoId': videoA.id,
+          'positionMs': 42000,
+          'confirmedPositionMs': null,
+          'durationMs': 60000,
+        },
+      ));
+      await Future<void>.delayed(Duration.zero);
+      expect(history.getResumePosition(videoA.id), const Duration(seconds: 10));
+      backend.emitEvent(BackendPlayerEvent(
+        slot: 'main',
+        type: 'state',
+        data: {'videoId': videoA.id, 'status': 'error', 'errorMessage': 'HTTP 403'},
+      ));
+      await Future<void>.delayed(Duration.zero);
+      await player.retryCurrentVideo();
+      expect(backend.lastStartPositionMs, 42000);
+      expect(history.getResumePosition(videoA.id), const Duration(seconds: 10));
+    });
+
+    test('watch history stores a coherent confirmed position and duration', () async {
+      final player = container.read(playerProvider.notifier);
+      final history = container.read(historyProvider.notifier);
+      await history.ready;
+      await player.playVideo(videoA, startPositionMs: 0);
+      backend.emitEvent(BackendPlayerEvent(
+        slot: 'main',
+        type: 'state',
+        data: {'videoId': videoA.id, 'status': 'playing'},
+      ));
+      backend.renderFrame(videoA.id);
+      void progress(int position, int duration, {bool confirmed = true}) {
+        backend.emitEvent(BackendPlayerEvent(
+          slot: 'main',
+          type: 'progress',
+          data: {
+            'videoId': videoA.id,
+            'positionMs': position,
+            'confirmedPositionMs': confirmed ? position : null,
+            'durationMs': duration,
+          },
+        ));
+      }
+      progress(15000, 212000);
+      progress(30000, 60000);
+      await Future<void>.delayed(Duration.zero);
+      currentHistory() => history.state.items.singleWhere(
+        (item) => item.video.id == videoA.id,
+      );
+      expect(currentHistory().positionMs, 30000);
+      expect(currentHistory().durationMs, 60000);
+      expect(currentHistory().watchProgress, .5);
+      progress(30000, 120000);
+      await Future<void>.delayed(Duration.zero);
+      expect(currentHistory().positionMs, 30000);
+      expect(currentHistory().durationMs, 120000);
+      progress(45000, 212000, confirmed: false);
+      await Future<void>.delayed(Duration.zero);
+      await player.stop();
+      expect(currentHistory().positionMs, 30000);
+      expect(currentHistory().durationMs, 120000);
+    });
 
     for (final warm in [false, true]) {
       test(
@@ -146,9 +470,151 @@ void main() {
       expect(container.read(playerProvider).currentVideo, videoB);
       expect(container.read(playerProvider).status, isNot(PlaybackStatus.idle));
     });
+
+    test('W2.8: a rejected stop leaves playback and the queue active', () async {
+      final player = container.read(playerProvider.notifier);
+      await player.playPlaylist([videoA, videoB]);
+      backend.emitEvent(
+        BackendPlayerEvent(
+          slot: 'main',
+          type: 'state',
+          data: {'videoId': videoA.id, 'status': 'playing'},
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+
+      backend.stopGate = Completer<bool>()..complete(false);
+      await player.stop();
+      backend.emitEvent(
+        BackendPlayerEvent(
+          slot: 'main',
+          type: 'progress',
+          data: {'videoId': videoA.id, 'positionMs': 2000},
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      final current = container.read(playerProvider);
+      expect(current.currentVideo, videoA);
+      expect(current.status, PlaybackStatus.playing);
+      expect(current.position, const Duration(seconds: 2));
+      await player.skipNext();
+      expect(container.read(playerProvider).currentVideo, videoB);
+    });
+
+    test('W2.1/F2: provisional live hint never writes VOD progress until LIVE_ARCHIVED', () async {
+      final player = container.read(playerProvider.notifier);
+      final history = container.read(historyProvider.notifier);
+      await history.ready;
+      await player.playLinkedVideo('live_x', Duration.zero, liveHint: true);
+      await Future<void>.delayed(const Duration(milliseconds: 360));
+      expect(container.read(playerProvider).showsLiveBadge, isTrue);
+      expect(container.read(playerProvider).resolvedLifecycle, 'UNKNOWN');
+
+      backend.emitEvent(
+        const BackendPlayerEvent(
+          slot: 'main',
+          type: 'state',
+          data: {'videoId': 'live_x', 'status': 'playing'},
+        ),
+      );
+      backend.emitEvent(
+        const BackendPlayerEvent(
+          slot: 'main',
+          type: 'firstFrame',
+          data: {'videoId': 'live_x', 'width': 1280, 'height': 720},
+        ),
+      );
+      backend.emitEvent(
+        const BackendPlayerEvent(
+          slot: 'main',
+          type: 'progress',
+          data: {
+            'videoId': 'live_x',
+            'positionMs': 45000,
+            'durationMs': 120000,
+            'requestedRole': 'LIVE',
+            'resolvedLifecycle': 'LIVE_ACTIVE',
+            'isLive': true,
+            'isSeekable': true,
+            'durationKnown': true,
+          },
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      await player.seek(const Duration(seconds: 60));
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(playerProvider).status, PlaybackStatus.playing);
+      expect(container.read(playerProvider).position, const Duration(minutes: 1));
+      expect(
+        history.state.items.firstWhere((i) => i.video.id == 'live_x').positionMs,
+        0,
+      );
+
+      backend.emitEvent(
+        const BackendPlayerEvent(
+          slot: 'main',
+          type: 'progress',
+          data: {
+            'videoId': 'live_x',
+            'positionMs': 60000,
+            'durationMs': 120000,
+            'requestedRole': 'WATCH',
+            'resolvedLifecycle': 'LIVE_ARCHIVED',
+            'isLive': false,
+            'isSeekable': true,
+            'durationKnown': true,
+          },
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(playerProvider).showsLiveBadge, isFalse);
+      await player.seek(const Duration(seconds: 90));
+      backend.emitEvent(const BackendPlayerEvent(
+        slot: 'main',
+        type: 'progress',
+        data: {
+          'videoId': 'live_x',
+          'positionMs': 90500,
+          'confirmedPositionMs': 90500,
+          'confirmedSeekTargetMs': 90000,
+          'durationMs': 120000,
+        },
+      ));
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        history.state.items.firstWhere((i) => i.video.id == 'live_x').positionMs,
+        90500,
+      );
+    });
   });
 
   group('PlayerNotifier Option B+ critical-path & safety guarantees', () {
+    test('queue controls tag each manual target synchronously, not automatic advance', () async {
+      final service = _ControllablePlayerService();
+      final container = ProviderContainer(
+        overrides: [
+          playerServiceProvider.overrideWithValue(service),
+          innertubeClientProvider.overrideWithValue(_ControllableInnertubeClient()),
+        ],
+      );
+      addTearDown(service.dispose);
+      addTearDown(container.dispose);
+      final player = container.read(playerProvider.notifier);
+      await player.playPlaylist([videoA, videoB]);
+      final next = player.skipNext();
+      final back = player.skipPrevious();
+      final jump = player.jumpToQueueItem(1);
+      expect(service.tapTargets, [videoA.id, videoB.id, videoA.id, videoB.id]);
+      await Future.wait([next, back, jump]);
+      expect(service.playedVideoIds, [videoA.id, videoB.id]);
+      await player.jumpToQueueItem(0);
+      service.tapTargets.clear();
+      player.handlePlaybackCompleted();
+      await Future<void>.delayed(Duration.zero);
+      expect(service.tapTargets, isEmpty);
+      expect(service.playedVideoIds.last, videoB.id);
+    });
+
     test('playVideo does NOT block on fetchWatchNext and populates watchNext asynchronously', () async {
       final watchNextCompleter = Completer<WatchNextResponse>();
       final service = _ControllablePlayerService(renderFirstFrameOnPlay: true);
@@ -164,7 +630,6 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      // playVideo must return even while fetchWatchNext has NOT completed yet.
       await container.read(playerProvider.notifier).playVideo(videoA);
 
       expect(service.playedVideoIds, ['vid_A']);
@@ -172,7 +637,6 @@ void main() {
       expect(container.read(playerProvider).currentVideo?.id, 'vid_A');
       expect(container.read(playerProvider).watchNextData, isNull);
 
-      // Now complete background /next response -> watchNextData appears.
       watchNextCompleter.complete(
         const WatchNextResponse(
           videoId: 'vid_A',
@@ -221,13 +685,11 @@ void main() {
 
       final notifier = container.read(playerProvider.notifier);
 
-      // User taps A, then rapidly taps B before A finishes.
       final futureA = notifier.playVideo(videoA);
       final futureB = notifier.playVideo(videoB);
 
       await futureB;
 
-      // B resolves its watchNext first
       watchNextBCompleter.complete(
         const WatchNextResponse(
           videoId: 'vid_B',
@@ -239,7 +701,6 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
 
-      // Now stale A resolves both playVideoById and fetchWatchNext!
       playACompleter.complete();
       watchNextACompleter.complete(
         const WatchNextResponse(
@@ -256,7 +717,6 @@ void main() {
       final state = container.read(playerProvider);
       expect(state.currentVideo?.id, 'vid_B');
       expect(state.watchNextData?.videoId, 'vid_B');
-      // History should only record B, never stale A
       expect(
         container.read(historyProvider).items.map((e) => e.video.id),
         ['vid_B'],
@@ -297,7 +757,6 @@ void main() {
 
       test('Pending captions can be toggled off by tapping CC again', () async {
         final pending = notifier.selectCaptionTrack(vi);
-        // The CC button chooses its next action from the provider synchronously.
         expect(container.read(playerProvider).selectedCaptionTrack, vi);
         await notifier.selectCaptionTrack(null);
         viFetch.complete(viLines);
@@ -397,13 +856,11 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       await notifier.selectCaptionTrack(track);
 
-      // Verify metadata is loaded before pause
       expect(container.read(playerProvider).watchNextData?.videoId, 'vid_A');
       expect(container.read(playerProvider).captionTracks, hasLength(1));
       expect(container.read(playerProvider).selectedCaptionTrack, track);
       expect(container.read(playerProvider).captionLines, captionLines);
 
-      // Pause and emit service paused state (which does NOT have watchNextData/captions)
       await notifier.pause();
       await Future<void>.delayed(Duration.zero);
       var state = container.read(playerProvider);
@@ -414,7 +871,6 @@ void main() {
       expect(state.captionLines, captionLines);
       expect(state.isFirstFrameRendered, isTrue);
 
-      // Resume and verify metadata is still intact
       await notifier.resume();
       await Future<void>.delayed(Duration.zero);
       state = container.read(playerProvider);
@@ -424,7 +880,6 @@ void main() {
       expect(state.selectedCaptionTrack, track);
       expect(state.captionLines, captionLines);
 
-      // Switching to video B clears old watchNextData, caption selection, and resets firstFrame
       await notifier.playVideo(videoB);
       state = container.read(playerProvider);
       expect(state.currentVideo?.id, 'vid_B');
@@ -481,7 +936,7 @@ void main() {
       );
       await notifier.prefetchPointerDown(candidate(''));
       await notifier.prefetchPointerDown(candidate('vid_1'));
-      await notifier.prefetchPointerDown(candidate('vid_1')); // duplicate within window
+      await notifier.prefetchPointerDown(candidate('vid_1'));
       await notifier.prefetchPointerDown(candidate('vid_2'));
       await notifier.prefetchPointerDown(candidate('short_1', isShort: true));
 
@@ -491,7 +946,6 @@ void main() {
         ('short_1', true),
       ]);
 
-      // Once vid_A is active, prefetching vid_A is skipped
       await notifier.playVideo(videoA);
       await notifier.prefetchPointerDown(videoA);
       expect(
@@ -583,7 +1037,7 @@ void main() {
       }
 
       Future<void> open(WidgetTester tester, String option) async {
-        await tester.tap(find.byIcon(Icons.settings_outlined));
+        await tester.tap(find.byIcon(KtuberIcons.settings));
         await tester.pumpAndSettle();
         await tester.tap(find.text(option));
         await tester.pumpAndSettle();
@@ -684,7 +1138,7 @@ void main() {
           await showTimer();
           await tester.tap(find.text('10 phút'));
           await tester.pumpAndSettle();
-          await tester.tap(find.byIcon(Icons.settings_outlined));
+          await tester.tap(find.byIcon(KtuberIcons.settings));
           await tester.pumpAndSettle();
           expect(find.text('Còn 10:00'), findsOneWidget);
           await tester.pump(const Duration(seconds: 28));
@@ -694,7 +1148,6 @@ void main() {
           expect(selected(), const Duration(minutes: 10));
           await tester.tap(find.text('Tắt hẹn giờ'));
           await tester.pumpAndSettle();
-          // The controls faded behind the countdown sheet.
           await tester.tapAt(const Offset(20, 100));
           await tester.pump(const Duration(milliseconds: 350));
           await tester.pumpAndSettle();
@@ -798,7 +1251,7 @@ void main() {
         );
       }
 
-      testWidgets('300ms releases WatchNext and history without a first frame', (
+      testWidgets('300ms releases WatchNext metadata without recording history before a first frame', (
         tester,
       ) async {
         init();
@@ -811,11 +1264,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 1));
         expect(calls, ['play:vid_A', 'next:vid_A']);
         expect(container.read(playerProvider).isFirstFrameRendered, isFalse);
-        expect(container.read(historyProvider).items.single.video.id, videoA.id);
+        expect(container.read(historyProvider).items, isEmpty);
         playGate.complete(const BackendPlayResult(videoId: 'vid_A'));
         await started;
         backend.renderFrame(videoA.id);
         await tester.pump();
+        expect(container.read(historyProvider).items.single.video.id, videoA.id);
         expect(calls, hasLength(2));
       });
 
@@ -830,6 +1284,149 @@ void main() {
           await Future<void>.delayed(Duration.zero);
           expect(calls, ['play:${latest.id}', 'next:${latest.id}']);
           expect(container.read(playerProvider).watchNextData?.videoId, latest.id);
+        });
+      }
+
+      testWidgets('reselecting A invalidates A1 before A2 has resolved its defaults', (tester) async {
+        init();
+        final old = notifier.playVideo(videoA);
+        await tester.pump();
+        final oldReply = playGate;
+        playGate = Completer<BackendPlayResult?>();
+        final seen = <int?>[];
+        container.listen(playerProvider, (_, value) {
+          if (value.isFirstFrameRendered) seen.add(value.textureId);
+        });
+        final latest = notifier.playVideo(videoA);
+        oldReply.complete(const BackendPlayResult(
+          videoId: 'vid_A', playGeneration: 1, textureId: 41,
+          preDecodedHit: true, firstFrameRendered: true, isPlaying: true,
+          telemetry: {'T1_Tap': 10},
+        ));
+        await tester.pump();
+        expect(calls, ['play:vid_A', 'play:vid_A']);
+        playGate.complete(const BackendPlayResult(
+          videoId: 'vid_A', playGeneration: 2, textureId: 42,
+        ));
+        await Future.wait([old, latest]);
+        await tester.pump();
+        expect(seen, isEmpty);
+        expect(container.read(playerProvider).textureId, 42);
+        expect(container.read(playerProvider).lastTelemetry, isNull);
+        expect(container.read(historyProvider).items, isEmpty);
+        backend.emitEvent(const BackendPlayerEvent(
+          slot: 'main', type: 'firstFrame',
+          data: {'videoId': 'vid_A', 'playGeneration': 2, 'textureId': 42},
+        ));
+        await tester.pump();
+        expect(seen, isNotEmpty);
+        expect(seen, everyElement(42));
+        expect(calls.last, 'next:vid_A');
+      });
+
+      for (final order in ['012', '021', '102', '120', '201', '210']) {
+        testWidgets('A → B → A: only A2 can win, reply order $order', (tester) async {
+          init();
+          final requests = <Future<void>>[];
+          final gates = <Completer<BackendPlayResult?>>[];
+          for (final video in [videoA, videoB, videoA]) {
+            playGate = Completer<BackendPlayResult?>();
+            gates.add(playGate);
+            requests.add(notifier.playVideo(video));
+            await tester.pump(const Duration(milliseconds: 10));
+          }
+          expect(calls, ['play:vid_A', 'play:vid_B', 'play:vid_A']);
+          for (final index in order.split('').map(int.parse)) {
+            final id = index == 1 ? videoB.id : videoA.id;
+            final tag = {'videoId': id, 'playGeneration': index + 1};
+            backend.emitEvent(BackendPlayerEvent(
+              slot: 'main', type: 'firstFrame',
+              data: {...tag, 'textureId': 51 + index, 'telemetry': {'T1_Tap': 10 * index}},
+            ));
+            await tester.pump();
+            if (index == 1) {
+              gates[index].completeError(StateError('late B error'));
+            } else {
+              gates[index].complete(BackendPlayResult(
+                videoId: id, playGeneration: index + 1, textureId: 51 + index,
+              ));
+            }
+            await tester.pump();
+            backend.emitEvent(BackendPlayerEvent(
+              slot: 'main', type: 'state',
+              data: {...tag, 'status': index == 2 ? 'playing' : 'error'},
+            ));
+            await tester.pump();
+            final state = container.read(playerProvider);
+            expect(state.currentVideo?.id, videoA.id);
+            expect(state.isFirstFrameRendered, gates.last.isCompleted);
+            expect(state.status, gates.last.isCompleted ? PlaybackStatus.playing : PlaybackStatus.loading);
+            expect(state.textureId, gates.last.isCompleted ? 53 : 101);
+            expect(state.lastTelemetry?['playGeneration'], gates.last.isCompleted ? 3 : null);
+          }
+          await Future.wait(requests);
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(container.read(historyProvider).items.single.video.id, videoA.id);
+          expect(calls.where((call) => call.startsWith('next:')), ['next:vid_A']);
+        });
+      }
+
+      for (final gap in [0, 16, 40, 80, 120, 240]) {
+        testWidgets('card A → Back → B → Back → A while loading, ${gap}ms after reveal', (tester) async {
+          init();
+          tester.view.physicalSize = const Size(390, 900);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.resetPhysicalSize);
+          addTearDown(tester.view.resetDevicePixelRatio);
+          await tester.pumpWidget(UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(home: PersistentShell(tabs: [
+              Consumer(builder: (context, ref, _) => ListView(children: [
+                for (final video in [videoA, videoB])
+                  VideoCard(
+                    key: ValueKey(video.id),
+                    video: video,
+                    onPointerDown: () => notifier.prefetchPointerDown(video),
+                    onTap: () => openWatch(context, ref, video),
+                  ),
+              ])),
+              const SizedBox(), const SizedBox(), const SizedBox(),
+            ])),
+          ));
+          final pending = <Completer<BackendPlayResult?>>[];
+          for (final video in [videoA, videoB, videoA]) {
+            if (pending.isNotEmpty) {
+              await tester.binding.handlePopRoute();
+              await tester.pump();
+              if (gap != 0) await tester.pump(Duration(milliseconds: gap));
+            }
+            playGate = Completer<BackendPlayResult?>();
+            pending.add(playGate);
+            final origin = tester.getTopLeft(find.byKey(ValueKey(video.id)));
+            await tester.tapAt(origin + const Offset(100, 80));
+            await tester.pump();
+            expect(container.read(playerExpandedProvider), isTrue);
+            expect(container.read(playerProvider).currentVideo?.id, video.id);
+            expect(container.read(playerProvider).isFirstFrameRendered, isFalse);
+            expect(find.byKey(const ValueKey('video_poster_overlay')), findsOneWidget);
+          }
+          expect(calls, ['play:vid_A', 'play:vid_B', 'play:vid_A']);
+          pending.last.complete(const BackendPlayResult(
+            videoId: 'vid_A', playGeneration: 3, textureId: 53,
+            firstFrameRendered: true, preDecodedHit: true, isPlaying: true,
+          ));
+          await tester.pump();
+          pending[1].completeError(StateError('cancelled B'));
+          pending.first.complete(const BackendPlayResult(
+            videoId: 'vid_A', playGeneration: 1, textureId: 51,
+            firstFrameRendered: true, preDecodedHit: true, isPlaying: true,
+          ));
+          await tester.pump(const Duration(milliseconds: 400));
+          expect(tester.widget<Texture>(find.byType(Texture, skipOffstage: false)).textureId, 53);
+          expect(container.read(playerProvider).isPlaying, isTrue);
+          expect(find.byKey(const ValueKey('video_poster_overlay')), findsNothing);
+          expect(calls.where((call) => call.startsWith('next:')), ['next:vid_A']);
+          await tester.pumpWidget(const SizedBox());
         });
       }
 
@@ -932,7 +1529,6 @@ void main() {
 
         final notifier = container.read(playerProvider.notifier);
 
-        // 1. Play Video A (populates captions, audio tracks, 360p quality)
         await notifier.playVideo(videoA);
         await Future<void>.delayed(Duration.zero);
         var st = container.read(playerProvider);
@@ -941,8 +1537,6 @@ void main() {
         expect(st.availableAudioTracks, [audioA]);
         expect(st.selectedAudioTrack?.id, 'vi.a');
 
-        // 2. Switch to Video B (in-flight loading): real KtuberPlayerService emits
-        // loading while retaining Video A's captionTracks/tracks in _state!
         final playBFuture = notifier.playVideo(videoB);
         await Future<void>.delayed(Duration.zero);
 
@@ -955,8 +1549,6 @@ void main() {
         expect(st.availableAudioTracks, isEmpty);
         expect(st.selectedAudioTrack, isNull);
 
-        // 3. Complete Video B with NO captions and NO audio tracks -> Video A's
-        // metadata MUST NOT bleed into Video B!
         playBCompleter.complete(
           const BackendPlayResult(
             videoId: 'vid_B',
@@ -978,7 +1570,6 @@ void main() {
         expect(st.availableAudioTracks, isEmpty);
         expect(st.selectedAudioTrack, isNull);
 
-        // 4. Switch to Video C (has its own caption track) -> properly updated
         await notifier.playVideo(videoC);
         await Future<void>.delayed(Duration.zero);
         st = container.read(playerProvider);
@@ -986,6 +1577,35 @@ void main() {
         expect(st.selectedQuality, '1080p');
       },
     );
+
+    test('a refreshed source needs its own frame but ordinary buffering keeps the current frame', () async {
+      final backend = _FakeMedia3Backend(
+        onPlayVideo: (_, id) async => BackendPlayResult(videoId: id, playGeneration: 8),
+      );
+      final service = KtuberPlayerService(backend: backend);
+      final container = ProviderContainer(overrides: [
+        playerServiceProvider.overrideWithValue(service),
+        innertubeClientProvider.overrideWithValue(_ControllableInnertubeClient()),
+      ]);
+      addTearDown(container.dispose);
+      await container.read(playerProvider.notifier).playVideo(videoA);
+      Future<void> send(String type, Map<String, dynamic> data, bool ready) async {
+        backend.emitEvent(BackendPlayerEvent(slot: 'main', type: type, data: {
+          'videoId': videoA.id, 'playGeneration': 8, ...data,
+        }));
+        await Future<void>.delayed(Duration.zero);
+        expect(service.state.isFirstFrameRendered, ready);
+        expect(container.read(playerProvider).isFirstFrameRendered, ready);
+      }
+
+      await send('firstFrame', {'telemetry': {'ttffMs': 90}}, true);
+      await send('state', {'status': 'loading'}, true);
+      await send('state', {'status': 'loading', 'isFirstFrameRendered': false}, false);
+      await send('state', {'status': 'playing'}, false);
+      await send('firstFrame', {'playGeneration': 7}, false);
+      await send('firstFrame', {}, true);
+      expect(container.read(playerProvider).lastTelemetry?['ttffMs'], 90);
+    });
 
     test(
       'delayed backend events after stop() NEVER revive an idle player, and pause/resume respect state & generation guards',
@@ -1010,21 +1630,17 @@ void main() {
 
         final notifier = container.read(playerProvider.notifier);
 
-        // pause()/resume() while idle are safe no-ops
         await notifier.pause();
         expect(container.read(playerProvider).status, PlaybackStatus.idle);
         await notifier.resume();
         expect(container.read(playerProvider).status, PlaybackStatus.idle);
 
-        // Play Video A (remains loading until backend emits playing)
         await notifier.playVideo(videoA);
         expect(container.read(playerProvider).status, PlaybackStatus.loading);
 
-        // resume() while still loading MUST NOT prematurely flip to playing
         await notifier.resume();
         expect(container.read(playerProvider).status, PlaybackStatus.loading);
 
-        // Backend transitions to playing + firstFrame
         backend.emitEvent(
           const BackendPlayerEvent(
             slot: KtuberPlayerBackend.mainSlot,
@@ -1043,12 +1659,10 @@ void main() {
         expect(container.read(playerProvider).status, PlaybackStatus.playing);
         expect(container.read(playerProvider).isFirstFrameRendered, isTrue);
 
-        // Stop playback
         await notifier.stop();
         expect(container.read(playerProvider).status, PlaybackStatus.idle);
         expect(container.read(playerProvider).currentVideo, isNull);
 
-        // Simulate delayed native progress / firstFrame / playing events after stop()
         backend.emitEvent(
           const BackendPlayerEvent(
             slot: KtuberPlayerBackend.mainSlot,
@@ -1108,7 +1722,6 @@ void main() {
         await notifier.playVideo(videoA);
         expect(requestedHeights.last, 2160);
 
-        // Start pause() on A, then immediately switch to B before pause completes
         final pauseFuture = notifier.pause();
         await notifier.playVideo(videoB);
         pauseCompleter.complete(true);
@@ -1161,7 +1774,6 @@ void main() {
 
         final notifier = container.read(playerProvider.notifier);
 
-        // 1. Plain localPath with spaces & '#' is encoded as a valid file:// URI
         await notifier.playOfflineVideo(
           video: videoA,
           localPath: '/data/user/0/com.ktuber/files/my video #1.mp4',
@@ -1173,7 +1785,6 @@ void main() {
         expect(container.read(playerProvider).selectedQuality, 'Offline');
         expect(watchNextCalls, 0);
 
-        // 2. Explicit file:// localUri passes through unchanged
         await notifier.playOfflineVideo(
           video: videoB,
           localUri: 'file:///storage/emulated/0/Download/clip.mp4',
@@ -1186,7 +1797,6 @@ void main() {
         expect(container.read(playerProvider).selectedQuality, 'Offline');
         expect(watchNextCalls, 0);
 
-        // 2b. Single-slash RFC 8089 file:/... URI passes through without Uri.file mangling
         await notifier.playOfflineVideo(
           video: videoB,
           localUri: 'file:/storage/emulated/0/Download/my clip.mp4',
@@ -1197,7 +1807,6 @@ void main() {
         );
         expect(watchNextCalls, 0);
 
-        // 3. playVideo(video, localUri: 'content://...') routes offline without watchNext
         await notifier.playVideo(
           videoA,
           localUri: 'content://media/external/video/media/42',
@@ -1208,15 +1817,12 @@ void main() {
         );
         expect(watchNextCalls, 0);
 
-        // 4. Empty localPath fails cleanly with PlaybackStatus.error and zero backend calls
         final countBeforeEmpty = recordedLocalUris.length;
         await notifier.playOfflineVideo(video: videoA, localPath: '   ');
         expect(recordedLocalUris.length, countBeforeEmpty);
         expect(container.read(playerProvider).status, PlaybackStatus.error);
         expect(watchNextCalls, 0);
 
-        // 5. Remote https:// URL or authority-less content:// passed to playOfflineVideo
-        //    is rejected cleanly with PlaybackStatus.error and ZERO backend calls!
         await notifier.playOfflineVideo(
           video: videoA,
           localUri: 'https://example.com/remote.mp4',
@@ -1236,7 +1842,7 @@ void main() {
   });
 }
 
-class _FakeMedia3Backend implements KtuberPlayerBackend {
+class _FakeMedia3Backend extends KtuberPlayerBackend {
   final Future<BackendPlayResult?> Function(String slot, String videoId)?
       onPlayVideo;
   final Future<BackendPlayResult?> Function(
@@ -1253,6 +1859,12 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
   final Future<bool> Function(String slot)? onPause;
 
   final _events = StreamController<BackendPlayerEvent>.broadcast();
+  Completer<BackendActiveSnapshot?>? recovery;
+
+  @override
+  Future<BackendActiveSnapshot?> getSlotSnapshot(String slot) async =>
+      recovery?.future;
+
   BackendActiveSnapshot? snapshot;
   Completer<bool>? stopGate;
   bool? lastForceRefresh;
@@ -1298,6 +1910,7 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
     List<String> videoIds, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
+    Map<String, String>? standbyMetadata,
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
   }) async => true;
@@ -1322,6 +1935,7 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
     String? thumbnailUrl,
     bool preferVietnameseAudio = true,
     bool loop = true,
+    bool forceRefresh = false,
   }) async => playVideo(
     slot: KtuberPlayerBackend.shortsSlot,
     videoId: videoId,
@@ -1332,6 +1946,7 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
     preferVietnameseAudio: preferVietnameseAudio,
     autoPlay: true,
     loop: loop,
+    forceRefresh: forceRefresh,
   );
 
   @override
@@ -1382,7 +1997,9 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
   Future<bool> seekTo(String slot, int positionMs) async => true;
 
   @override
-  Future<bool> setPlaybackRate(String slot, double rate) async => true;
+  Future<bool> setPlaybackRate(String slot, double rate) async => acceptSpeed;
+
+  bool acceptSpeed = true;
 
   @override
   Future<bool> setLooping(String slot, bool looping) async => true;
@@ -1391,7 +2008,11 @@ class _FakeMedia3Backend implements KtuberPlayerBackend {
   Future<bool> setVolume(String slot, double volume) async => true;
 
   @override
-  Future<bool> setQuality(String slot, int maxHeight) async => true;
+  Future<bool> setQuality(
+    String slot,
+    int maxHeight, {
+    bool fixedMode = false,
+  }) async => true;
 
   @override
   Future<bool> setAudioTrack(
@@ -1428,6 +2049,10 @@ class _ControllablePlayerService extends KtuberPlayerService {
   );
 
   final playedVideoIds = <String>[];
+  final tapTargets = <String>[];
+  @override
+  void markWatchTap(String videoId) => tapTargets.add(videoId);
+
   final prefetchedCalls = <(String, bool)>[];
   final selectedQualities = <String>[];
   final selectedAudioTracks = <AudioTrack>[];
@@ -1470,6 +2095,7 @@ class _ControllablePlayerService extends KtuberPlayerService {
     VideoItem video, {
     int? preferredQualityHeight,
     bool preferVietnameseAudio = true,
+    bool autoPlay = true,
     bool forceRefresh = false,
     int startPositionMs = 0,
     String? localUri,
@@ -1497,8 +2123,7 @@ class _ControllablePlayerService extends KtuberPlayerService {
   }
 
   @override
-  Future<void> pause() async {
-    // Deliberately emit a state with NO watchNextData / captions like real engine
+  Future<bool> pause() async {
     emitMain(
       KtuberPlayerState(
         status: PlaybackStatus.paused,
@@ -1506,10 +2131,11 @@ class _ControllablePlayerService extends KtuberPlayerService {
         textureId: _mainState.textureId,
       ),
     );
+    return true;
   }
 
   @override
-  Future<void> resume() async {
+  Future<bool> resume() async {
     emitMain(
       KtuberPlayerState(
         status: PlaybackStatus.playing,
@@ -1517,10 +2143,14 @@ class _ControllablePlayerService extends KtuberPlayerService {
         textureId: _mainState.textureId,
       ),
     );
+    return true;
   }
 
   @override
-  Future<bool> setQuality(String qualityLabel) async {
+  Future<bool> setQuality(
+    String qualityLabel, {
+    bool fixedMode = false,
+  }) async {
     selectedQualities.add(qualityLabel);
     return true;
   }

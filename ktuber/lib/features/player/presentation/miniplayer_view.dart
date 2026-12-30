@@ -1,16 +1,22 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/player/player_state.dart';
 import '../../../core/player/playback_queue.dart';
+import '../../../core/theme/ktuber_icons.dart';
 import '../../../core/theme/yt_theme.dart';
 import '../providers/player_provider.dart';
+import 'watch_raster_timing.dart';
 
 class MiniplayerView extends ConsumerWidget {
   const MiniplayerView({super.key, this.showSurface = true});
 
   final bool showSurface;
+
+  static Widget _buildPosterFallback(Color accent) =>
+      Center(child: Icon(KtuberIcons.playCircle, color: accent, size: 30));
 
   static double heightOf(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
@@ -28,9 +34,16 @@ class MiniplayerView extends ConsumerWidget {
     }
 
     final isPlaying = ref.watch(playerProvider.select((s) => s.isPlaying));
+    final (isLoading, showPause) = ref.watch(
+      playerProvider.select((s) => (s.isLoading, s.intendsToPlay)),
+    );
     final hasError = ref.watch(
       playerProvider.select((s) => s.status == PlaybackStatus.error),
     );
+    final errorDiagnostic = hasError
+        ? ref.watch(playerProvider.select((s) => s.lastDiagnostic))
+        : null;
+    final canRetryError = errorDiagnostic?.retryEligible ?? true;
     final isExpanded = ref.watch(playerExpandedProvider);
     final textureId = ref.watch(playerProvider.select((s) => s.textureId));
     final isFirstFrameRendered = ref.watch(
@@ -38,47 +51,89 @@ class MiniplayerView extends ConsumerWidget {
     );
     final videoWidth = ref.watch(playerProvider.select((s) => s.videoWidth));
     final videoHeight = ref.watch(playerProvider.select((s) => s.videoHeight));
-    final audioOnly = ref.watch(playerProvider.select((s) => s.isAudioOnlyMode));
-    final showTexture = !audioOnly && showSurface && !isExpanded && textureId != null;
+    final audioOnly = ref.watch(
+      playerProvider.select((s) => s.isAudioOnlyMode),
+    );
+    final isLive = ref.watch(
+      playerProvider.select((s) => !s.isOffline && s.showsLiveBadge),
+    );
+    final showTexture =
+        !audioOnly && showSurface && !isExpanded && textureId != null;
+    final telemetry = showTexture && isFirstFrameRendered
+        ? ref.watch(playerProvider.select((s) => s.lastTelemetry))
+        : null;
     final order = ref.watch(playbackQueueProvider);
-    final hasNext =
-        order.hasNext ||
-        ref.watch(
-          playerProvider.select(
-            (s) => s.watchNextData?.relatedVideos.isNotEmpty == true,
-          ),
-        );
+    final hasNext = ref.watch(canSkipNextProvider);
 
     void expand() => ref.read(playerExpandedProvider.notifier).state = true;
-    void close() {
+    Future<void> close() {
       ref.read(playerExpandedProvider.notifier).state = false;
-      ref.read(playerProvider.notifier).stop();
+      return ref.read(playerProvider.notifier).stop();
     }
 
+    final p = context.palette;
     final height = heightOf(context);
+    final countdown = ref.watch(autoplayCountdownProvider);
 
     return _SwipeMiniplayer(
       key: ValueKey(video?.id),
       onExpand: expand,
       onClose: close,
       child: Material(
-        color: Theme.of(context).colorScheme.surface,
+        color: p.surface,
         child: DecoratedBox(
           position: DecorationPosition.foreground,
-          decoration: const BoxDecoration(
-            border: Border(top: BorderSide(width: 0.5, color: YtTheme.divider)),
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(width: 0.5, color: p.hairline)),
           ),
           child: SafeArea(
             top: false,
             bottom: false,
             child: LayoutBuilder(
               builder: (context, constraints) {
-                // Shrink the poster before sacrificing the title or touch targets.
+                if (countdown != null) {
+                  return _MiniBar(
+                    height: height,
+                    onExpand: expand,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              'Tiếp theo sau ${countdown.secondsRemaining} giây',
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: ref
+                                .read(playerProvider.notifier)
+                                .cancelAutoplay,
+                            child: const Text('Hủy'),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }
                 final showPrevious =
                     order.current != null && constraints.maxWidth >= 240;
                 final content =
                     constraints.maxWidth - (showPrevious ? 4 : 3) * 44 - 10;
                 final posterWidth = (content - 64).clamp(0.0, 106.0);
+                if (posterWidth > 0 &&
+                    showTexture &&
+                    telemetry != null &&
+                    telemetry['videoId'] == video?.id) {
+                  ref
+                      .read(miniRasterTimingProvider)
+                      .observe(
+                        telemetry,
+                        textureId: textureId,
+                        playing: isPlaying,
+                      );
+                }
                 return _MiniBar(
                   height: height,
                   onExpand: expand,
@@ -88,7 +143,7 @@ class MiniplayerView extends ConsumerWidget {
                         width: posterWidth,
                         height: posterWidth * 60 / 106,
                         child: ColoredBox(
-                          color: Colors.black,
+                          color: audioOnly ? p.surfaceTonal : Colors.black,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
@@ -103,46 +158,46 @@ class MiniplayerView extends ConsumerWidget {
                                     height: videoHeight > 0
                                         ? videoHeight.toDouble()
                                         : 9,
-                                    child: Texture(textureId: textureId),
+                                    child: Texture(
+                                      textureId: textureId,
+                                      freeze: !isFirstFrameRendered,
+                                    ),
                                   ),
                                 ),
                               if (audioOnly)
-                                const Tooltip(message: 'Xem video', child: Icon(Icons.headphones, color: Colors.white))
-                              else
-                              IgnorePointer(
-                                child: AnimatedOpacity(
-                                  opacity: (showTexture && isFirstFrameRendered)
-                                      ? 0.0
-                                      : 1.0,
-                                  duration: YtTheme.posterFade,
-                                  child:
-                                      (video != null &&
-                                          video.thumbnailUrl.isNotEmpty)
-                                      ? CachedNetworkImage(
-                                          imageUrl: video.thumbnailUrl,
-                                          memCacheWidth: (posterWidth *
-                                                  MediaQuery.devicePixelRatioOf(context))
-                                              .round()
-                                              .clamp(160, 1280),
-                                          fit: BoxFit.cover,
-                                          errorWidget: (context, url, error) =>
-                                              const Center(
-                                                child: Icon(
-                                                  Icons.play_circle_fill,
-                                                  color: YtTheme.accent,
-                                                  size: 32,
-                                                ),
-                                              ),
-                                        )
-                                      : const Center(
-                                          child: Icon(
-                                            Icons.play_circle_fill,
-                                            color: YtTheme.accent,
-                                            size: 32,
-                                          ),
-                                        ),
+                                Tooltip(
+                                  message: 'Mở trình phát',
+                                  child: Icon(
+                                    KtuberIcons.headphones,
+                                    color: p.inkPrimary,
+                                  ),
+                                )
+                              else if (!showTexture || !isFirstFrameRendered)
+                                IgnorePointer(
+                                  key: const ValueKey('mini_video_poster'),
+                                  child: ColoredBox(
+                                    color: Colors.black,
+                                    child:
+                                        video != null &&
+                                            video.thumbnailUrl.isNotEmpty
+                                        ? CachedNetworkImage(
+                                            imageUrl: video.thumbnailUrl,
+                                            fadeInDuration: Duration.zero,
+                                            fadeOutDuration: Duration.zero,
+                                            memCacheWidth:
+                                                (posterWidth *
+                                                        MediaQuery.devicePixelRatioOf(
+                                                          context,
+                                                        ))
+                                                    .round()
+                                                    .clamp(160, 1280),
+                                            fit: BoxFit.cover,
+                                            errorWidget: (_, _, _) =>
+                                                _buildPosterFallback(p.inkSecondary),
+                                          )
+                                        : _buildPosterFallback(p.inkSecondary),
+                                  ),
                                 ),
-                              ),
                             ],
                           ),
                         ),
@@ -157,15 +212,65 @@ class MiniplayerView extends ConsumerWidget {
                               video?.title ?? '',
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
-                              style: YtTheme.miniTitle.copyWith(color: Theme.of(context).colorScheme.onSurface),
+                              style: YtTheme.miniTitle.copyWith(
+                                color: p.inkPrimary,
+                              ),
                             ),
                             const SizedBox(height: 2),
-                            Text(
-                              audioOnly ? 'Đang nghe nền (chỉ âm thanh)' : video?.author ?? '',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: YtTheme.miniAuthor.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
-                            ),
+                            if (!hasError && !audioOnly && isLive)
+                              Row(
+                                children: [
+                                  Container(
+                                    width: 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      color: p.live,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Trực tiếp',
+                                    style: TextStyle(
+                                      color: p.live,
+                                      fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                  if ((video?.author ?? '').isNotEmpty) ...[
+                                    Text(
+                                      ' · ',
+                                      style: YtTheme.miniAuthor.copyWith(
+                                        color: p.inkSecondary,
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Text(
+                                        video!.author,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: YtTheme.miniAuthor.copyWith(
+                                          color: p.inkSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
+                              )
+                            else
+                              Text(
+                                hasError
+                                    ? (errorDiagnostic?.title ??
+                                          'Lỗi phát video')
+                                    : (audioOnly
+                                          ? 'Chỉ âm thanh'
+                                          : video?.author ?? ''),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: YtTheme.miniAuthor.copyWith(
+                                  color: hasError ? p.danger : p.inkSecondary,
+                                ),
+                              ),
                           ],
                         ),
                       ),
@@ -177,33 +282,70 @@ class MiniplayerView extends ConsumerWidget {
                             onPressed: () => ref
                                 .read(playerProvider.notifier)
                                 .skipPrevious(),
-                            icon: const Icon(Icons.skip_previous_rounded),
+                            icon: Icon(
+                              KtuberIcons.skipPrevious,
+                              size: 20,
+                              color: p.inkPrimary,
+                            ),
                           ),
                         ),
                       SizedBox.square(
                         dimension: 44,
-                        child: IconButton(
-                          icon: Icon(
-                            hasError
-                                ? Icons.refresh_rounded
-                                : (isPlaying ? Icons.pause : Icons.play_arrow),
-                            color: hasError
-                                ? YtTheme.accent
-                                : Theme.of(context).colorScheme.onSurface,
-                          ),
-                          tooltip: hasError
-                              ? 'Thử lại'
-                              : (isPlaying ? 'Tạm dừng' : 'Phát'),
-                          onPressed: () {
-                            final player = ref.read(playerProvider.notifier);
-                            if (hasError) {
-                              player.retryCurrentVideo();
-                            } else if (isPlaying) {
-                              player.pause();
-                            } else {
-                              player.resume();
-                            }
-                          },
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            if (isLoading)
+                              Positioned.fill(
+                                left: 5,
+                                top: 5,
+                                right: 5,
+                                bottom: 5,
+                                child: IgnorePointer(
+                                  child: RepaintBoundary(
+                                    child: CircularProgressIndicator(
+                                      semanticsLabel: 'Đang tải',
+                                      strokeWidth: 1.5,
+                                      color: p.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            IconButton(
+                              icon: Icon(
+                                hasError
+                                    ? (canRetryError
+                                          ? KtuberIcons.refresh
+                                          : KtuberIcons.error)
+                                    : (showPause
+                                          ? KtuberIcons.pause
+                                          : KtuberIcons.play),
+                                size: 20,
+                                color: hasError ? p.danger : p.inkPrimary,
+                              ),
+                              tooltip: hasError
+                                  ? (canRetryError
+                                        ? 'Thử lại'
+                                        : (errorDiagnostic?.title ??
+                                              'Không thể phát video'))
+                                  : (showPause ? 'Tạm dừng' : 'Phát'),
+                              onPressed: hasError && !canRetryError
+                                  ? null
+                                  : () {
+                                      final player = ref.read(
+                                        playerProvider.notifier,
+                                      );
+                                      if (hasError) {
+                                        player.retryCurrentVideo();
+                                      } else if (ref
+                                          .read(playerProvider)
+                                          .intendsToPlay) {
+                                        player.pause();
+                                      } else {
+                                        player.resume();
+                                      }
+                                    },
+                            ),
+                          ],
                         ),
                       ),
                       SizedBox.square(
@@ -214,7 +356,11 @@ class MiniplayerView extends ConsumerWidget {
                                     ref.read(playerProvider.notifier).skipNext()
                               : null,
                           tooltip: 'Video tiếp theo',
-                          icon: const Icon(Icons.skip_next_rounded),
+                          icon: Icon(
+                            KtuberIcons.skipNext,
+                            size: 20,
+                            color: hasNext ? p.inkPrimary : p.inkDisabled,
+                          ),
                         ),
                       ),
                       SizedBox.square(
@@ -222,8 +368,10 @@ class MiniplayerView extends ConsumerWidget {
                         child: IconButton(
                           onPressed: close,
                           tooltip: 'Đóng trình phát',
-                          icon: const Icon(
-                            Icons.close,
+                          icon: Icon(
+                            KtuberIcons.close,
+                            size: 20,
+                            color: p.inkSecondary,
                           ),
                         ),
                       ),
@@ -280,16 +428,17 @@ class _MiniProgress extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
     final progress = ref.watch(playerProvider.select((s) => s.progress));
     return IgnorePointer(
       child: ColoredBox(
-        color: const Color(0x33ffffff),
+        color: p.hairline,
         child: FractionallySizedBox(
           alignment: Alignment.centerLeft,
           widthFactor: progress,
-          child: const ColoredBox(
-            key: ValueKey('miniplayer_played'),
-            color: YtTheme.accent,
+          child: ColoredBox(
+            key: const ValueKey('miniplayer_played'),
+            color: p.actionBg,
           ),
         ),
       ),
@@ -297,8 +446,6 @@ class _MiniProgress extends ConsumerWidget {
   }
 }
 
-// Keep one surface mounted while tracking the finger. Only change the
-// player state once the gesture commits, never during a cancelled drag.
 class _SwipeMiniplayer extends StatefulWidget {
   const _SwipeMiniplayer({
     super.key,
@@ -307,7 +454,7 @@ class _SwipeMiniplayer extends StatefulWidget {
     required this.child,
   });
   final VoidCallback onExpand;
-  final VoidCallback onClose;
+  final Future<void> Function() onClose;
   final Widget child;
 
   @override
@@ -317,7 +464,10 @@ class _SwipeMiniplayer extends StatefulWidget {
 class _SwipeMiniplayerState extends State<_SwipeMiniplayer>
     with SingleTickerProviderStateMixin {
   late final _offset = AnimationController.unbounded(vsync: this);
+  static const _dismissThreshold = 32.0;
   double _travel = 0;
+  bool _hapticSent = false;
+  bool _closing = false;
 
   @override
   void dispose() {
@@ -325,7 +475,7 @@ class _SwipeMiniplayerState extends State<_SwipeMiniplayer>
     super.dispose();
   }
 
-  void _settle() {
+  void _animateBackToRest() {
     _offset.animateTo(
       0,
       duration: YtTheme.dragReturn,
@@ -333,44 +483,75 @@ class _SwipeMiniplayerState extends State<_SwipeMiniplayer>
     );
   }
 
-  void _finish(DragEndDetails details) {
-    _settle();
+  Future<void> _handleVerticalDragEnd(DragEndDetails details) async {
     final velocity = details.primaryVelocity ?? 0;
-    final fling = velocity.abs() >= 500 && velocity.sign == _travel.sign;
-    if (_travel.abs() < 32 && !fling) return;
-    if (_travel < 0) {
+    final expandFling = _travel < 0 && velocity <= -500;
+    if (_travel.abs() < _dismissThreshold && !expandFling) {
+      _animateBackToRest();
+    } else if (_travel < 0) {
+      _animateBackToRest();
       widget.onExpand();
     } else {
-      widget.onClose();
+      setState(() => _closing = true);
+      try {
+        await _offset
+            .animateTo(
+              context.size?.height ?? 60,
+              duration: YtTheme.dragReturn,
+              curve: Curves.easeInCubic,
+            )
+            .orCancel;
+      } on TickerCanceled {
+        return;
+      }
+      if (!mounted) return;
+      await widget.onClose();
+      if (!mounted) return;
+      setState(() => _closing = false);
+      _animateBackToRest();
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    // After the gesture arena accepts a drag, Flutter may dispatch a cancelled
-    // pointer as a drag *end*. Clear travel before that recognizer callback.
-    return Listener(
-      onPointerCancel: (_) => _travel = 0,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        dragStartBehavior: DragStartBehavior.down,
-        onVerticalDragStart: (_) {
-          _offset.stop();
-          _travel = 0;
-        },
-        onVerticalDragUpdate: (details) {
-          _travel += details.delta.dy;
-          _offset.value = _travel / (1 + _travel.abs() / 48);
-        },
-        onVerticalDragCancel: _settle,
-        onVerticalDragEnd: _finish,
-        child: AnimatedBuilder(
-          animation: _offset,
-          builder: (_, child) => Transform.translate(
-            offset: Offset(0, _offset.value),
-            child: child,
+    return IgnorePointer(
+      ignoring: _closing,
+      child: ClipRect(
+        child: Listener(
+          onPointerCancel: (_) => _travel = 0,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            dragStartBehavior: DragStartBehavior.down,
+            onVerticalDragStart: (_) {
+              _offset.stop();
+              _travel = 0;
+              _hapticSent = false;
+            },
+            onVerticalDragUpdate: (details) {
+              _travel += details.delta.dy;
+              if (!_hapticSent && _travel >= _dismissThreshold) {
+                _hapticSent = true;
+                HapticFeedback.selectionClick();
+              }
+              _offset.value = _travel / (1 + _travel.abs() / 48);
+            },
+            onVerticalDragCancel: _animateBackToRest,
+            onVerticalDragEnd: _handleVerticalDragEnd,
+            child: AnimatedBuilder(
+              animation: _offset,
+              builder: (_, child) => Transform.translate(
+                offset: Offset(0, _offset.value),
+                child: Opacity(
+                  opacity: (1 - _offset.value.clamp(0.0, 60.0) / 120).clamp(
+                    .5,
+                    1,
+                  ),
+                  child: child,
+                ),
+              ),
+              child: widget.child,
+            ),
           ),
-          child: widget.child,
         ),
       ),
     );

@@ -4,7 +4,6 @@ import java.util.Properties
 plugins {
     id("com.android.application")
     id("kotlin-android")
-    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
@@ -30,6 +29,7 @@ android {
         targetSdk = 35
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        manifestPlaceholders["ktuberBuildNumber"] = flutter.versionCode
     }
 
     signingConfigs {
@@ -51,8 +51,6 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Uses android/key.properties when present for stable cross-machine in-place updates;
-            // falls back to debug keys so local release builds work out-of-the-box.
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {
@@ -61,9 +59,6 @@ android {
         }
     }
 
-    // Note: ABI splits and abiFilters are managed by Flutter Gradle Plugin
-    // so `flutter build apk --release --split-per-abi` and `flutter build appbundle`
-    // both work without conflicting splits.abi / ndk.abiFilters configurations.
     packaging {
         resources {
             excludes += setOf(
@@ -87,6 +82,7 @@ kotlin {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(project(":media-engine"))
     implementation("androidx.core:core-ktx:1.15.0")
 }

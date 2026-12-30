@@ -6,6 +6,7 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -31,20 +32,25 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.test.core.app.ApplicationProvider
 import com.ktuber.mediaengine.dash.CodecCapabilityInfo
 import com.ktuber.mediaengine.dash.HardwareCodecProfile
 import com.ktuber.mediaengine.dash.HardwareCodecSelector
 import com.ktuber.mediaengine.dash.InMemoryDashBuilder
+import com.ktuber.mediaengine.extractor.BroadcastLifecycle
 import com.ktuber.mediaengine.extractor.ByteRange
 import com.ktuber.mediaengine.extractor.EngineAudioTrack
 import com.ktuber.mediaengine.extractor.EngineStreamFormat
 import com.ktuber.mediaengine.extractor.EngineStreamManifest
+import com.ktuber.mediaengine.extractor.InnerTubeException
 import com.ktuber.mediaengine.extractor.InnerTubeExtractor
 import com.ktuber.mediaengine.extractor.PlaybackRole
 import com.ktuber.mediaengine.potoken.PoTokenBundle
@@ -96,14 +102,10 @@ class MediaEngineRedTeamFixesTest {
     @get:Rule
     val tempFolder = TemporaryFolder()
 
-    // =========================================================================
-    // [P0-5] StableUriDataSource 302 redirect handling & live stream bypass
-    // =========================================================================
-
     private class RedirectingFakeDataSource(
         private val redirectedUri: Uri,
         private val payload: ByteArray = "EXTM3U".toByteArray(),
-    ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
+    ) : BaseDataSource( true), HttpDataSource {
         private var readOffset = 0
         private var open = false
 
@@ -207,10 +209,6 @@ class MediaEngineRedTeamFixesTest {
         }
     }
 
-    // =========================================================================
-    // [P1-1] Deferred PoToken warm-up & non-blocking cold start
-    // =========================================================================
-
     @Test
     fun `engine init does NOT eagerly trigger poTokenProvider warmUpAsync on cold start`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -234,13 +232,6 @@ class MediaEngineRedTeamFixesTest {
         }
     }
 
-    // =========================================================================
-    // [P1-2] True ABR by default on Watch vs user-explicit setQuality
-    // [P1-7] isDefault in availableAudioTracks
-    // [P0-4] getSlotSnapshot for Background Play restore
-    // [P2] Flat Equalizer does not retain/allocate DSP
-    // =========================================================================
-
     @Test
     fun `playVideo enables True ABR cap while setQuality pins explicit height, returns isDefault audio tracks, and exposes getSlotSnapshot`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -262,7 +253,6 @@ class MediaEngineRedTeamFixesTest {
             extractorOverride = mockExtractor,
         )
         try {
-            // Before playback, snapshot is null.
             assertNull(engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_MAIN))
 
             val result = engine.playVideo(
@@ -278,9 +268,7 @@ class MediaEngineRedTeamFixesTest {
                     autoPlay = false,
                 ),
             )
-            // Exercise provisional options before pumping Media3's asynchronous track callbacks.
 
-            // [P1-2] playVideo with preferredQualityHeight=1080 caps maxVideoHeight WITHOUT disabling ABR!
             val player = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN)!!
             assertEquals(1080, player.trackSelectionParameters.maxVideoHeight)
             assertFalse(
@@ -288,7 +276,6 @@ class MediaEngineRedTeamFixesTest {
                 player.trackSelectionParameters.forceHighestSupportedBitrate,
             )
 
-            // [P1-7] availableAudioTracks in playVideo return map MUST contain isDefault!
             @Suppress("UNCHECKED_CAST")
             val audioTracks = result["availableAudioTracks"] as List<Map<String, Any?>>
             assertEquals(2, audioTracks.size)
@@ -297,7 +284,6 @@ class MediaEngineRedTeamFixesTest {
             assertEquals(true, enTrack["isDefault"])
             assertEquals(false, viTrack["isDefault"])
 
-            // [P1-2] User explicitly calling setQuality(slot, 720) locks forceHighestSupportedBitrate = true.
             val tracksEvents = mutableListOf<Map<String, Any?>>()
             val listener = object : EngineEventListener {
                 override fun onEngineEvent(event: Map<String, Any?>) {
@@ -306,30 +292,42 @@ class MediaEngineRedTeamFixesTest {
             }
             engine.addListener(listener)
             engine.setQuality(KtuberMedia3Engine.SLOT_MAIN, 720)
+
+            assertEquals(720, player.trackSelectionParameters.maxVideoHeight)
+            assertEquals(0, player.trackSelectionParameters.minVideoHeight)
+            assertFalse(
+                "Ceiling setQuality(720) must allow ABR downgrade (forceHighestSupportedBitrate == false)",
+                player.trackSelectionParameters.forceHighestSupportedBitrate,
+            )
+            assertEquals(false, tracksEvents.last()["isFixedQuality"])
+
+            engine.setQuality(KtuberMedia3Engine.SLOT_MAIN, 720, fixedMode = true)
             engine.removeListener(listener)
 
             assertEquals(720, player.trackSelectionParameters.maxVideoHeight)
+            assertEquals(720, player.trackSelectionParameters.minVideoHeight)
             assertTrue(
-                "Explicit setQuality(720) must prioritize selecting close to 720p (forceHighestSupportedBitrate == true)",
+                "Fixed setQuality(720, fixedMode = true) must force highest bitrate at locked height",
                 player.trackSelectionParameters.forceHighestSupportedBitrate,
             )
+            assertEquals(true, tracksEvents.last()["isFixedQuality"])
 
-            // [P1-7] tracksChanged event also includes isDefault!
             assertTrue(tracksEvents.isNotEmpty())
             @Suppress("UNCHECKED_CAST")
             val eventAudioTracks = tracksEvents.last()["availableAudioTracks"] as List<Map<String, Any?>>
             assertEquals(true, eventAudioTracks.first { it["id"] == "en.4" }["isDefault"])
             assertEquals(false, eventAudioTracks.first { it["id"] == "vi.3" }["isDefault"])
 
-            // Switching back to Auto via setQuality(0) restores unconstrained True ABR.
             engine.setQuality(KtuberMedia3Engine.SLOT_MAIN, 0)
             assertEquals(Int.MAX_VALUE, player.trackSelectionParameters.maxVideoHeight)
+            assertEquals(0, player.trackSelectionParameters.minVideoHeight)
             assertFalse(player.trackSelectionParameters.forceHighestSupportedBitrate)
 
-            // [P0-4] getSlotSnapshot returns all 14 contract keys while active.
+            engine.setSlotTextureId(KtuberMedia3Engine.SLOT_MAIN, 77L)
             val snapshot = engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_MAIN)
             assertNotNull("Active slot must expose non-null activeSnapshot", snapshot)
             assertEquals("abrVid00001", snapshot!!["videoId"])
+            assertEquals(77L, snapshot["textureId"])
             assertEquals("Background Play Title", snapshot["title"])
             assertEquals("KTuber Author", snapshot["author"])
             assertEquals("https://i.ytimg.com/vi/abrVid00001/hqdefault.jpg", snapshot["thumbnailUrl"])
@@ -359,7 +357,6 @@ class MediaEngineRedTeamFixesTest {
             engine.setAudioOnlyMode("main", false)
             assertFalse(C.TRACK_TYPE_VIDEO in player.trackSelectionParameters.disabledTrackTypes)
 
-            // [P2] Flat Equalizer gains must cleanly release/avoid allocating DSP and clear pending state.
             assertTrue(engine.setEqualizer(KtuberMedia3Engine.SLOT_MAIN, listOf(3.0, 1.5, 0.0, -1.0, 2.0)).containsKey("applied"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertTrue("Non-zero EQ gains should be tracked as pending", engine.hasPendingEqualizer(KtuberMedia3Engine.SLOT_MAIN))
@@ -390,7 +387,6 @@ class MediaEngineRedTeamFixesTest {
             verify(mockExtractor).clearCache()
             assertEquals(0L, engine.getCacheSizeBytes())
 
-            // After stop(), getSlotSnapshot returns null.
             engine.stop(KtuberMedia3Engine.SLOT_MAIN)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertNull("Stopped slot must return null activeSnapshot", engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_MAIN))
@@ -399,10 +395,6 @@ class MediaEngineRedTeamFixesTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }
-
-    // =========================================================================
-    // [P1-5] Lightweight LoadControl for Shorts vs Watch
-    // =========================================================================
 
     @Test
     fun `buildLoadControlForSlot uses lightweight 4s-12s buffer profile for shorts and 15s-50s for main`() {
@@ -425,15 +417,12 @@ class MediaEngineRedTeamFixesTest {
             C.TIME_UNSET,
         )
 
-        // Prime both LoadControls into active loading state at 1s buffered (< minBufferMs for both).
         assertTrue(shortsLc.shouldContinueLoading(params(1_000L)))
         assertTrue(mainLc.shouldContinueLoading(params(1_000L)))
 
-        // At 10s buffered: both Shorts (max=12s) and Main (max=50s) continue loading.
         assertTrue(shortsLc.shouldContinueLoading(params(10_000L)))
         assertTrue(mainLc.shouldContinueLoading(params(10_000L)))
 
-        // At 13s buffered: Shorts (maxBuffer=12s) MUST stop loading, while Main (maxBuffer=50s) continues!
         assertFalse(
             "Shorts LoadControl (maxBuffer=12s) must stop loading at 13s buffered",
             shortsLc.shouldContinueLoading(params(13_000L)),
@@ -443,17 +432,13 @@ class MediaEngineRedTeamFixesTest {
             mainLc.shouldContinueLoading(params(13_000L)),
         )
 
-        // At 51s buffered: Main (maxBuffer=50s) stops loading too.
         assertFalse(mainLc.shouldContinueLoading(params(51_000L)))
 
-        // Hysteresis drop to 5s buffered: Shorts (min=4s) stays stopped, while Main (min=15s) resumes loading!
         assertFalse(shortsLc.shouldContinueLoading(params(5_000L)))
         assertTrue(mainLc.shouldContinueLoading(params(5_000L)))
 
-        // Drop to 3s buffered: Shorts (< minBuffer=4s) resumes loading.
         assertTrue(shortsLc.shouldContinueLoading(params(3_000L)))
 
-        // At 450ms buffered (not rebuffering): Shorts (bufferForPlayback=400ms) starts playback, Main (500ms) waits!
         assertTrue(
             "Shorts LoadControl (bufferForPlayback=400ms) must start playback at 450ms",
             shortsLc.shouldStartPlayback(params(450L, rebuffering = false)),
@@ -463,7 +448,6 @@ class MediaEngineRedTeamFixesTest {
             mainLc.shouldStartPlayback(params(450L, rebuffering = false)),
         )
 
-        // After rebuffer at 1_100ms buffered: Shorts (1_000ms) resumes, Main (1_500ms) waits!
         assertTrue(
             "Shorts LoadControl (bufferForPlaybackAfterRebuffer=1000ms) must resume at 1100ms",
             shortsLc.shouldStartPlayback(params(1_100L, rebuffering = true)),
@@ -476,10 +460,6 @@ class MediaEngineRedTeamFixesTest {
         shortsLc.onReleased(playerId)
         mainLc.onReleased(playerId)
     }
-
-    // =========================================================================
-    // [P1-4] Auto-recover HTTP 403 once without infinite retry loop
-    // =========================================================================
 
     @Test
     fun `isExpiredUrl detects direct and nested 403 and 410 InvalidResponseCodeException and ignores other codes`() {
@@ -498,7 +478,6 @@ class MediaEngineRedTeamFixesTest {
         assertFalse(KtuberLoadErrorHandlingPolicy.isExpiredUrl(playback404))
         assertFalse(KtuberLoadErrorHandlingPolicy.isExpiredUrl(null))
 
-        // Verify KtuberLoadErrorHandlingPolicy fails fast on 403 while preserving retries for 503.
         val loadEvent = androidx.media3.exoplayer.source.LoadEventInfo(0L, spec, 0L)
         val mediaLoad = androidx.media3.exoplayer.source.MediaLoadData(C.DATA_TYPE_MEDIA)
         val info403 = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(loadEvent, mediaLoad, ex403, 1)
@@ -599,7 +578,6 @@ class MediaEngineRedTeamFixesTest {
                 ),
             )
 
-            // Wait until both the old URL failed (triggering 1 forceRefresh) AND the fresh URL also failed (emitting STATUS_ERROR).
             awaitMainCondition(timeoutMs = 5_000L) {
                 statuses.contains(KtuberMedia3Engine.STATUS_ERROR) &&
                     requestedUrls.any { it.contains("expire=FRESH") }
@@ -614,7 +592,6 @@ class MediaEngineRedTeamFixesTest {
                 "403 recovery must reload MediaSource with refreshed expire=FRESH URL, saw=$requestedUrls statuses=$statuses playbackState=${player?.playbackState} playerError=${player?.playerError}",
                 requestedUrls.any { it.contains("expire=FRESH") },
             )
-            // CRITICAL: forceRefresh = true MUST be called AT MOST ONCE (no infinite 403 retry loop!).
             verify(mockExtractor, times(1)).getManifest("vid403Test1", PlaybackRole.WATCH, true)
             assertTrue(
                 "After the single retry also hits 403, STATUS_ERROR must be emitted, saw=$statuses",
@@ -702,7 +679,6 @@ class MediaEngineRedTeamFixesTest {
         )
 
         try {
-            // 1. Seek to 18_000ms before 403 recovery completes -> verify resumePos is preserved!
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -722,7 +698,6 @@ class MediaEngineRedTeamFixesTest {
             assertEquals("Recovered player must seek back to saved resumePos", 18_000L, player.currentPosition)
             verify(mockExtractor, times(1)).getManifest("vidResume403", PlaybackRole.WATCH, true)
 
-            // 2. Non-403 HTTP 404 must NEVER call forceRefresh = true!
             statuses.clear()
             requestedUrls.clear()
             engine.playVideo(
@@ -744,10 +719,6 @@ class MediaEngineRedTeamFixesTest {
         }
     }
 
-    // =========================================================================
-    // [P1-11] Race: pause(slot) vs in-flight playVideo(slot)
-    // =========================================================================
-
     @Test
     fun `pause called while playVideo is awaiting manifest prevents autoPlay from starting when prepare completes`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -761,13 +732,19 @@ class MediaEngineRedTeamFixesTest {
 
         val fetchStarted = CountDownLatch(1)
         val manifestGate = CompletableDeferred<EngineStreamManifest>()
+        val shortsManifest = makeProgressiveManifest("shortCross01", "https://rr1---sn.googlevideo.com/videoplayback?itag=18")
+        val fetchHandler = java.util.concurrent.atomic.AtomicReference<() -> EngineStreamManifest> {
+            fetchStarted.countDown()
+            runBlocking { manifestGate.await() }
+        }
 
         runBlocking {
             whenever(mockExtractor.getCachedManifest("pauseRace01", PlaybackRole.WATCH)).thenReturn(null)
             whenever(mockExtractor.getManifest("pauseRace01", PlaybackRole.WATCH, false)).thenAnswer {
-                fetchStarted.countDown()
-                runBlocking { manifestGate.await() }
+                fetchHandler.get().invoke()
             }
+            whenever(mockExtractor.getCachedManifest("shortCross01", PlaybackRole.SHORTS)).thenReturn(null)
+            whenever(mockExtractor.getManifest("shortCross01", PlaybackRole.SHORTS, false)).thenReturn(shortsManifest)
         }
 
         val engine = KtuberMedia3Engine(
@@ -794,12 +771,12 @@ class MediaEngineRedTeamFixesTest {
             }
 
             assertTrue("Extractor fetch should start", fetchStarted.await(3, TimeUnit.SECONDS))
+            assertEquals(true, engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_MAIN)?.get("playWhenReady"))
 
-            // User taps pause WHILE playVideo is still preparing!
             engine.pause(KtuberMedia3Engine.SLOT_MAIN)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(false, engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_MAIN)?.get("playWhenReady"))
 
-            // Now let manifest fetch complete.
             manifestGate.complete(manifest)
             awaitMainCondition(timeoutMs = 3_000L) { done.get() }
             assertTrue("playVideo should finish cleanly", done.get())
@@ -811,14 +788,11 @@ class MediaEngineRedTeamFixesTest {
                 player.playWhenReady,
             )
 
-            // Now verify calling resume() while preparing clears pausedWhilePreparing so autoPlay proceeds.
             val fetchStarted2 = CountDownLatch(1)
             val manifestGate2 = CompletableDeferred<EngineStreamManifest>()
-            runBlocking {
-                whenever(mockExtractor.getManifest("pauseRace01", PlaybackRole.WATCH, false)).thenAnswer {
-                    fetchStarted2.countDown()
-                    runBlocking { manifestGate2.await() }
-                }
+            fetchHandler.set {
+                fetchStarted2.countDown()
+                runBlocking { manifestGate2.await() }
             }
             val done2 = AtomicBoolean(false)
             scope.launch {
@@ -836,21 +810,16 @@ class MediaEngineRedTeamFixesTest {
             engine.pause(KtuberMedia3Engine.SLOT_MAIN)
             engine.resume(KtuberMedia3Engine.SLOT_MAIN)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(true, engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_MAIN)?.get("playWhenReady"))
             manifestGate2.complete(manifest)
             awaitMainCondition(timeoutMs = 3_000L) { done2.get() }
             assertTrue("Calling resume() after pause() while preparing must restore autoPlay", player.playWhenReady)
 
-            // 3. Cross-slot race: main is awaiting manifest (autoPlay=true), shorts starts playing -> main must stay paused!
             val fetchStarted3 = CountDownLatch(1)
             val manifestGate3 = CompletableDeferred<EngineStreamManifest>()
-            val shortsManifest = makeProgressiveManifest("shortCross01", "https://rr1---sn.googlevideo.com/videoplayback?itag=18")
-            runBlocking {
-                whenever(mockExtractor.getManifest("pauseRace01", PlaybackRole.WATCH, false)).thenAnswer {
-                    fetchStarted3.countDown()
-                    runBlocking { manifestGate3.await() }
-                }
-                whenever(mockExtractor.getCachedManifest("shortCross01", PlaybackRole.SHORTS)).thenReturn(null)
-                whenever(mockExtractor.getManifest("shortCross01", PlaybackRole.SHORTS, false)).thenReturn(shortsManifest)
+            fetchHandler.set {
+                fetchStarted3.countDown()
+                runBlocking { manifestGate3.await() }
             }
             val mainDone3 = AtomicBoolean(false)
             scope.launch {
@@ -899,10 +868,6 @@ class MediaEngineRedTeamFixesTest {
         }
     }
 
-    // =========================================================================
-    // [P1-12] Race: ShortsPreloadController cancelActivePreloads vs precacheStreamHead
-    // =========================================================================
-
     @Test
     fun `ShortsPreloadController precacheStreamHead aborts without network IO when generation is stale or coroutine cancelled`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -941,7 +906,6 @@ class MediaEngineRedTeamFixesTest {
         )
 
         try {
-            // 1. Stale generation before entry: capture gen, then cancelActivePreloads() bumps generation.
             val staleGen = controller.currentGeneration()
             controller.cancelActivePreloads()
             assertTrue(controller.currentGeneration() > staleGen)
@@ -949,14 +913,12 @@ class MediaEngineRedTeamFixesTest {
             controller.precacheStreamHead("shortRace01", stream, cacheFactory, generation = staleGen)
             assertEquals("Stale generation must NOT open upstream CacheWriter", 0, openCalls.get())
 
-            // 2. Exact TOCTOU mid-flight race: cancelActivePreloads() fires RIGHT BEFORE synchronized(activeWriters)!
             val midFlightGen = controller.currentGeneration()
             onCreateDataSourceHook = { controller.cancelActivePreloads() }
             controller.precacheStreamHead("shortRace01", stream, cacheFactory, generation = midFlightGen)
             onCreateDataSourceHook = null
             assertEquals("Mid-flight cancelActivePreloads() must prevent CacheWriter.cache()", 0, openCalls.get())
 
-            // 3. Coroutine cancelled right before synchronized(activeWriters) with unchanged generation!
             val currentGen = controller.currentGeneration()
             var launchedJob: Job? = null
             onCreateDataSourceHook = { launchedJob?.cancel() }
@@ -972,17 +934,41 @@ class MediaEngineRedTeamFixesTest {
         }
     }
 
-    // =========================================================================
-    // [P1-13] Unpin precached Shorts minVideoSize/maxVideoSize after first frame
-    // =========================================================================
-
     @Test
     fun `precached Shorts releases minVideoSize and maxVideoSize lock after onRenderedFirstFrame unless user chose explicit quality`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val cacheDir = tempFolder.newFolder("engine_shorts_unpin")
+        val nonNetworkHttpFactory = object : HttpDataSource.Factory {
+            override fun createDataSource(): HttpDataSource = object : HttpDataSource {
+                private var currentUri: Uri? = null
+                private val closed = CountDownLatch(1)
+                override fun addTransferListener(transferListener: androidx.media3.datasource.TransferListener) = Unit
+                override fun open(dataSpec: DataSpec): Long {
+                    currentUri = dataSpec.uri
+                    try {
+                        closed.await()
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                    }
+                    throw java.io.InterruptedIOException("Test network cancelled")
+                }
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int = -1
+                override fun getUri(): Uri? = currentUri
+                override fun close() {
+                    closed.countDown()
+                }
+                override fun setRequestProperty(name: String, value: String) = Unit
+                override fun clearRequestProperty(name: String) = Unit
+                override fun clearAllRequestProperties() = Unit
+                override fun getResponseCode(): Int = 200
+                override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
+            }
+
+            override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory = this
+        }
         val mockHttpEngine = mock<UnifiedHttpEngine> {
             on { activeTransport } doReturn "http_engine_h3"
-            on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+            on { getMedia3DataSourceFactory(any()) } doReturn nonNetworkHttpFactory
         }
         val mockExtractor = mock<InnerTubeExtractor>()
 
@@ -1036,7 +1022,8 @@ class MediaEngineRedTeamFixesTest {
         )
 
         try {
-            // Include the header and a bitrate-sized media head for the startup hint.
+            val shortSurface = android.view.Surface(android.graphics.SurfaceTexture(0))
+            engine.setVideoSurface("shorts", shortSurface)
             val headBytes = ByteArray(386 * 1024) { it.toByte() }
             val cacheKey = InMemoryDashBuilder.buildCacheKey("shortUnpin1", short720)
             val cacheDs = CacheDataSource.Factory()
@@ -1073,15 +1060,13 @@ class MediaEngineRedTeamFixesTest {
             assertEquals(Int.MAX_VALUE, startupParameters.maxVideoWidth)
             assertEquals(Int.MAX_VALUE, startupParameters.maxVideoHeight)
 
-            // Fire onRenderedFirstFrame via real ExoPlayer AnalyticsCollector!
-            player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            player.analyticsCollector.onRenderedFirstFrame(shortSurface, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             assertTrue(startupParameters === player.trackSelectionParameters)
             assertFalse(player.trackSelectionParameters.forceHighestSupportedBitrate)
             assertEquals(true, engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_SHORTS)?.get("isFirstFrameRendered"))
 
-            // Verify user-explicit setQuality before first frame is NOT cleared on first frame!
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_SHORTS,
@@ -1091,9 +1076,10 @@ class MediaEngineRedTeamFixesTest {
                     autoPlay = false,
                 ),
             )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertTrue(engine.setQuality(KtuberMedia3Engine.SLOT_SHORTS, 480))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
-            player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            player.analyticsCollector.onRenderedFirstFrame(shortSurface, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             assertEquals(
@@ -1101,16 +1087,15 @@ class MediaEngineRedTeamFixesTest {
                 480,
                 player.trackSelectionParameters.maxVideoWidth,
             )
-            assertTrue(player.trackSelectionParameters.forceHighestSupportedBitrate)
+            assertFalse(
+                "Default setQuality ceiling must still allow ABR downgrade after first frame",
+                player.trackSelectionParameters.forceHighestSupportedBitrate,
+            )
         } finally {
             engine.releaseAll()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }
-
-    // =========================================================================
-    // [Review Round 2] Deep regression tests for bugs caught during review
-    // =========================================================================
 
     @Test
     fun `Main thread initializeSlot, offline playVideo, and setQuality never block on HardwareCodecSelector warmup lock`() = runBlocking {
@@ -1144,7 +1129,6 @@ class MediaEngineRedTeamFixesTest {
         try {
             assertTrue("Warmup thread should be holding HardwareCodecSelector lock", probeStarted.await(3, TimeUnit.SECONDS))
 
-            // All 3 Main-Thread operations MUST return immediately without waiting on releaseProbe!
             val startNs = System.nanoTime()
             engine.initializeSlot(KtuberMedia3Engine.SLOT_MAIN)
             engine.playVideo(
@@ -1229,7 +1213,6 @@ class MediaEngineRedTeamFixesTest {
         )
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         try {
-            // Start paused (autoPlay = false, loop = false) -> initial load still hits 403 -> triggers recovery!
             val playDone = AtomicBoolean(false)
             scope.launch {
                 engine.playVideo(
@@ -1247,18 +1230,20 @@ class MediaEngineRedTeamFixesTest {
             awaitMainCondition(timeoutMs = 5_000L) { refreshStarted.count == 0L }
             assertEquals("403 recovery should invoke forceRefresh=true", 0L, refreshStarted.count)
 
-            // While 403 recovery is in-flight, user presses Play AND enables looping!
             engine.resume(KtuberMedia3Engine.SLOT_MAIN)
             engine.setLooping(KtuberMedia3Engine.SLOT_MAIN, true)
+            engine.seekTo("main", 19_000L)
+            engine.seekTo("main", 7_500L)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(7_500L, engine.getSlotSnapshot("main")?.get("positionMs"))
 
-            // Complete manifest refresh and wait for ExoPlayer to request expire=FRESH.
             refreshGate.complete(freshManifest)
             awaitMainCondition(timeoutMs = 5_000L) {
                 requestedUrls.any { it.contains("expire=FRESH") }
             }
 
             val player = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN)!!
+            assertEquals(7_500L, player.currentPosition)
             assertTrue("resume() called during paused 403 recovery MUST start playback", player.playWhenReady)
             assertEquals(
                 "setLooping(true) toggled during 403 recovery MUST NOT be clobbered by stale wasLooping",
@@ -1266,7 +1251,6 @@ class MediaEngineRedTeamFixesTest {
                 player.repeatMode,
             )
 
-            // Reverse case: playing video hits 403 -> user taps pause() while recovery is in-flight -> stays paused!
             val refreshStarted2 = CountDownLatch(1)
             val refreshGate2 = CompletableDeferred<EngineStreamManifest>()
             val oldManifest2 = makeProgressiveManifest("vid403Pau02", "https://rr1---sn.googlevideo.com/videoplayback?itag=18&expire=OLD2")
@@ -1285,6 +1269,7 @@ class MediaEngineRedTeamFixesTest {
                     PlayVideoRequest(
                         slot = KtuberMedia3Engine.SLOT_MAIN,
                         videoId = "vid403Pau02",
+                        startPositionMs = 9_101L,
                         role = PlaybackRole.WATCH,
                         autoPlay = true,
                         loop = false,
@@ -1296,7 +1281,9 @@ class MediaEngineRedTeamFixesTest {
             awaitMainCondition(timeoutMs = 5_000L) { refreshStarted2.count == 0L }
             assertEquals(0L, refreshStarted2.count)
 
+            assertEquals(9_101L, player.currentPosition)
             engine.pause(KtuberMedia3Engine.SLOT_MAIN)
+            engine.seekTo("main", 0L)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             refreshGate2.complete(freshManifest2)
@@ -1304,6 +1291,7 @@ class MediaEngineRedTeamFixesTest {
                 requestedUrls.any { it.contains("expire=FRESH2") }
             }
             assertFalse("pause() called during playing 403 recovery MUST keep player paused", player.playWhenReady)
+            assertEquals("An explicit restart at zero wins over the old position", 0L, player.currentPosition)
         } finally {
             scope.cancel()
             engine.releaseAll()
@@ -1470,12 +1458,11 @@ class MediaEngineRedTeamFixesTest {
         try {
             val url = "https://rr2---sn.googlevideo.com/videoplayback?itag=247&clen=1024"
 
-            // 1. Mismatched expectedVisitorData -> &pot= MUST be suppressed!
             val mismatchDs = engine.buildMediaDataSourceFactory(
                 slot = KtuberMedia3Engine.SLOT_MAIN,
                 videoId = "vdTest1",
                 userAgent = "ua",
-                useCache = false,
+                useCache = true,
                 expectedVisitorData = "CgtDifferentVdBBB==",
             ).createDataSource()
             mismatchDs.open(DataSpec(Uri.parse(url)))
@@ -1485,12 +1472,11 @@ class MediaEngineRedTeamFixesTest {
                 recordedUris.last().contains("pot="),
             )
 
-            // 2. Matching expectedVisitorData -> &pot= MUST be injected!
             val matchDs = engine.buildMediaDataSourceFactory(
                 slot = KtuberMedia3Engine.SLOT_MAIN,
                 videoId = "vdTest2",
                 userAgent = "ua",
-                useCache = false,
+                useCache = true,
                 expectedVisitorData = "CgtSessionVdAAAAA==",
             ).createDataSource()
             matchDs.open(DataSpec(Uri.parse(url)))
@@ -1500,7 +1486,6 @@ class MediaEngineRedTeamFixesTest {
                 recordedUris.last().contains("pot="),
             )
 
-            // 3. extractAudioTracksFromTracks fallback (manifest == null) exposes isDefault from SELECTION_FLAG_DEFAULT!
             val defaultTrack = Format.Builder()
                 .setId("en.4#140")
                 .setSampleMimeType(MimeTypes.AUDIO_AAC)
@@ -1527,7 +1512,6 @@ class MediaEngineRedTeamFixesTest {
             assertEquals(false, extracted.first { it["id"] == "vi.3" }["isDefault"])
             assertEquals(true, extracted.first { it["id"] == "vi.3" }["isAutoDubbed"])
 
-            // 4. Stopping or disposing "shorts" cancels active Shorts preloads.
             val genBeforeStop = engine.shortsPreloadController.currentGeneration()
             engine.stop(KtuberMedia3Engine.SLOT_SHORTS)
             assertTrue(
@@ -1541,7 +1525,6 @@ class MediaEngineRedTeamFixesTest {
                 engine.shortsPreloadController.currentGeneration() > genBeforeDispose,
             )
 
-            // 5. ShortsPreloadController prefers 8-bit SDR 720p over 10-bit HDR 720p.
             val hdr720Short = EngineStreamFormat(
                 itag = 334,
                 url = "https://rr2---sn.googlevideo.com/videoplayback?itag=334",
@@ -1581,7 +1564,10 @@ class MediaEngineRedTeamFixesTest {
         }
     }
 
-    private fun testPlayer(): ExoPlayer = mock {
+    private fun testPlayer(id: String = "cold"): ExoPlayer = mock {
+        val item = MediaItem.Builder().setMediaId(id).build()
+        on { currentMediaItem } doReturn item
+        on { currentTimeline } doReturn sourceTimeline(item)
         on { currentTracks } doReturn Tracks.EMPTY
         on { videoSize } doReturn VideoSize.UNKNOWN
         on { trackSelectionParameters } doReturn TrackSelectionParameters.DEFAULT_WITHOUT_CONTEXT
@@ -1595,6 +1581,8 @@ class MediaEngineRedTeamFixesTest {
         player: ExoPlayer,
         extractor: InnerTubeExtractor,
         selector: HardwareCodecSelector? = null,
+        timeouts: StartupTimeouts = StartupTimeouts(),
+        telemetry: PlaybackTelemetry? = null,
     ): KtuberMedia3Engine {
         val http = mock<UnifiedHttpEngine> {
             on { activeTransport } doReturn "h2"
@@ -1608,13 +1596,21 @@ class MediaEngineRedTeamFixesTest {
             extractorOverride = extractor,
             playerFactoryOverride = { player },
             codecSelectorOverride = selector,
+            startupTimeouts = timeouts,
+            telemetryOverride = telemetry,
         )
     }
 
     private fun playerListener(player: ExoPlayer): Player.Listener {
         val captor = argumentCaptor<Player.Listener>()
-        verify(player).addListener(captor.capture())
-        return captor.firstValue
+        verify(player, org.mockito.kotlin.atLeastOnce()).addListener(captor.capture())
+        return captor.lastValue
+    }
+
+    private fun analyticsListener(player: ExoPlayer): AnalyticsListener {
+        val captor = argumentCaptor<AnalyticsListener>()
+        verify(player, org.mockito.kotlin.atLeastOnce()).addAnalyticsListener(captor.capture())
+        return captor.lastValue
     }
 
     private fun httpError(code: Int): PlaybackException {
@@ -1622,6 +1618,725 @@ class MediaEngineRedTeamFixesTest {
             code, "HTTP $code", null, emptyMap(), DataSpec(Uri.parse("https://example.com/v")), ByteArray(0),
         )
         return PlaybackException("HTTP $code", cause, PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS)
+    }
+
+    private fun makeLiveManifest(id: String) = makeProgressiveManifest(id, "unused").copy(
+        isLive = true, isLiveContent = true, broadcastLifecycle = BroadcastLifecycle.LIVE_ACTIVE, durationMs = 90_000L,
+        fetchedAtMs = System.currentTimeMillis(),
+        hlsManifestUrl = "https://example.com/master.m3u8", progressiveStreams = emptyList(),
+    )
+
+    private fun behindWindow() = PlaybackException("expired position", IOException(),
+        PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW)
+
+    private fun KtuberMedia3Engine.diagnostics(tag: String, slot: String = "main") =
+        telemetry.getRecentDiagnosticEvents(slot).filter { it["event"] == tag }
+
+    private fun KtuberMedia3Engine.awaitAttempt(number: Int) {
+        awaitMainCondition(3_000) { getTelemetry("main")["sourceAttemptId"] == number }
+        assertEquals(number, getTelemetry("main")["sourceAttemptId"])
+    }
+
+    private fun idleMs(ms: Long) = Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(ms))
+
+    private fun controlledPlayer(id: String, live: Boolean = id == "live"): ExoPlayer {
+        val player = testPlayer(id)
+        if (live) whenever(player.currentTimeline).thenReturn(sourceTimeline(MediaItem.Builder().setMediaId(id).build(), live = true))
+        whenever(player.playbackState).thenReturn(Player.STATE_BUFFERING)
+        var intent = false
+        whenever(player.playWhenReady).thenAnswer { intent }
+        doAnswer { intent = it.getArgument(0); null }.whenever(player).playWhenReady = any()
+        doAnswer { intent = false; null }.whenever(player).pause()
+        doAnswer { intent = true; null }.whenever(player).play()
+        return player
+    }
+
+    @Test
+    fun behindLiveWindowSeeksToDefaultPositionAndReprepares(): Unit = runBlocking {
+        val player = controlledPlayer("live")
+        val extractor = mock<InnerTubeExtractor>()
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        whenever(extractor.getManifest("live", PlaybackRole.WATCH, false)).thenReturn(makeLiveManifest("live"))
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.setVideoSurface("main", surface)
+            engine.playVideo(PlayVideoRequest("main", "live"))
+            val listener = playerListener(player)
+            analyticsListener(player).onRenderedFirstFrame(player.frameEvent(), surface, 1L)
+            listener.onPlayerError(behindWindow())
+            verify(player).seekToDefaultPosition()
+            verify(player, times(2)).prepare()
+            assertTrue(player.playWhenReady)
+            assertEquals(false, engine.getSlotSnapshot("main")!!["isFirstFrameRendered"])
+            whenever(player.isPlaying).thenReturn(true)
+            listener.onIsPlayingChanged(true)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_CONFIRMED).isEmpty())
+            analyticsListener(player).onRenderedFirstFrame(player.frameEvent(), surface, 2L)
+            assertEquals("BEHIND_LIVE_WINDOW", engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_CONFIRMED).single()["reason"])
+            assertEquals(false, engine.getTelemetry("main")["recovered403"])
+            listener.onPlayerError(behindWindow())
+            verify(player, times(2)).seekToDefaultPosition()
+            verify(extractor, never()).getManifest("live", PlaybackRole.WATCH, true)
+        } finally {
+            engine.releaseAll()
+            surface.release()
+        }
+    }
+
+    @Test
+    fun behindLiveWindowDoesNotRestoreExpiredWindowPosition(): Unit = runBlocking {
+        val player = controlledPlayer("live")
+        val extractor = mock<InnerTubeExtractor>()
+        val live = makeLiveManifest("live").copy(hlsManifestUrl = null, dashManifestUrl = "https://example.com/live.mpd")
+        whenever(extractor.getManifest("live", PlaybackRole.LIVE, false)).thenReturn(live)
+        whenever(extractor.getManifest("live", PlaybackRole.LIVE, true)).thenReturn(live.copy(fetchedAtMs = 2L))
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "live", PlaybackRole.LIVE, startPositionMs = 15_000L))
+            repeat(2) { playerListener(player).onPlayerError(behindWindow()) }
+            engine.seekTo("main", 123L)
+            engine.awaitAttempt(2)
+            verify(player, times(2)).setMediaSource(any<MediaSource>())
+            verify(player, never()).setMediaSource(any<MediaSource>(), any<Long>())
+            verify(player, never()).seekTo(any<Long>())
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun behindLiveWindowPreservesPausedIntent(): Unit = runBlocking {
+        val player = controlledPlayer("live")
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("live", PlaybackRole.WATCH, false)).thenReturn(makeLiveManifest("live"))
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "live"))
+            engine.pause("main")
+            playerListener(player).onPlayerError(behindWindow())
+            assertFalse(player.playWhenReady)
+            verify(player).seekToDefaultPosition()
+            idleMs(32_000)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+            verify(player, never()).play()
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun behindLiveWindowRecoveryCancelledByNewGeneration(): Unit = runBlocking {
+        val player = controlledPlayer("same", live = true)
+        val extractor = mock<InnerTubeExtractor>()
+        val live = makeLiveManifest("same")
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        whenever(extractor.getManifest("same", PlaybackRole.WATCH, false)).thenReturn(live,
+            makeProgressiveManifest("same", "https://example.com/vod"))
+        whenever(extractor.getManifest("same", PlaybackRole.WATCH, true)).thenAnswer {
+            entered.countDown()
+            unblock.await(4, TimeUnit.SECONDS)
+            live
+        }
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            val request = PlayVideoRequest("main", "same")
+            engine.playVideo(request)
+            val obsolete = playerListener(player)
+            repeat(2) { obsolete.onPlayerError(behindWindow()) }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            engine.playVideo(request)
+            unblock.countDown()
+            obsolete.onPlayerError(behindWindow())
+            idleMs(200)
+            assertEquals("VOD_MUXED_PROGRESSIVE", engine.getTelemetry("main")["presentationType"])
+            assertEquals(1, engine.getTelemetry("main")["sourceAttemptId"])
+            verify(player, times(3)).prepare()
+        } finally {
+            unblock.countDown()
+            engine.releaseAll()
+        }
+    }
+
+    @Test
+    fun disposingSlotCancelsPendingLiveRebuildWithoutTerminalError(): Unit = runBlocking {
+        val player = controlledPlayer("live")
+        val extractor = mock<InnerTubeExtractor>()
+        val live = makeLiveManifest("live")
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        val tags = mutableListOf<String>()
+        whenever(extractor.getManifest("live", PlaybackRole.WATCH, false)).thenReturn(live)
+        whenever(extractor.getManifest("live", PlaybackRole.WATCH, true)).thenAnswer {
+            entered.countDown()
+            unblock.await(4, TimeUnit.SECONDS)
+            finished.countDown()
+            live
+        }
+        val engine = engineWithPlayer(player, extractor, telemetry = PlaybackTelemetry(logger = { tag, _ -> tags += tag }))
+        try {
+            engine.playVideo(PlayVideoRequest("main", "live"))
+            repeat(2) { playerListener(player).onPlayerError(behindWindow()) }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            engine.disposeSlot("main")
+            unblock.countDown()
+            assertTrue(finished.await(3, TimeUnit.SECONDS))
+            idleMs(32_000)
+            assertNull(engine.getSlotSnapshot("main"))
+            assertFalse(tags.contains(PlaybackTelemetry.TAG_TERMINAL_ERROR))
+            assertFalse(tags.contains(PlaybackTelemetry.TAG_PLAYBACK_STALLED))
+            verify(player, times(2)).prepare()
+        } finally {
+            unblock.countDown()
+            engine.releaseAll()
+        }
+    }
+
+    @Test
+    fun repeatedBehindLiveWindowExhaustsBoundedBudget(): Unit = runBlocking {
+        val player = controlledPlayer("live")
+        val extractor = mock<InnerTubeExtractor>()
+        val live = makeLiveManifest("live")
+        whenever(extractor.getManifest("live", PlaybackRole.WATCH, false)).thenReturn(live)
+        whenever(extractor.getManifest("live", PlaybackRole.WATCH, true)).thenReturn(live)
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "live"))
+            repeat(2) { playerListener(player).onPlayerError(behindWindow()) }
+            engine.awaitAttempt(2)
+            repeat(3) { playerListener(player).onPlayerError(behindWindow()) }
+            assertEquals(behindWindow().errorCodeName, engine.getSlotSnapshot("main")!!["errorCode"])
+            assertEquals(1, engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).size)
+            assertEquals(2, engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_ATTEMPT).size)
+            verify(player).seekToDefaultPosition()
+            verify(extractor).getManifest("live", PlaybackRole.WATCH, true)
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun behindLiveWindowDoesNotInvalidateUnrelatedVodManifest(): Unit = runBlocking {
+        val player = controlledPlayer("archive")
+        whenever(player.isCurrentMediaItemLive).thenReturn(true)
+        val extractor = mock<InnerTubeExtractor>()
+        val archive = makeDashManifest("archive").copy(broadcastLifecycle = BroadcastLifecycle.LIVE_ARCHIVED)
+        whenever(extractor.getManifest("archive", PlaybackRole.LIVE, false)).thenReturn(archive)
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "archive", PlaybackRole.LIVE, startPositionMs = 8_000L))
+            verify(player).setMediaSource(any<MediaSource>(), eq(8_000L))
+            assertEquals(false, engine.getSlotSnapshot("main")!!["isLive"])
+            playerListener(player).onPlayerError(behindWindow())
+            assertEquals("error", engine.getSlotSnapshot("main")!!["status"])
+            verify(extractor, never()).invalidateManifest(any(), any())
+            verify(extractor, never()).getManifest("archive", PlaybackRole.LIVE, true)
+            verify(player, never()).seekToDefaultPosition()
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun unknownLiveRoleBypassesStandbyAndUsesLivePositionButArchiveRefreshResumes(): Unit = runBlocking {
+        val player = controlledPlayer("id", live = true)
+        val extractor = mock<InnerTubeExtractor>()
+        val uncertain = makeLiveManifest("id").copy(isLive = false, broadcastLifecycle = BroadcastLifecycle.UNKNOWN)
+        val archive = makeDashManifest("id").copy(broadcastLifecycle = BroadcastLifecycle.LIVE_ARCHIVED)
+        whenever(extractor.getManifest("id", PlaybackRole.LIVE, false)).thenReturn(uncertain, archive)
+        whenever(extractor.getManifest("id", PlaybackRole.LIVE, true)).thenReturn(archive.copy(fetchedAtMs = 2L))
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            assertFalse(engine.prepareWatchStandby(PlayVideoRequest("main", "id"), uncertain))
+            val request = PlayVideoRequest("main", "id", PlaybackRole.LIVE, startPositionMs = 8_000L)
+            engine.playVideo(request)
+            verify(player).setMediaSource(any<MediaSource>())
+            assertEquals(true, engine.getSlotSnapshot("main")!!["isLive"])
+            whenever(player.currentTimeline).thenReturn(sourceTimeline(MediaItem.Builder().setMediaId("id").build()))
+            engine.playVideo(request)
+            playerListener(player).onPlayerError(httpError(403))
+            engine.awaitAttempt(2)
+            verify(player).setMediaSource(any<MediaSource>(), eq(12_000L))
+            assertEquals(false, engine.getSlotSnapshot("main")!!["isLive"])
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun standbyAndOfflineNeverRecoverBehindLiveWindow(): Unit = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("id", PlaybackRole.SHORTS, false)).thenReturn(makeLiveManifest("id"))
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.prepareNextShort(PrepareNextShortRequest("id"))
+            playerListener(player).onPlayerError(behindWindow())
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_ATTEMPT, "shorts_next").isEmpty())
+            assertNull(engine.getSlotSnapshot("main"))
+            engine.disposeSlot("shorts_next")
+            engine.playVideo(PlayVideoRequest("main", "id", PlaybackRole.LIVE, localUri = tempFolder.newFile().path))
+            playerListener(player).onPlayerError(behindWindow())
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_ATTEMPT).isEmpty())
+            verify(player, never()).seekToDefaultPosition()
+        } finally { engine.releaseAll() }
+    }
+
+    private fun mediaLoad(type: Int, track: Int = C.TRACK_TYPE_UNKNOWN) =
+        MediaLoadData(type, track, null, C.SELECTION_REASON_UNKNOWN, null, C.TIME_UNSET, C.TIME_UNSET)
+
+    private fun reportLoad(player: ExoPlayer, data: MediaLoadData, canceled: Boolean, code: Int = 403) {
+        val spec = DataSpec(Uri.parse("https://example.com/v?sig=do-not-log&pot=never-log"))
+        val error = HttpDataSource.InvalidResponseCodeException(code, "error", null, emptyMap(), spec, ByteArray(0))
+        analyticsListener(player).onLoadError(player.frameEvent(), LoadEventInfo(1L, spec, 0L), data,
+            IOException("signed request ${spec.uri}", error), canceled)
+    }
+
+    @Test
+    fun isolatedVideo403UsesEligibleAlternateRepresentation() {
+        val load = LoadEventInfo(1L, DataSpec(Uri.parse("https://example.com/v")), 0L)
+        val options = LoadErrorHandlingPolicy.FallbackOptions(1, 0, 2, 0)
+        for (code in listOf(403, 410)) {
+            val failure = httpError(code).cause as IOException
+            fun check(data: MediaLoadData, opts: LoadErrorHandlingPolicy.FallbackOptions = options) =
+                KtuberLoadErrorHandlingPolicy.getFallbackSelectionFor(opts,
+                    LoadErrorHandlingPolicy.LoadErrorInfo(load, data, failure, 1))
+            val video = mediaLoad(C.DATA_TYPE_MEDIA, C.TRACK_TYPE_VIDEO)
+            assertEquals(LoadErrorHandlingPolicy.FALLBACK_TYPE_TRACK, check(video)?.type)
+            assertEquals(LoadErrorHandlingPolicy.FALLBACK_TYPE_LOCATION, check(video,
+                LoadErrorHandlingPolicy.FallbackOptions(2, 0, 1, 0))?.type)
+            assertNull(check(video, LoadErrorHandlingPolicy.FallbackOptions(1, 0, 4, 1)))
+            assertNull(check(mediaLoad(C.DATA_TYPE_MANIFEST, C.TRACK_TYPE_VIDEO)))
+            assertNull(check(mediaLoad(C.DATA_TYPE_DRM)))
+        }
+    }
+
+    @Test
+    fun manifest403TriggersOneFreshExtractionAndRefresh403BeforeConfirmationIsTerminal(): Unit = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val live = makeLiveManifest("id").copy(dashManifestUrl = "https://example.com/live.mpd")
+        whenever(extractor.getManifest("id", PlaybackRole.LIVE, false)).thenReturn(live)
+        whenever(extractor.getManifest("id", PlaybackRole.LIVE, true)).thenReturn(live)
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id", PlaybackRole.LIVE))
+            reportLoad(player, mediaLoad(C.DATA_TYPE_MANIFEST), canceled = true)
+            playerListener(player).onPlayerError(httpError(403))
+            engine.awaitAttempt(2)
+            assertEquals("LIVE_REMOTE_DASH", engine.getTelemetry("main")["presentationType"])
+            playerListener(player).onPlayerError(httpError(403))
+            assertEquals(1, engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).size)
+            assertEquals(2, engine.diagnostics(PlaybackTelemetry.TAG_EXTRACT_ATTEMPT).size)
+            assertEquals(false, engine.getTelemetry("main")["recovered403"])
+            verify(extractor).getManifest("id", PlaybackRole.LIVE, true)
+            verify(extractor).getManifestPreferringAlternateClients("id", PlaybackRole.LIVE, true, setOf(live.clientUsed))
+            verify(player, never()).setMediaSource(any<MediaSource>(), any<Long>())
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun identicalFailedCandidateIsNotRepeatedIndefinitely(): Unit = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val same = makeProgressiveManifest("id", "https://example.com/unchanged")
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(same)
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, true)).thenReturn(same)
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            playerListener(player).onPlayerError(httpError(410))
+            awaitMainCondition(3_000) { engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).isNotEmpty() }
+            val snapshot = engine.getSlotSnapshot("main")!!
+            assertEquals("error", snapshot["status"])
+            val terminal = engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).single()
+            assertTrue(terminal.containsKey("httpStatus"))
+            assertNull(terminal["httpStatus"])
+            val diagnostic = snapshot["diagnostic"] as Map<*, *>
+            assertTrue(diagnostic.containsKey("terminalHttpStatus"))
+            assertNull(diagnostic["terminalHttpStatus"])
+            assertEquals(410, diagnostic["initialFailureHttpStatus"])
+            verify(player).prepare()
+            verify(extractor).getManifest("id", PlaybackRole.WATCH, true)
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun replacementClientAndProviderRecordedCorrectlyAndPausedRefreshDoesNotAutoplay(): Unit = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val old = makeDashManifest("id")
+        val replacement = makeProgressiveManifest("id", "https://example.com/fresh")
+            .copy(clientUsed = "IOS", attemptedClients = listOf("IOS"), protocol = "h2")
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(old)
+        whenever(extractor.getManifestPreferringAlternateClients("id", PlaybackRole.WATCH, true, setOf(old.clientUsed)))
+            .thenReturn(replacement)
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id", autoPlay = false))
+            playerListener(player).onPlayerError(httpError(403))
+            engine.awaitAttempt(2)
+            assertFalse(player.playWhenReady)
+            verify(extractor, never()).getManifest("id", PlaybackRole.WATCH, true)
+            val attempts = engine.diagnostics(PlaybackTelemetry.TAG_SOURCE_ATTEMPT)
+            assertEquals(listOf(1, 2), attempts.map { it["sourceAttemptId"] })
+            assertEquals(listOf(old.clientUsed, "IOS"), attempts.map { it["clientUsed"] })
+            assertEquals(listOf("InMemoryDash", "HlsAndProgressive"), attempts.map { it["sourceProvider"] })
+            val snapshot = engine.getTelemetry("main")
+            assertEquals("VOD_MUXED_PROGRESSIVE", snapshot["presentationType"])
+            assertEquals("h2", snapshot["protocol"])
+            assertEquals("IOS", snapshot["clientUsed"])
+            assertEquals(listOf("IOS"), snapshot["attemptedClients"])
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_CONFIRMED).isEmpty())
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun directMediaSessionPauseDuringRefreshCancelsDeadlineAndSurvivesInstall() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val first = makeProgressiveManifest("id", "https://example.com/v")
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(first)
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, true)).thenAnswer {
+            entered.countDown()
+            unblock.await(4, TimeUnit.SECONDS)
+            first.copy(fetchedAtMs = 2L)
+        }
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 500L))
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            val listener = playerListener(player)
+            listener.onPlayerError(httpError(410))
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            player.pause()
+            listener.onPlayWhenReadyChanged(false, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            idleMs(1_000L)
+            unblock.countDown()
+            engine.awaitAttempt(2)
+            idleMs(1_000L)
+            assertFalse(player.playWhenReady)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_CONFIRMED).isEmpty())
+        } finally {
+            unblock.countDown()
+            engine.releaseAll()
+        }
+    }
+
+    @Test
+    fun fatalCanceledLoadCallbackStillRecordsFailureAndAudio403ReportsAudioResource() = runBlocking {
+        val logs = mutableListOf<String>()
+        val telemetry = PlaybackTelemetry(logger = { _, message -> logs += message })
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(makeDashManifest("id"))
+        val engine = engineWithPlayer(player, extractor, telemetry = telemetry)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            for (data in listOf(mediaLoad(C.DATA_TYPE_MANIFEST), mediaLoad(C.DATA_TYPE_MEDIA_INITIALIZATION),
+                    mediaLoad(C.DATA_TYPE_MEDIA, C.TRACK_TYPE_VIDEO), mediaLoad(C.DATA_TYPE_DRM),
+                    mediaLoad(C.DATA_TYPE_MEDIA), mediaLoad(C.DATA_TYPE_UNKNOWN),
+                    mediaLoad(C.DATA_TYPE_MEDIA, C.TRACK_TYPE_AUDIO))) {
+                reportLoad(player, data, canceled = true)
+            }
+            val loads = engine.diagnostics(PlaybackTelemetry.TAG_LOAD_FAILURE)
+            assertEquals(listOf("manifest", "media_init", "video", "drm_key", "media", "other", "audio"),
+                loads.map { it["resourceType"] })
+            assertTrue(loads.all { it["httpStatus"] == 403 && it["retryDisposition"] == "fatal_or_canceled" })
+            assertEquals("audio", engine.getTelemetry("main")["lastLoadErrorResourceType"])
+            assertEquals(0, engine.getTelemetry("main")["retryCount"])
+            reportLoad(player, mediaLoad(C.DATA_TYPE_MEDIA), canceled = false, code = 503)
+            assertEquals("retrying", engine.diagnostics(PlaybackTelemetry.TAG_LOAD_FAILURE).last()["retryDisposition"])
+            assertEquals(1, engine.getTelemetry("main")["retryCount"])
+            assertEquals(8, engine.getTelemetry("main")["loadFailureCount"])
+            assertTrue(logs.none { it.contains("https:") || it.contains("do-not-log") || it.contains("never-log") })
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun successfulTrackExclusionIsNotCountedAsTerminalError(): Unit = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(makeDashManifest("id"))
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            reportLoad(player, mediaLoad(C.DATA_TYPE_MEDIA, C.TRACK_TYPE_VIDEO), canceled = true)
+            whenever(player.isPlaying).thenReturn(true)
+            playerListener(player).onIsPlayingChanged(true)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).isEmpty())
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_ATTEMPT).isEmpty())
+            assertEquals(0, engine.getTelemetry("main")["retryCount"])
+            verify(extractor, never()).getManifest("id", PlaybackRole.WATCH, true)
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun extractionFailurePreservesTypedEligibilityWithoutLeakingCredentials() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val unavailable = InnerTubeException("id", "LIVE_STREAM_OFFLINE", "https://secret/?pot=secret", listOf("IOS"),
+            playabilityLifecycle = BroadcastLifecycle.LIVE_UPCOMING)
+        whenever(extractor.getManifest("id", PlaybackRole.LIVE, false)).thenAnswer { throw unavailable }
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            val failure = runCatching { engine.playVideo(PlayVideoRequest("main", "id", PlaybackRole.LIVE)) }.exceptionOrNull()
+            assertTrue(failure === unavailable)
+            val terminal = engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).single()
+            assertEquals("extraction", terminal["failureStage"])
+            assertEquals("LIVE_STREAM_OFFLINE", terminal["playabilityStatus"])
+            assertEquals("LIVE_UPCOMING", terminal["resolvedLifecycle"])
+            assertEquals("LIVE_UPCOMING", engine.getSlotSnapshot("main")!!["errorCode"])
+            assertFalse(engine.getTelemetry("main").toString().contains("secret"))
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_SOURCE_ATTEMPT).isEmpty())
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun extractionDeadlineTerminatesPendingPlayAndCannotInstallLateResult() {
+        val player = controlledPlayer("slow")
+        val extractor = mock<InnerTubeExtractor>()
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        runBlocking {
+            whenever(extractor.getManifest("slow", PlaybackRole.WATCH, false)).thenAnswer {
+                entered.countDown()
+                unblock.await(4L, TimeUnit.SECONDS)
+                makeDashManifest("slow")
+            }
+        }
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 1_000L))
+        val scope = CoroutineScope(Dispatchers.Main.immediate)
+        try {
+            var failure: Throwable? = null
+            val job = scope.launch {
+                failure = runCatching { engine.playVideo(PlayVideoRequest("main", "slow")) }.exceptionOrNull()
+            }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            idleMs(1_000L)
+            assertEquals("extraction_pending", engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).single()["failureStage"])
+            unblock.countDown()
+            awaitMainCondition(3_000) { job.isCompleted }
+            assertTrue("Unexpected extraction result: $failure", failure is SocketTimeoutException)
+            assertEquals("error", engine.getSlotSnapshot("main")?.get("status"))
+            assertEquals(1, engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).size)
+            verify(player, never()).prepare()
+        } finally {
+            unblock.countDown()
+            scope.cancel()
+            engine.releaseAll()
+        }
+    }
+
+    @Test
+    fun stalledActiveSourceConsumesOneRecoveryBudget(): Unit = runBlocking {
+        val player = controlledPlayer("stalled")
+        whenever(player.currentTimeline).thenReturn(Timeline.EMPTY)
+        val extractor = mock<InnerTubeExtractor>()
+        val manifest = makeProgressiveManifest("stalled", "https://example.com/v")
+        whenever(extractor.getManifest("stalled", PlaybackRole.WATCH, false)).thenReturn(manifest)
+        whenever(extractor.getManifest("stalled", PlaybackRole.WATCH, true)).thenReturn(manifest.copy(fetchedAtMs = 2L))
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 1_000L))
+        try {
+            engine.playVideo(PlayVideoRequest("main", "stalled"))
+            idleMs(999)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+            idleMs(1)
+            assertEquals("awaiting_timeline", engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).single()["failureStage"])
+            engine.awaitAttempt(2)
+            idleMs(3_000)
+            assertEquals(listOf("awaiting_timeline", "awaiting_recovery_confirmation"),
+                engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).map { it["failureStage"] })
+            assertEquals(1, engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_ATTEMPT).size)
+            assertEquals(1, engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).size)
+            assertEquals("STARTUP_STALLED", engine.getSlotSnapshot("main")!!["errorCode"])
+            verify(extractor).getManifest("stalled", PlaybackRole.WATCH, true)
+            verify(player, times(2)).prepare()
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun liveStartupUsesItsOwnDeadlineAndFailsOverWithoutRefreshing(): Unit = runBlocking {
+        val player = controlledPlayer("live")
+        val extractor = mock<InnerTubeExtractor>()
+        val manifest = makeLiveManifest("live").copy(dashManifestUrl = "https://example.com/live.mpd")
+        whenever(extractor.getManifest("live", PlaybackRole.WATCH, false)).thenReturn(manifest)
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(500L, 1_500L))
+        try {
+            engine.playVideo(PlayVideoRequest("main", "live"))
+            idleMs(1_499)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+            idleMs(1)
+            engine.awaitAttempt(2)
+            assertEquals("LIVE_REMOTE_DASH", engine.getTelemetry("main")["presentationType"])
+            val stall = engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).single()
+            assertEquals("awaiting_tracks", stall["failureStage"])
+            assertEquals(1_500L, stall["timeoutMs"])
+            verify(extractor, never()).getManifest("live", PlaybackRole.WATCH, true)
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun startupTrackProgressBuysOneDeadlineButRepeatedCallbacksCannotPostponeIt() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(makeDashManifest("id"))
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 1_000L))
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            idleMs(700L)
+            val format = Format.Builder().setSampleMimeType(MimeTypes.VIDEO_H264).build()
+            val tracks = Tracks(listOf(Tracks.Group(TrackGroup(format), false, intArrayOf(C.FORMAT_HANDLED), booleanArrayOf(true))))
+            whenever(player.currentTracks).thenReturn(tracks)
+            val listener = playerListener(player)
+            listener.onTracksChanged(tracks)
+            idleMs(700L)
+            listener.onTracksChanged(tracks)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+            idleMs(300L)
+            assertEquals("loading_no_progress", engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).single()["failureStage"])
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun audioWithoutVideoFrameOnlyTimesOutWithAValidOutput() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(makeDashManifest("id"))
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 1_000L))
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            whenever(player.isPlaying).thenReturn(true)
+            playerListener(player).onIsPlayingChanged(true)
+            idleMs(2_000L)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+            engine.setVideoSurface("main", surface)
+            idleMs(1_000L)
+            assertEquals("audio_without_video_frame", engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).single()["failureStage"])
+        } finally {
+            engine.releaseAll()
+            surface.release()
+        }
+    }
+
+    @Test
+    fun pausedSourceDoesNotTriggerProgressWatchdogAndStopDisarmsResume() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(makeDashManifest("id"))
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 500L))
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id", autoPlay = false))
+            idleMs(1_000L)
+            engine.resume("main")
+            idleMs(300L)
+            engine.pause("main")
+            idleMs(1_000L)
+            engine.resume("main")
+            engine.stop("main")
+            idleMs(1_000L)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).isEmpty())
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun disposedSlotCannotEmitLateTimeoutOrRebuild() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val logs = mutableListOf<String>()
+        val telemetry = PlaybackTelemetry(logger = { tag, _ -> logs += tag })
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(makeDashManifest("id"))
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 400L), telemetry = telemetry)
+        try {
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            engine.disposeSlot("main")
+            val count = logs.size
+            idleMs(2_000L)
+            assertEquals(count, logs.size)
+            assertNull(engine.getSlotSnapshot("main"))
+        } finally { engine.releaseAll() }
+    }
+
+    @Test
+    fun playerDiscontinuityPreventsSeekFromCountingAsContinuousProgress() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val tags = mutableListOf<String>()
+        val telemetry = PlaybackTelemetry({ 100L }) { tag, _ -> tags += tag }
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(makeDashManifest("id"))
+        val engine = engineWithPlayer(player, extractor, telemetry = telemetry)
+        try {
+            engine.setVideoSurface("main", surface)
+            engine.playVideo(PlayVideoRequest("main", "id", gesture = WatchGesture(20L, 50L)))
+            val listener = playerListener(player)
+            analyticsListener(player).onRenderedFirstFrame(player.frameEvent(), surface, 1L)
+            whenever(player.isPlaying).thenReturn(true)
+            listener.onIsPlayingChanged(true)
+            idleMs(250L)
+            listener.onPositionDiscontinuity(mock(), mock(), Player.DISCONTINUITY_REASON_SEEK)
+            whenever(player.currentPosition).thenReturn(25_000L)
+            idleMs(250L)
+            assertFalse(tags.contains("KTUBER_ADVANCING"))
+            whenever(player.currentPosition).thenReturn(25_250L)
+            idleMs(250L)
+            assertEquals(1, tags.count { it == "KTUBER_ADVANCING" })
+        } finally {
+            engine.releaseAll()
+            surface.release()
+        }
+    }
+
+    @Test
+    fun confirmedVideoOrExplicitAudioAndEndedPlaybackDisarmStartupWatchdog() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(makeDashManifest("id"))
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false, com.ktuber.mediaengine.extractor.PlaybackIntent.EXPLICIT_AUDIO_ONLY)).thenReturn(makeDashManifest("id"))
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 500L))
+        try {
+            engine.setVideoSurface("main", surface)
+            for (audioOnly in listOf(false, true)) {
+                whenever(player.isPlaying).thenReturn(false)
+                engine.playVideo(PlayVideoRequest("main", "id", isAudioOnly = audioOnly))
+                whenever(player.isPlaying).thenReturn(true)
+                playerListener(player).onIsPlayingChanged(true)
+                if (!audioOnly) analyticsListener(player).onRenderedFirstFrame(player.frameEvent(), surface, 100L)
+                idleMs(1_000L)
+                assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+            }
+            whenever(player.isPlaying).thenReturn(false)
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            whenever(player.playbackState).thenReturn(Player.STATE_ENDED)
+            playerListener(player).onPlaybackStateChanged(Player.STATE_ENDED)
+            idleMs(1_000L)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).isEmpty())
+        } finally {
+            engine.releaseAll()
+            surface.release()
+        }
+    }
+
+    @Test
+    fun firstFrameBeforePlayingDoesNotPrematurelyConfirmRecovery() = runBlocking {
+        val player = controlledPlayer("id")
+        val extractor = mock<InnerTubeExtractor>()
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val first = makeProgressiveManifest("id", "https://example.com/v")
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, false)).thenReturn(first)
+        whenever(extractor.getManifest("id", PlaybackRole.WATCH, true)).thenReturn(first.copy(fetchedAtMs = 3L))
+        val engine = engineWithPlayer(player, extractor, timeouts = StartupTimeouts(vodMs = 1_000L))
+        try {
+            engine.setVideoSurface("main", surface)
+            engine.playVideo(PlayVideoRequest("main", "id"))
+            playerListener(player).onPlayerError(httpError(403))
+            engine.awaitAttempt(2)
+            analyticsListener(player).onRenderedFirstFrame(player.frameEvent(), surface, 100L)
+            assertTrue(engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_CONFIRMED).isEmpty())
+            idleMs(1_500L)
+            assertEquals("awaiting_recovery_confirmation", engine.diagnostics(PlaybackTelemetry.TAG_PLAYBACK_STALLED).single()["failureStage"])
+            assertEquals(false, engine.getTelemetry("main")["recovered403"])
+            assertEquals(1, engine.diagnostics(PlaybackTelemetry.TAG_TERMINAL_ERROR).size)
+        } finally {
+            engine.releaseAll()
+            surface.release()
+        }
     }
 
     @Test
@@ -1655,7 +2370,8 @@ class MediaEngineRedTeamFixesTest {
 
     @Test
     fun eventsShareIdentityPreparedGroupsReplaceManifestAndErrorSurvivesIdle() = runBlocking {
-        val player = testPlayer()
+        val player = testPlayer("tracks")
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
         val extractor = mock<InnerTubeExtractor>()
         val manifest = makeDashManifest("tracks")
         whenever(extractor.getManifest("tracks", PlaybackRole.WATCH, false)).thenReturn(manifest)
@@ -1665,6 +2381,7 @@ class MediaEngineRedTeamFixesTest {
             override fun onEngineEvent(event: Map<String, Any?>) { events.add(event) }
         })
         try {
+            engine.setVideoSurface("main", surface, 12L)
             val request = PlayVideoRequest("main", "tracks")
             val result = engine.playVideo(request)
             val generation = result["playGeneration"] as Long
@@ -1686,7 +2403,7 @@ class MediaEngineRedTeamFixesTest {
             listener.onTracksChanged(tracks)
             listener.onPlaybackStateChanged(Player.STATE_READY)
             listener.onVideoSizeChanged(VideoSize(640, 360))
-            analytics.firstValue.onRenderedFirstFrame(mock(), Any(), 100L)
+            analytics.firstValue.onRenderedFirstFrame(player.frameEvent(), surface, 100L)
             assertEquals(setOf("state", "progress", "videoSize", "tracksChanged", "firstFrame"),
                 events.map { it["type"] }.toSet())
             for (event in events) {
@@ -1715,14 +2432,20 @@ class MediaEngineRedTeamFixesTest {
             assertEquals("idle", stop["status"])
             assertTrue((stop["playGeneration"] as Long) > generation)
             assertTrue((engine.playVideo(request)["playGeneration"] as Long) > stop["playGeneration"] as Long)
+            listener.onPlayerError(httpError(404))
+            analytics.firstValue.onRenderedFirstFrame(player.frameEvent(), surface, 200L)
+            assertEquals(1, events.count { it["type"] == "firstFrame" })
+            assertEquals(1, events.count { it["status"] == "error" })
         } finally {
             engine.releaseAll()
+            surface.release()
         }
     }
 
     @Test
     fun expiry410Then403AfterPlaybackRearmsRecoveryAndTimeoutIsTerminal() = runBlocking {
-        val player = testPlayer()
+        val player = testPlayer("expires")
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
         val extractor = mock<InnerTubeExtractor>()
         val manifest = makeProgressiveManifest("expires", "https://example.com/v")
         whenever(extractor.getManifest("expires", PlaybackRole.WATCH, false)).thenReturn(manifest)
@@ -1738,11 +2461,18 @@ class MediaEngineRedTeamFixesTest {
         }.whenever(player).setMediaSource(any<MediaSource>(), eq(12_000L))
         val engine = engineWithPlayer(player, extractor)
         try {
+            val events = mutableListOf<Map<String, Any?>>()
+            engine.addListener(object : EngineEventListener {
+                override fun onEngineEvent(event: Map<String, Any?>) { events.add(event) }
+            })
+            engine.setVideoSurface("main", surface, 13L)
             val request = PlayVideoRequest("main", "expires")
             val generation = engine.playVideo(request)["playGeneration"]
-            val listener = playerListener(player)
+            var listener = playerListener(player)
+            analyticsListener(player).onRenderedFirstFrame(player.frameEvent(), surface, 1L)
             for ((index, status) in listOf(410, 403).withIndex()) {
                 whenever(player.playbackState).thenReturn(Player.STATE_IDLE)
+                whenever(player.isPlaying).thenReturn(false)
                 listener.onPlayerError(httpError(status))
                 listener.onPlaybackStateChanged(Player.STATE_IDLE)
                 assertTrue(engine.isMainSlotLoading())
@@ -1750,13 +2480,27 @@ class MediaEngineRedTeamFixesTest {
                 assertEquals(index + 1, replacements.get())
                 verify(extractor, times(index + 1)).getManifest("expires", PlaybackRole.WATCH, true)
 
+                listener = playerListener(player)
+                val analytics = analyticsListener(player)
+                assertEquals(false, events.last { it["status"] == "loading" }["isFirstFrameRendered"])
                 whenever(player.playbackState).thenReturn(Player.STATE_READY)
-                whenever(player.isPlaying).thenReturn(true)
                 listener.onPlaybackStateChanged(Player.STATE_READY)
+                if (index == 0) {
+                    analytics.onRenderedFirstFrame(player.frameEvent(), surface, 2L)
+                    assertEquals(false, engine.telemetry.getSnapshot("main")?.recovered403)
+                }
+                whenever(player.isPlaying).thenReturn(true)
                 listener.onIsPlayingChanged(true)
+                analytics.onRenderedFirstFrame(player.frameEvent(), surface, 3L)
+                assertEquals(index + 2, events.count { it["type"] == "firstFrame" })
+                assertEquals(1, events.count { it["type"] == "firstFrame" && "telemetry" in it })
                 assertEquals("playing", engine.getSlotSnapshot("main")?.get("status"))
                 assertEquals(index + 1, engine.telemetry.getSnapshot("main")?.retryCount)
                 assertEquals(true, engine.telemetry.getSnapshot("main")?.recovered403)
+                val confirmations = engine.diagnostics(PlaybackTelemetry.TAG_RECOVERY_CONFIRMED)
+                assertEquals(index + 1, confirmations.size)
+                assertEquals(index + 2, confirmations.last()["sourceAttemptId"])
+                assertEquals("HTTP_403_410", confirmations.last()["reason"])
             }
 
             whenever(player.playbackState).thenReturn(Player.STATE_IDLE)
@@ -1776,12 +2520,99 @@ class MediaEngineRedTeamFixesTest {
             assertTrue((retry["playGeneration"] as Long) > generation as Long)
         } finally {
             engine.releaseAll()
+            surface.release()
         }
     }
 
-    // =========================================================================
-    // Helpers
-    // =========================================================================
+    @Test
+    fun refreshedVideoNeedsValidNewFrameBeforeRearmingAndTerminalErrorRejectsLateCallbacks(): Unit = runBlocking {
+        val player = testPlayer("denied")
+        val item = player.currentMediaItem!!
+        val oldWindow = player.frameEvent()
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val extractor = mock<InnerTubeExtractor>()
+        val manifest = makeProgressiveManifest("denied", "https://example.com/v")
+        whenever(extractor.getManifest("denied", PlaybackRole.WATCH, false)).thenReturn(manifest)
+        whenever(extractor.getManifest("denied", PlaybackRole.WATCH, true)).thenReturn(manifest.copy(fetchedAtMs = 2L))
+        whenever(player.currentPosition).thenReturn(9_101L)
+        val engine = engineWithPlayer(player, extractor)
+        val events = mutableListOf<Map<String, Any?>>()
+        engine.addListener(object : EngineEventListener {
+            override fun onEngineEvent(event: Map<String, Any?>) { events.add(event) }
+        })
+        try {
+            engine.setVideoSurface("main", surface, 19L)
+            engine.playVideo(PlayVideoRequest("main", "denied", startPositionMs = 9_101L))
+            val obsolete = playerListener(player)
+            val oldAnalytics = analyticsListener(player)
+            obsolete.onPlayerError(httpError(403))
+            awaitMainCondition(3_000) { playerListener(player) !== obsolete }
+            val listener = playerListener(player)
+            val analytics = analyticsListener(player)
+            verify(player, times(2)).setMediaSource(any<MediaSource>(), eq(9_101L))
+            whenever(player.currentTimeline).thenReturn(sourceTimeline(item))
+            whenever(player.playbackState).thenReturn(Player.STATE_READY)
+            whenever(player.isPlaying).thenReturn(true)
+            val before = events.size
+            obsolete.onPlaybackStateChanged(Player.STATE_READY)
+            obsolete.onIsPlayingChanged(true)
+            obsolete.onPlayerError(httpError(403))
+            oldAnalytics.onRenderedFirstFrame(player.frameEvent(), surface, 1L)
+            analytics.onRenderedFirstFrame(oldWindow, surface, 1L)
+            analytics.onRenderedFirstFrame(player.frameEvent(), Any(), 1L)
+            whenever(player.currentMediaItem).thenReturn(null)
+            listener.onIsPlayingChanged(true)
+            analytics.onRenderedFirstFrame(player.frameEvent(), surface, 1L)
+            assertEquals(before, events.size)
+            whenever(player.currentMediaItem).thenReturn(item)
+            listener.onPlaybackStateChanged(Player.STATE_READY)
+            listener.onIsPlayingChanged(true)
+            assertEquals(false, engine.telemetry.getSnapshot("main")?.recovered403)
+            listener.onPlayerError(httpError(403))
+            val terminal = events.size
+            listener.onIsPlayingChanged(true)
+            listener.onPlaybackStateChanged(Player.STATE_READY)
+            analytics.onRenderedFirstFrame(player.frameEvent(), surface, 2L)
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(300))
+            assertEquals(terminal, events.size)
+            assertEquals("error", engine.getSlotSnapshot("main")?.get("status"))
+            assertEquals(false, engine.getSlotSnapshot("main")?.get("isFirstFrameRendered"))
+            assertEquals(false, engine.telemetry.getSnapshot("main")?.recovered403)
+            assertNull(engine.telemetry.getSnapshot("main")?.t6FirstFrameRenderedMs)
+            verify(extractor, times(1)).getManifest("denied", PlaybackRole.WATCH, true)
+        } finally {
+            engine.releaseAll()
+            surface.release()
+        }
+    }
+
+    @Test
+    fun audioOnlyRefreshNeedsActualPlaybackButNotAVideoFrame() = runBlocking {
+        val player = testPlayer("audio")
+        val extractor = mock<InnerTubeExtractor>()
+        val manifest = makeProgressiveManifest("audio", "https://example.com/audio")
+        val intent = com.ktuber.mediaengine.extractor.PlaybackIntent.EXPLICIT_AUDIO_ONLY
+        whenever(extractor.getManifest("audio", PlaybackRole.WATCH, false, intent)).thenReturn(manifest)
+        whenever(extractor.getManifest("audio", PlaybackRole.WATCH, true, intent)).thenReturn(manifest.copy(fetchedAtMs = 2L))
+        val engine = engineWithPlayer(player, extractor)
+        try {
+            engine.setAudioOnlyMode("main", true)
+            engine.playVideo(PlayVideoRequest("main", "audio", isAudioOnly = true))
+            val old = playerListener(player)
+            old.onPlayerError(httpError(410))
+            awaitMainCondition(3_000) { playerListener(player) !== old }
+            val current = playerListener(player)
+            whenever(player.playbackState).thenReturn(Player.STATE_READY)
+            current.onPlaybackStateChanged(Player.STATE_READY)
+            assertEquals(false, engine.telemetry.getSnapshot("main")?.recovered403)
+            whenever(player.isPlaying).thenReturn(true)
+            current.onIsPlayingChanged(true)
+            assertEquals(true, engine.telemetry.getSnapshot("main")?.recovered403)
+            assertNull(engine.telemetry.getSnapshot("main")?.t6FirstFrameRenderedMs)
+        } finally {
+            engine.releaseAll()
+        }
+    }
 
     private fun awaitMainCondition(timeoutMs: Long, condition: () -> Boolean) {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L

@@ -1,15 +1,22 @@
 import 'package:flutter/material.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/ktuber_surfaces.dart';
+import '../../../../core/theme/yt_theme.dart';
 
 class ActionButtonsBar extends StatelessWidget {
   final bool isLiked;
   final bool isOffline;
+  final bool audioOnly;
   final bool isDisliked;
+  final bool isSavedWatchLater;
+  final bool isDownloaded;
   final int? likeCount;
   final VoidCallback onLike;
   final VoidCallback? onDislike;
   final VoidCallback onShare;
+  final VoidCallback? onWatchLater;
   final VoidCallback onSavePlaylist;
-  final VoidCallback onBackgroundPlay;
+  final VoidCallback? onBackgroundPlay;
   final VoidCallback onPiP;
   final VoidCallback? onDownload;
   final VoidCallback? onSetSleepTimer;
@@ -18,11 +25,15 @@ class ActionButtonsBar extends StatelessWidget {
     super.key,
     required this.isLiked,
     this.isOffline = false,
+    this.audioOnly = false,
     this.isDisliked = false,
+    this.isSavedWatchLater = false,
+    this.isDownloaded = false,
     this.likeCount,
     required this.onLike,
     this.onDislike,
     required this.onShare,
+    this.onWatchLater,
     required this.onSavePlaylist,
     required this.onBackgroundPlay,
     required this.onPiP,
@@ -49,6 +60,9 @@ class ActionButtonsBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
+    final brightness = Theme.of(context).brightness;
+    final pillBg = p.chipBackground(brightness);
     return SingleChildScrollView(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
       scrollDirection: Axis.horizontal,
@@ -63,8 +77,8 @@ class ActionButtonsBar extends StatelessWidget {
                     left: Radius.circular(18),
                   ),
                   icon: isLiked
-                      ? Icons.thumb_up_rounded
-                      : Icons.thumb_up_outlined,
+                      ? KtuberIcons.likeActive
+                      : KtuberIcons.like,
                   label: likeCount == null ? 'Thích' : _formatCount(likeCount!),
                   semantics: likeCount == null
                       ? 'Thích'
@@ -72,8 +86,8 @@ class ActionButtonsBar extends StatelessWidget {
                   selected: isLiked,
                   onTap: onLike,
                 ),
-                const ColoredBox(
-                  color: Color(0xff272727),
+                ColoredBox(
+                  color: pillBg,
                   child: SizedBox(
                     width: 1,
                     height: 36,
@@ -81,7 +95,7 @@ class ActionButtonsBar extends StatelessWidget {
                       child: SizedBox(
                         height: 18,
                         width: 1,
-                        child: ColoredBox(color: Colors.white24),
+                        child: ColoredBox(color: p.hairline),
                       ),
                     ),
                   ),
@@ -91,8 +105,8 @@ class ActionButtonsBar extends StatelessWidget {
                     right: Radius.circular(18),
                   ),
                   icon: isDisliked
-                      ? Icons.thumb_down
-                      : Icons.thumb_down_outlined,
+                      ? KtuberIcons.dislikeActive
+                      : KtuberIcons.dislike,
                   selected: isDisliked,
                   semantics: 'Không thích',
                   onTap: onDislike,
@@ -101,35 +115,49 @@ class ActionButtonsBar extends StatelessWidget {
             ),
             _Action(
               label: 'Chia sẻ',
-              icon: Icons.share_outlined,
+              icon: KtuberIcons.share,
               onTap: onShare,
             ),
             if (onDownload != null)
               _Action(
-                label: 'Tải xuống',
-                icon: Icons.download_outlined,
+                label: isDownloaded ? 'Đã tải' : 'Tải xuống',
+                icon: isDownloaded
+                    ? KtuberIcons.downloadDone
+                    : KtuberIcons.download,
+                selected: isDownloaded,
                 onTap: onDownload,
               ),
           ],
+          if (onWatchLater != null)
+            _Action(
+              label: isSavedWatchLater ? 'Đã lưu Xem sau' : 'Xem sau',
+              icon: isSavedWatchLater
+                  ? KtuberIcons.check
+                  : KtuberIcons.watchLater,
+              selected: isSavedWatchLater,
+              onTap: onWatchLater,
+            ),
           _Action(
             label: 'Lưu',
-            icon: Icons.playlist_add_rounded,
+            icon: KtuberIcons.playlistAdd,
             onTap: onSavePlaylist,
           ),
           if (onSetSleepTimer != null)
             _Action(
               label: 'Hẹn giờ',
-              icon: Icons.bedtime_outlined,
+              icon: KtuberIcons.sleepTimer,
               onTap: onSetSleepTimer,
             ),
-          _Action(
-            label: 'Phát nền',
-            icon: Icons.headphones_outlined,
-            onTap: onBackgroundPlay,
-          ),
+          if (onBackgroundPlay != null)
+            _Action(
+              label: audioOnly ? 'Hiện video' : 'Chỉ âm thanh',
+              icon: audioOnly ? KtuberIcons.play : KtuberIcons.headphones,
+              selected: audioOnly,
+              onTap: onBackgroundPlay,
+            ),
           _Action(
             label: 'Cửa sổ nổi (PiP)',
-            icon: Icons.picture_in_picture_alt_outlined,
+            icon: KtuberIcons.pip,
             onTap: onPiP,
           ),
         ],
@@ -157,9 +185,13 @@ class _Action extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
+    final isSelected = selected == true;
     final color = onTap == null
-        ? const Color(0xff717171)
-        : const Color(0xfff1f1f1);
+        ? p.inkDisabled
+        : (isSelected ? p.selectFg : p.inkPrimary);
     return Semantics(
       button: true,
       enabled: onTap != null,
@@ -172,37 +204,69 @@ class _Action extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: edge,
-          highlightColor: const Color(0xff3a3a3a),
+          highlightColor: p.surfacePressed,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 48, minWidth: 44),
             child: Center(
               heightFactor: 1,
               child: Ink(
                 decoration: BoxDecoration(
-                  color: const Color(0xff272727),
                   borderRadius: edge,
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 36),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    child: Row(
-                      spacing: 6,
-                      children: [
-                        Icon(icon, size: 18, color: color),
-                        if (label != null)
-                          Text(
-                            label!,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w500,
-                              color: color,
-                              fontSize: 13,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
+                  gradient: isSelected
+                      ? p.primaryActionGradient
+                      : LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: isDark
+                              ? const [Color(0xff27272e), Color(0xff1f1f26)]
+                              : const [Color(0xffffffff), Color(0xfffafafc)],
+                        ),
+                  boxShadow: isDark
+                      ? const []
+                      : [
+                          BoxShadow(
+                            color: p.ambientShadow,
+                            blurRadius: 10,
+                            offset: const Offset(0, 2),
                           ),
-                      ],
+                        ],
+                ),
+                child: CustomPaint(
+                  foregroundPainter: KtuberSpecularRimPainter(
+                    borderRadius: edge,
+                    highlightColor: isSelected
+                        ? (isDark
+                              ? const Color(0x4cf7ffc4)
+                              : const Color(0x28ffffff))
+                        : (isDark
+                              ? const Color(0x14ffffff)
+                              : const Color(0xccffffff)),
+                    strokeWidth: 0.7,
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 36),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      child: Row(
+                        spacing: 6,
+                        children: [
+                          Icon(icon, size: 18, color: color),
+                          if (label != null)
+                            Text(
+                              label!,
+                              style: TextStyle(
+                                fontWeight: isSelected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: color,
+                                fontSize: 13,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
                     ),
                   ),
                 ),

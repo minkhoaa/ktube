@@ -34,6 +34,7 @@ import 'package:ktuber/features/subscriptions/presentation/subscriptions_screen.
 import 'package:ktuber/features/subscriptions/providers/subscriptions_provider.dart';
 import 'package:ktuber/features/trending/presentation/trending_screen.dart';
 import 'package:ktuber/features/trending/providers/trending_provider.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -102,7 +103,6 @@ void main() {
           tester.element(find.byType(PersistentShell)),
         );
 
-        // Expand player & tap PiP action button -> sends exact 1080x1920
         container.read(playerExpandedProvider.notifier).state = true;
         await tester.pumpAndSettle();
         expect(container.read(isInPipModeProvider), isFalse);
@@ -123,7 +123,6 @@ void main() {
         expect((enterCalls.single.arguments as Map)['width'], 1080);
         expect((enterCalls.single.arguments as Map)['height'], 1920);
 
-        // Fallback to 16:9 when videoWidth/videoHeight are <= 0
         notifier.setStateForTest(
           notifier.state.copyWith(videoWidth: 0, videoHeight: 0),
         );
@@ -136,13 +135,11 @@ void main() {
         expect((fallbackEnter.arguments as Map)['width'], 16);
         expect((fallbackEnter.arguments as Map)['height'], 9);
 
-        // Collapse to Miniplayer so we also verify entering PiP from collapsed state hides BottomNav + Miniplayer
         container.read(playerExpandedProvider.notifier).state = false;
         await tester.pumpAndSettle();
         expect(find.byType(BottomNavigationBar), findsOneWidget);
         expect(find.byType(MiniplayerView), findsOneWidget);
 
-        // Native notifies onPipModeChanged(isInPip: true)
         const codec = StandardMethodCodec();
         await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .handlePlatformMessage(
@@ -155,24 +152,20 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // PiP full-bleed assertions:
         expect(find.byType(BottomNavigationBar), findsNothing);
         expect(find.byType(MiniplayerView), findsNothing);
         final pipSurfaceFinder = find.byKey(
           const ValueKey('pip_full_bleed_surface'),
         );
         expect(pipSurfaceFinder, findsOneWidget);
-        // Must fill the entire viewport (never collapse to Size.zero when tabs are offstage!)
         expect(
           tester.getSize(pipSurfaceFinder),
           equals(tester.getSize(find.byType(PersistentShell))),
         );
         expect(find.byType(PlayerControlsOverlay), findsNothing);
         expect(find.byType(VideoMetadataSection), findsNothing);
-        // Single-Texture invariant strictly holds during PiP!
         expect(find.byType(Texture, skipOffstage: false), findsOneWidget);
 
-        // Exit PiP -> BottomNavigationBar & MiniplayerView return cleanly
         await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .handlePlatformMessage(
           'com.ktuber/system_player',
@@ -221,7 +214,6 @@ void main() {
         container.read(playerExpandedProvider.notifier).state = true;
         await notifier.playVideo(videoA);
 
-        // Transition to playing (dimensions not yet known -> 16:9 fallback)
         backend.emit('main', 'state', {'status': 'playing'});
         await Future<void>.delayed(Duration.zero);
         expect(autoPipCalls, isNotEmpty);
@@ -229,7 +221,6 @@ void main() {
         expect(autoPipCalls.last['width'], 16);
         expect(autoPipCalls.last['height'], 9);
 
-        // Video size arrives -> updates auto-PiP dimensions to 1920x1080
         backend.emit('main', 'firstFrame', {
           'videoId': videoA.id,
           'width': 1920,
@@ -248,26 +239,22 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(autoPipCalls.last['enabled'], isTrue);
 
-        // Pause -> disables auto-PiP
         await notifier.pause();
         await Future<void>.delayed(Duration.zero);
         expect(autoPipCalls.last['enabled'], isFalse);
 
-        // Resume -> re-enables auto-PiP with 1920x1080
         await notifier.resume();
         await Future<void>.delayed(Duration.zero);
         expect(autoPipCalls.last['enabled'], isTrue);
         expect(autoPipCalls.last['width'], 1920);
         expect(autoPipCalls.last['height'], 1080);
 
-        // Collapse -> disables auto-PiP and exits fullscreen
         container.read(playerFullscreenProvider.notifier).state = true;
         container.read(playerExpandedProvider.notifier).state = false;
         expect(container.read(playerFullscreenProvider), isFalse);
         await Future<void>.delayed(Duration.zero);
         expect(autoPipCalls.last['enabled'], isFalse);
 
-        // Expand again -> re-enables, then stop() -> disables
         container.read(playerExpandedProvider.notifier).state = true;
         await Future<void>.delayed(Duration.zero);
         expect(autoPipCalls.last['enabled'], isTrue);
@@ -345,13 +332,11 @@ void main() {
           await tester.pump();
         }
 
-        // 1. Entering PiP when NO video is loaded must NOT hide tabs into a blank screen!
         await emitNativePip(true);
         expect(find.text('Tab Zero Content'), findsOneWidget);
         expect(find.byType(BottomNavigationBar), findsOneWidget);
         await emitNativePip(false);
 
-        // 2. Open a covering modal sheet while on Shorts tab with an active Watch video
         await tester.tap(find.byKey(const ValueKey('open_sheet_btn')));
         await tester.pumpAndSettle();
         expect(find.text('Covering Sheet'), findsOneWidget);
@@ -373,7 +358,6 @@ void main() {
         await tester.pump();
         expect(container.read(isShortsActiveProvider), isTrue);
 
-        // Enter PiP -> modal sheet remains hidden AND isShortsActiveProvider becomes false!
         await emitNativePip(true);
         await tester.pumpAndSettle();
         expect(find.text('Covering Sheet'), findsNothing);
@@ -435,7 +419,6 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // Miniplayer immediately appears with background video metadata!
         expect(find.byType(MiniplayerView), findsOneWidget);
         expect(find.text('Background Podcast'), findsOneWidget);
         expect(find.text('Podcast Host'), findsOneWidget);
@@ -497,7 +480,6 @@ void main() {
           tester.element(find.byType(VideoPlayerView)),
         );
 
-        // 1. Online play fails -> error overlay appears with zero overflow
         await container.read(playerProvider.notifier).playVideo(videoA);
         await tester.pump();
         expect(tester.takeException(), isNull);
@@ -506,14 +488,12 @@ void main() {
         expect(find.textContaining('Mất kết nối mạng'), findsOneWidget);
         expect(find.text('Thử lại'), findsOneWidget);
 
-        // Tap Thử lại -> retries playVideo and clears error overlay
         await tester.tap(find.text('Thử lại'));
         await tester.pump();
         expect(container.read(playerProvider).status, PlaybackStatus.loading);
         expect(find.byKey(const ValueKey('player_error_overlay')), findsNothing);
         expect(backend.lastLocalUri, isNull);
 
-        // 2. Offline play fails -> Retry calls playOfflineVideo with original localPath!
         failCount = 0;
         await container.read(playerProvider.notifier).playOfflineVideo(
           video: videoA,
@@ -556,7 +536,6 @@ void main() {
 
         expect(backend.playShortCount, 1);
 
-        // Emit error on shorts slot
         backend.emit('shorts', 'state', {
           'status': 'error',
           'errorMessage': 'HTTP 403 Shorts',
@@ -572,7 +551,6 @@ void main() {
         expect(find.text('HTTP 403 Shorts'), findsOneWidget);
         expect(find.text('Thử lại'), findsOneWidget);
 
-        // Tap Thử lại -> must call playShort again (NOT resumeShorts!) & clear error
         await tester.tap(find.text('Thử lại'));
         await tester.pump();
         await tester.pump();
@@ -583,8 +561,6 @@ void main() {
           findsNothing,
         );
 
-        // Error with null detail must not duplicate the fallback heading text,
-        // and tapping the overlay backdrop must not toggle play/pause feedback!
         backend.emit('shorts', 'state', {
           'status': 'error',
           'errorMessage': null,
@@ -594,8 +570,8 @@ void main() {
         expect(find.text('Không thể phát video Shorts'), findsOneWidget);
         await tester.tapAt(const Offset(10, 10));
         await tester.pump();
-        expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
-        expect(find.byIcon(Icons.pause_rounded), findsNothing);
+        expect(find.byIcon(KtuberIcons.play), findsNothing);
+        expect(find.byIcon(KtuberIcons.pause), findsNothing);
       },
     );
 
@@ -624,9 +600,9 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.byIcon(Icons.refresh_rounded), findsOneWidget);
-        expect(find.byIcon(Icons.play_arrow), findsNothing);
-        await tester.tap(find.byIcon(Icons.refresh_rounded));
+        expect(find.byIcon(KtuberIcons.refresh), findsOneWidget);
+        expect(find.byIcon(KtuberIcons.play), findsNothing);
+        await tester.tap(find.byIcon(KtuberIcons.refresh));
         await tester.pump();
         expect(retryCount, 1);
       },
@@ -955,12 +931,10 @@ void main() {
 
       final stopsBeforeWatch = backend.stopCallsFor('shorts');
 
-      // Watch plays a video -> Shorts must call stopShorts() to release HW MediaCodec & RAM buffer
       await container.read(playerProvider.notifier).playVideo(videoA);
       await Future<void>.delayed(Duration.zero);
       expect(backend.stopCallsFor('shorts'), greaterThan(stopsBeforeWatch));
 
-      // Leaving Shorts while Watch is active calls stopShorts()
       final stopsBeforeLeave = backend.stopCallsFor('shorts');
       await shortsNotifier.setActive(false);
       expect(backend.stopCallsFor('shorts'), greaterThan(stopsBeforeLeave));
@@ -982,18 +956,14 @@ void main() {
       await shortsNotifier.activateAndLoad(isActive: true);
       expect(backend.playShortCount, 1);
 
-      // Leave Shorts while Watch is idle -> pauses Shorts (_loadedVideoId retained)
       await shortsNotifier.setActive(false);
 
-      // Watch triggers playOfflineVideo with blank path: calls _releaseShortsForWatch() ->
-      // stopShorts(), then returns locally with error without ever emitting Watch loading/playing!
       await container.read(playerProvider.notifier).playOfflineVideo(
         video: videoA,
         localPath: '   ',
       );
       await Future<void>.delayed(Duration.zero);
 
-      // Returning to Shorts MUST call playShort() again (NOT resumeShorts() on stopped player!)
       await shortsNotifier.setActive(true);
       await Future<void>.delayed(Duration.zero);
       expect(backend.playShortCount, 2);
@@ -1001,7 +971,7 @@ void main() {
   });
 }
 
-class _Wave3CFakeBackend implements KtuberPlayerBackend {
+class _Wave3CFakeBackend extends KtuberPlayerBackend {
   final BackendActiveSnapshot? mainSnapshot;
   final Future<BackendPlayResult?> Function(
     String slot,
@@ -1053,6 +1023,7 @@ class _Wave3CFakeBackend implements KtuberPlayerBackend {
     List<String> videoIds, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
+    Map<String, String>? standbyMetadata,
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
   }) async => true;
@@ -1077,6 +1048,7 @@ class _Wave3CFakeBackend implements KtuberPlayerBackend {
     String? thumbnailUrl,
     bool preferVietnameseAudio = true,
     bool loop = true,
+    bool forceRefresh = false,
   }) async => playVideo(
     slot: KtuberPlayerBackend.shortsSlot,
     videoId: videoId,
@@ -1087,6 +1059,7 @@ class _Wave3CFakeBackend implements KtuberPlayerBackend {
     preferVietnameseAudio: preferVietnameseAudio,
     autoPlay: true,
     loop: loop,
+    forceRefresh: forceRefresh,
   );
 
   @override
@@ -1143,7 +1116,11 @@ class _Wave3CFakeBackend implements KtuberPlayerBackend {
   Future<bool> setVolume(String slot, double volume) async => true;
 
   @override
-  Future<bool> setQuality(String slot, int maxHeight) async => true;
+  Future<bool> setQuality(
+    String slot,
+    int maxHeight, {
+    bool fixedMode = false,
+  }) async => true;
 
   @override
   Future<bool> setAudioTrack(
@@ -1213,8 +1190,12 @@ class _SpyPlayNotifier extends StateNotifier<KtuberPlayerState>
     : super(const KtuberPlayerState(status: PlaybackStatus.idle));
 
   @override
-  Future<void> playPlaylist(List<VideoItem> videos, {
-    int startIndex = 0, bool shuffle = false, String? title,
+  Future<void> playPlaylist(
+    List<VideoItem> videos, {
+    int startIndex = 0,
+    bool shuffle = false,
+    String? title,
+    String? playlistId,
   }) => playVideo(videos[startIndex]);
 
   @override

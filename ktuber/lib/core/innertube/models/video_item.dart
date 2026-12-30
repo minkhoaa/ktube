@@ -9,6 +9,8 @@ class VideoItem {
   final String? publishedTime;
   final String? channelId;
   final String? channelAvatarUrl;
+  final String? notInterestedFeedbackToken;
+  final String? dontRecommendChannelFeedbackToken;
 
   const VideoItem({
     this.isShort = false,
@@ -21,6 +23,8 @@ class VideoItem {
     this.publishedTime,
     this.channelId,
     this.channelAvatarUrl,
+    this.notInterestedFeedbackToken,
+    this.dontRecommendChannelFeedbackToken,
   });
 
   bool get isLive {
@@ -75,7 +79,66 @@ class VideoItem {
     channelId: channelId?.isNotEmpty == true ? channelId : id,
     channelAvatarUrl: channelAvatarUrl ?? avatar,
     isShort: short || isShort,
+    notInterestedFeedbackToken: notInterestedFeedbackToken,
+    dontRecommendChannelFeedbackToken: dontRecommendChannelFeedbackToken,
   );
+
+  static ({String? notInterested, String? dontRecommend})
+  _extractFeedFeedbackTokens(dynamic menuNode) {
+    String? notInterested;
+    String? dontRecommend;
+    void visit(dynamic node) {
+      if (node is List) {
+        for (final item in node) {
+          visit(item);
+        }
+        return;
+      }
+      if (node is! Map) return;
+      final serviceItem = node['menuServiceItemRenderer'];
+      if (serviceItem is Map) {
+        final token =
+            serviceItem['serviceEndpoint']?['feedbackEndpoint']?['feedbackToken']
+                as String?;
+        if (token != null && token.isNotEmpty) {
+          final iconType = serviceItem['icon']?['iconType'] as String? ?? '';
+          final text = (_extractText(serviceItem['text']) ?? '').toLowerCase();
+          if (iconType == 'NOT_INTERESTED' ||
+              text.contains('not interested') ||
+              text.contains('không quan tâm')) {
+            notInterested ??= token;
+          } else if (iconType == 'REMOVE' ||
+              iconType == 'DO_NOT_DISTURB' ||
+              text.contains("don't recommend") ||
+              text.contains('không đề xuất')) {
+            dontRecommend ??= token;
+          }
+        }
+      }
+      final listItem = node['listItemViewModel'];
+      if (listItem is Map) {
+        final token =
+            listItem['rendererContext']?['commandContext']?['onTap']?['innertubeCommand']?['feedbackEndpoint']?['feedbackToken']
+                as String?;
+        if (token != null && token.isNotEmpty) {
+          final text = (_extractText(listItem['title']) ?? '').toLowerCase();
+          if (text.contains('not interested') ||
+              text.contains('không quan tâm')) {
+            notInterested ??= token;
+          } else if (text.contains("don't recommend") ||
+              text.contains('không đề xuất')) {
+            dontRecommend ??= token;
+          }
+        }
+      }
+      for (final value in node.values) {
+        visit(value);
+      }
+    }
+
+    visit(menuNode);
+    return (notInterested: notInterested, dontRecommend: dontRecommend);
+  }
 
   static String? _extractText(dynamic obj) {
     if (obj == null) return null;
@@ -152,6 +215,8 @@ class VideoItem {
         _extractText(json['metadataText']);
     final publishedTime = _extractText(json['publishedTimeText']);
 
+    final feedback = _extractFeedFeedbackTokens(json['menu']);
+
     return VideoItem(
       id: videoId,
       isShort: endpoint?['reelWatchEndpoint'] != null,
@@ -163,12 +228,11 @@ class VideoItem {
       publishedTime: publishedTime,
       channelId: channelId,
       channelAvatarUrl: channelAvatarUrl,
+      notInterestedFeedbackToken: feedback.notInterested,
+      dontRecommendChannelFeedbackToken: feedback.dontRecommend,
     );
   }
 
-  /// Parses YouTube's 2025/2026 `lockupViewModel` schema used across WEB `/next`,
-  /// `/browse`, and `/search` responses. Returns `null` for non-video lockups
-  /// (e.g. playlists, channels, podcasts) or entries without a valid `videoId`.
   static VideoItem? tryFromLockupViewModel(Map<String, dynamic> vm) {
     final contentType = vm['contentType'] as String?;
     if (contentType != null &&
@@ -193,7 +257,6 @@ class VideoItem {
         : (contentId ?? '');
     if (videoId.isEmpty) return null;
 
-    // Thumbnail & Duration badge from contentImage.thumbnailViewModel
     String thumbnailUrl = '';
     String duration = '';
     final contentImage = vm['contentImage'] as Map?;
@@ -219,8 +282,6 @@ class VideoItem {
       if (overlays != null) {
         for (final overlay in overlays) {
           if (overlay is! Map) continue;
-          // YouTube 2026 WEB uses thumbnailBottomOverlayViewModel.badges;
-          // older lockups use thumbnailOverlayBadgeViewModel.thumbnailBadges.
           final badges =
               (overlay['thumbnailBottomOverlayViewModel']?['badges'] ??
                       overlay['thumbnailOverlayBadgeViewModel']?['thumbnailBadges'])
@@ -253,7 +314,6 @@ class VideoItem {
       }
     }
 
-    // Metadata from metadata.lockupMetadataViewModel
     String title = '';
     String author = '';
     String? viewCount;
@@ -318,7 +378,6 @@ class VideoItem {
           }
         }
 
-        // Upload grids omit the author row: their only row is views + age.
         if (rowTexts.length == 1 &&
             rowTexts.first.length >= 2 &&
             channelId == null) {
@@ -334,6 +393,10 @@ class VideoItem {
       }
     }
 
+    final feedback = _extractFeedFeedbackTokens(
+      metaVm?['menuButton'] ?? vm['menu'],
+    );
+
     return VideoItem(
       id: videoId,
       title: title,
@@ -346,6 +409,8 @@ class VideoItem {
       channelAvatarUrl: channelAvatarUrl,
       isShort:
           reelVideoId != null || contentType == 'LOCKUP_CONTENT_TYPE_SHORTS',
+      notInterestedFeedbackToken: feedback.notInterested,
+      dontRecommendChannelFeedbackToken: feedback.dontRecommend,
     );
   }
 }

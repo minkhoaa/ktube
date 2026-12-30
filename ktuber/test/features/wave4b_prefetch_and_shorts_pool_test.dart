@@ -16,6 +16,7 @@ import 'package:ktuber/core/player/pip_controller.dart';
 import 'package:ktuber/core/player/player_state.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
 import 'package:ktuber/features/feed/providers/feed_provider.dart';
+import 'package:ktuber/features/history/providers/history_provider.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/shorts/presentation/shorts_screen.dart';
 import 'package:ktuber/features/shorts/presentation/widgets/shorts_video_card.dart';
@@ -102,14 +103,12 @@ void main() {
         final backend = AndroidMedia3Backend();
         addTearDown(backend.dispose);
 
-        // Empty list must be a no-op
         expect(
           await backend.prefetchWatchCandidates(['', '   ']),
           isFalse,
         );
         expect(calls, isEmpty);
 
-        // Max 2 deduped IDs sent to "prefetchWatch"
         final prefetched = await backend.prefetchWatchCandidates(
           [' v1 ', 'v1', 'v2', 'v3'],
           precacheFirst: true,
@@ -127,7 +126,6 @@ void main() {
           'preferredQualityHeight': 1080,
         });
 
-        // "prepareNextShort"
         final prepared = await backend.prepareNextShort(
           videoId: 's_2',
           title: 'Short 2',
@@ -148,7 +146,6 @@ void main() {
           'preferVietnameseAudio': true,
         });
 
-        // "activatePreparedShort"
         final activated = await backend.activatePreparedShort(
           videoId: 's_2',
           title: 'Short 2',
@@ -178,9 +175,9 @@ void main() {
           'thumbnailUrl': 'https://thumb/s2.jpg',
           'preferVietnameseAudio': true,
           'loop': true,
+          'forceRefresh': false,
         });
 
-        // SUPERSEDED returns null cleanly
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, (call) async {
               throw PlatformException(
@@ -191,7 +188,6 @@ void main() {
         expect(await backend.prepareNextShort(videoId: 's_9'), isNull);
         expect(await backend.activatePreparedShort(videoId: 's_9'), isNull);
 
-        // Negative textureId (-1 sentinel from Kotlin) is sanitized to null
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .setMockMethodCallHandler(channel, (call) async {
               switch (call.method) {
@@ -237,18 +233,15 @@ void main() {
         );
         addTearDown(service.dispose);
 
-        // 1. First call trims, dedupes, takes max 2
         await service.prefetchWatchCandidates(['v1', 'v1', 'v2', 'v3']);
         expect(backend.watchPrefetchCalls, hasLength(1));
         expect(backend.watchPrefetchCalls.last.videoIds, ['v1', 'v2']);
         expect(backend.watchPrefetchCalls.last.precacheFirst, isTrue);
 
-        // 2. Same set within 10s -> skipped
         now = now.add(const Duration(seconds: 10));
         await service.prefetchWatchCandidates(['v1', 'v2', 'v9']);
         expect(backend.watchPrefetchCalls, hasLength(1));
 
-        // 3. Same set with precacheFirst: false within 20s -> still skipped
         now = now.add(const Duration(seconds: 10));
         await service.prefetchWatchCandidates(
           ['v1', 'v2'],
@@ -256,12 +249,10 @@ void main() {
         );
         expect(backend.watchPrefetchCalls, hasLength(1));
 
-        // 4. After 30s window expires -> allowed again
         now = now.add(const Duration(seconds: 11));
         await service.prefetchWatchCandidates(['v1', 'v2']);
         expect(backend.watchPrefetchCalls, hasLength(2));
 
-        // 5. Different set with precacheFirst: false -> sent; upgrade to precacheFirst: true within 5s -> allowed
         now = now.add(const Duration(seconds: 2));
         await service.prefetchWatchCandidates(
           ['v3', 'v4'],
@@ -278,11 +269,9 @@ void main() {
         expect(backend.watchPrefetchCalls, hasLength(4));
         expect(backend.watchPrefetchCalls.last.precacheFirst, isTrue);
 
-        // 6. Reversed order changes which video is byte-precached -> allowed
         await service.prefetchWatchCandidates(['v4', 'v3']);
         expect(backend.watchPrefetchCalls, hasLength(5));
 
-        // 7. Backend failure does not poison dedupe cache
         backend.throwOnWatchPrefetch = true;
         await expectLater(
           service.prefetchWatchCandidates(['v8', 'v9']),
@@ -294,14 +283,12 @@ void main() {
         expect(service.lastWatchPrefetchAccepted, isTrue);
         expect(backend.watchPrefetchCalls.last.videoIds, ['v8', 'v9']);
 
-        // 8. Native rejection (returning false when main slot is loading) rolls back dedupe cache!
         backend.watchPrefetchReturnValue = false;
         final callsBeforeReject = backend.watchPrefetchCalls.length;
         await service.prefetchWatchCandidates(['v10', 'v11']);
         expect(service.lastWatchPrefetchAccepted, isFalse);
         expect(backend.watchPrefetchCalls.length, callsBeforeReject + 1);
 
-        // Retrying 1s later MUST NOT be blocked by the 30s dedupe window!
         now = now.add(const Duration(seconds: 1));
         backend.watchPrefetchReturnValue = true;
         await service.prefetchWatchCandidates(['v10', 'v11']);
@@ -322,14 +309,11 @@ void main() {
         expect(service.textureId, 101);
         expect(service.shortsTextureId, 202);
 
-        // Prepare standby s_2 on texture 303
         final prepared = await service.prepareNextShort(videoId: 's_2');
         expect(prepared?.textureId, 303);
         expect(service.preparedShortVideoId, 's_2');
         expect(service.isPreparedShortReady, isFalse);
 
-        // Emit firstFrame on slot "shorts_next": marks standby ready WITHOUT
-        // touching main Watch state or active Shorts state!
         backend.emit(KtuberPlayerBackend.shortsNextSlot, 'firstFrame', {
           'videoId': 's_2',
           'textureId': 303,
@@ -345,7 +329,6 @@ void main() {
         expect(service.state.isFirstFrameRendered, isFalse);
         expect(service.shortsState.isFirstFrameRendered, isFalse);
 
-        // Activate s_2 with preDecodedHit: true -> immediately swaps texture & Frame 0 ready!
         final hitResult = await service.activatePreparedShort(videoId: 's_2');
         expect(hitResult?.preDecodedHit, isTrue);
         expect(service.shortsTextureId, 303);
@@ -357,7 +340,6 @@ void main() {
         expect(service.preparedShortVideoId, isNull);
         expect(service.isPreparedShortReady, isFalse);
 
-        // Fallback play (preDecodedHit: false) + EventChannel "firstFrame" carrying textureId
         final missResult = await service.activatePreparedShort(videoId: 's_9');
         expect(missResult?.preDecodedHit, isFalse);
         expect(service.shortsState.status, PlaybackStatus.loading);
@@ -376,7 +358,6 @@ void main() {
         expect(service.shortsState.videoWidth, 720);
         expect(service.shortsState.videoHeight, 1280);
 
-        // Negative textureId (-1) in events or results MUST NEVER overwrite valid textureId 404
         backend.emit(KtuberPlayerBackend.shortsSlot, 'firstFrame', {
           'videoId': 's_9',
           'textureId': -1,
@@ -386,7 +367,6 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(service.shortsTextureId, 404);
 
-        // Delayed shorts_next firstFrame arriving AFTER stopShorts() MUST NOT resurrect standby state!
         await service.prepareNextShort(videoId: 's_orphan');
         await service.stopShorts();
         expect(service.preparedShortVideoId, isNull);
@@ -448,7 +428,7 @@ void main() {
     );
   });
 
-  group('Wave 4B Lever #1 — FeedScreen 450ms Viewport-Idle Prefetch', () {
+  group('FeedScreen initial and scroll-idle viewport prefetch', () {
     test(
       'FeedScreen.computeViewportCandidateIds handles boundary offsets and empty/single lists',
       () {
@@ -468,7 +448,6 @@ void main() {
           ),
           ['vid_0'],
         );
-        // Offset 0 on 600px viewport -> centered on items 0 & 1
         expect(
           FeedScreen.computeViewportCandidateIds(
             feedVideos,
@@ -477,7 +456,6 @@ void main() {
           ),
           ['vid_0', 'vid_1'],
         );
-        // Negative overscroll clamps cleanly to 0
         expect(
           FeedScreen.computeViewportCandidateIds(
             feedVideos,
@@ -486,7 +464,6 @@ void main() {
           ),
           ['vid_0', 'vid_1'],
         );
-        // Offset 900 on 600px viewport (centerY = 1200 -> index 3.5 -> [3, 4])
         expect(
           FeedScreen.computeViewportCandidateIds(
             feedVideos,
@@ -495,7 +472,6 @@ void main() {
           ),
           ['vid_3', 'vid_4'],
         );
-        // Huge offset clamps cleanly to last item
         expect(
           FeedScreen.computeViewportCandidateIds(
             feedVideos,
@@ -507,8 +483,62 @@ void main() {
       },
     );
 
+    testWidgets('returning to two visible rows prepares the one not in the miniplayer', (tester) async {
+      final backend = _TwoPlayerFakeBackend();
+      final service = KtuberPlayerService(backend: backend);
+      addTearDown(service.dispose);
+      final container = ProviderContainer(overrides: [
+        playerServiceProvider.overrideWithValue(service),
+        innertubeClientProvider.overrideWithValue(_Wave4BFakeClient()),
+      ]);
+      addTearDown(container.dispose);
+      final player = container.read(playerProvider.notifier);
+      await player.playVideo(feedVideos.first);
+      await tester.pump(const Duration(milliseconds: 300));
+      await player.prefetchWatchCandidates(feedVideos.take(2).toList());
+      expect(backend.watchPrefetchCalls.last.videoIds, [feedVideos[1].id]);
+      expect(backend.watchPrefetchCalls.last.standbyMetadata?['videoId'], feedVideos[1].id);
+      expect(backend.watchPrefetchCalls.last.standbyMetadata?['secondaryVideoId'], isNull);
+      expect(container.read(playerProvider).currentVideo?.id, feedVideos.first.id);
+    });
+
+    testWidgets('only a visible primary requests standby and a new resume target breaks deduplication', (tester) async {
+      final backend = _TwoPlayerFakeBackend();
+      final service = KtuberPlayerService(backend: backend);
+      addTearDown(service.dispose);
+      final container = ProviderContainer(overrides: [
+        playerServiceProvider.overrideWithValue(service),
+        innertubeClientProvider.overrideWithValue(_Wave4BFakeClient()),
+      ]);
+      addTearDown(container.dispose);
+      final player = container.read(playerProvider.notifier);
+      final history = container.read(historyProvider.notifier);
+      await history.ready;
+      final video = feedVideos.first;
+      await player.prefetchWatchCandidates(feedVideos);
+      expect(backend.watchPrefetchCalls.last.standbyMetadata?['videoId'], video.id);
+      expect(backend.watchPrefetchCalls.last.standbyMetadata?['secondaryVideoId'], feedVideos[1].id);
+      history.recordHistory(video);
+      history.updateProgress(video.id, const Duration(seconds: 30), const Duration(minutes: 5));
+      await player.prefetchWatchCandidates(feedVideos);
+      expect(backend.watchPrefetchCalls, hasLength(2));
+      expect(backend.watchPrefetchCalls.last.standbyMetadata?['startPositionMs'], '30000');
+      history.updateProgress(video.id, const Duration(seconds: 45), const Duration(minutes: 5));
+      await player.prefetchWatchCandidates(feedVideos);
+      expect(backend.watchPrefetchCalls, hasLength(3));
+      expect(backend.watchPrefetchCalls.last.standbyMetadata?['startPositionMs'], '45000');
+      history.recordHistory(feedVideos[1]);
+      history.updateProgress(feedVideos[1].id, const Duration(seconds: 40), const Duration(minutes: 5));
+      await player.prefetchWatchCandidates(feedVideos);
+      expect(backend.watchPrefetchCalls, hasLength(4));
+      expect(backend.watchPrefetchCalls.last.standbyMetadata?['secondaryVideoId'], isNull);
+      container.read(playerExpandedProvider.notifier).state = true;
+      await player.prefetchWatchCandidates([feedVideos[1]]);
+      expect(backend.watchPrefetchCalls.last.standbyMetadata, isNull);
+    });
+
     testWidgets(
-      'FeedScreen waits 450ms after load & scroll end, cancels when scrolling resumes, and skips when player expanded or on another tab',
+      'FeedScreen warms the first viewport early but debounces scrolling and skips inactive tabs',
       (tester) async {
         tester.view.physicalSize = const Size(400, 700);
         tester.view.devicePixelRatio = 1.0;
@@ -533,16 +563,12 @@ void main() {
         );
         await tester.pump();
 
-        // 1. Before 450ms -> NOT prefetched yet
-        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump(const Duration(milliseconds: 47));
         expect(backend.watchPrefetchCalls, isEmpty);
-
-        // 2. Crossing 450ms -> prefetches top 2 centered videos at offset 0
-        await tester.pump(const Duration(milliseconds: 60));
+        await tester.pump(const Duration(milliseconds: 1));
         expect(backend.watchPrefetchCalls, hasLength(1));
         expect(backend.watchPrefetchCalls.last.videoIds, ['vid_0', 'vid_1']);
 
-        // 3. Scroll down -> pause 300ms (< 450ms) -> scroll again! First timer MUST be cancelled!
         await tester.drag(find.byType(ListView), const Offset(0, -600));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
@@ -553,14 +579,12 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         expect(backend.watchPrefetchCalls, hasLength(1));
 
-        // 4. Stay idle for >= 450ms after second scroll -> prefetches NEW centered videos!
         await tester.pump(const Duration(milliseconds: 200));
         expect(backend.watchPrefetchCalls, hasLength(2));
         final scrolledIds = backend.watchPrefetchCalls.last.videoIds;
         expect(scrolledIds, hasLength(2));
         expect(scrolledIds.first, isNot('vid_0'));
 
-        // 5. While playerExpandedProvider == true -> MUST NOT prefetch!
         final container = ProviderScope.containerOf(
           tester.element(find.byType(FeedScreen)),
         );
@@ -571,7 +595,6 @@ void main() {
         await tester.pump(const Duration(milliseconds: 600));
         expect(backend.watchPrefetchCalls, hasLength(2));
 
-        // 6. Switching away from Home tab (activeTabIndexProvider = 1) cancels pending timer!
         container.read(playerExpandedProvider.notifier).state = false;
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 200));
@@ -580,7 +603,6 @@ void main() {
         await tester.pump(const Duration(milliseconds: 500));
         expect(backend.watchPrefetchCalls, hasLength(2));
 
-        // 7. Returning to Home tab while collapsed -> prefetches after 450ms idle!
         container.read(activeTabIndexProvider.notifier).state = 0;
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 460));
@@ -589,7 +611,7 @@ void main() {
     );
 
     testWidgets(
-      'FeedScreen cancels pending 450ms idle timer cleanly on dispose',
+      'FeedScreen cancels the early initial warmup on dispose',
       (tester) async {
         final backend = _TwoPlayerFakeBackend();
         final service = KtuberPlayerService(backend: backend);
@@ -604,9 +626,8 @@ void main() {
             child: const MaterialApp(home: FeedScreen()),
           ),
         );
-        await tester.pump(const Duration(milliseconds: 100));
+        await tester.pump(const Duration(milliseconds: 20));
 
-        // Unmount before 450ms timer fires -> no pending timer error & no call
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump(const Duration(milliseconds: 600));
         expect(backend.watchPrefetchCalls, isEmpty);
@@ -653,21 +674,18 @@ void main() {
           tester.element(find.byType(FeedScreen)),
         );
 
-        // 1. Enter PiP before 450ms -> timer cancelled, ZERO prefetch calls
-        await tester.pump(const Duration(milliseconds: 200));
+        await tester.pump(const Duration(milliseconds: 20));
         container.read(pipState.notifier).state = true;
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 400));
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // 2. Exit PiP -> schedules 450ms idle prefetch cleanly
         container.read(pipState.notifier).state = false;
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 460));
         expect(backend.watchPrefetchCalls, hasLength(1));
         expect(backend.watchPrefetchCalls.last.videoIds, ['vid_0', 'vid_1']);
 
-        // 3. Feed refreshes with SAME length & SAME first video ID, but different 2nd video!
         final updatedVideos = [
           feedVideos[0],
           const VideoItem(
@@ -688,7 +706,6 @@ void main() {
         expect(backend.watchPrefetchCalls, hasLength(2));
         expect(backend.watchPrefetchCalls.last.videoIds, ['vid_0', 'vid_99']);
 
-        // 4. Transition to loading while timer is pending -> cancels timer, zero stale prefetch
         final updatedVideos2 = [
           feedVideos[0],
           const VideoItem(
@@ -714,6 +731,38 @@ void main() {
   });
 
   group('Wave 4B Lever #1 — PlayerNotifier Auto-Next Preload After Frame 1', () {
+    testWidgets('warms the next two queue rows without fetching local entries or advancing', (tester) async {
+      final backend = _TwoPlayerFakeBackend();
+      final service = KtuberPlayerService(backend: backend);
+      addTearDown(service.dispose);
+      final container = ProviderContainer(overrides: [
+        playerServiceProvider.overrideWithValue(service),
+        innertubeClientProvider.overrideWithValue(_Wave4BFakeClient()),
+      ]);
+      addTearDown(container.dispose);
+      final notifier = container.read(playerProvider.notifier);
+      final queue = container.read(playbackQueueProvider.notifier);
+      await notifier.playPlaylist(feedVideos.take(5).toList(), startIndex: 1);
+      expect(backend.watchPrefetchCalls, isEmpty);
+      Future<void> frame(int index, List<String> ids) async {
+        backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
+          'videoId': 'vid_$index', 'width': 1280, 'height': 720,
+        });
+        await tester.pump();
+        expect(backend.watchPrefetchCalls.last.videoIds, ids);
+        expect(backend.watchPrefetchCalls.last.standbyMetadata, isNull);
+        expect(container.read(playbackQueueProvider).currentIndex, index);
+      }
+      await frame(1, ['vid_2', 'vid_3']);
+      queue.setRepeatMode(QueueRepeatMode.all);
+      await notifier.jumpToQueueItem(4);
+      await frame(4, ['vid_0', 'vid_1']);
+      await notifier.jumpToQueueItem(2);
+      queue.playNext(feedVideos[8], localPath: '/tmp/local.mp4');
+      await frame(2, ['vid_3']);
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
     testWidgets('preloads the playlist successor first without advancing the queue', (tester) async {
       final backend = _TwoPlayerFakeBackend();
       final related = Completer<WatchNextResponse>();
@@ -738,6 +787,11 @@ void main() {
       );
       addTearDown(container.dispose);
       final notifier = container.read(playerProvider.notifier);
+      final hint = (
+        ids: {'vid_0', 'vid_4'},
+        expires: DateTime.now().add(const Duration(seconds: 15)),
+      );
+      container.read(watchStandbyCandidatesProvider.notifier).state = hint;
       await notifier.playPlaylist([feedVideos[0], feedVideos[4]]);
       related.complete(WatchNextResponse(
         videoId: 'vid_0',
@@ -758,11 +812,52 @@ void main() {
 
       expect(backend.watchPrefetchCalls.single.videoIds, ['vid_4', 'vid_1']);
       expect(backend.watchPrefetchCalls.single.precacheFirst, isTrue);
+      expect(backend.watchPrefetchCalls.single.standbyMetadata, isNull);
+      expect(container.read(watchStandbyCandidatesProvider), hint);
       expect(container.read(playbackQueueProvider).currentIndex, 0);
       notifier.handlePlaybackCompleted();
       await tester.pump();
       expect(container.read(playerProvider).currentVideo?.id, 'vid_4');
       expect(container.read(playbackQueueProvider).currentIndex, 1);
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('expanded player sends auto-next standbyMetadata for first successor only', (tester) async {
+      final backend = _TwoPlayerFakeBackend();
+      final client = _Wave4BFakeClient(
+        watchNextHandler: (id) => Future.value(WatchNextResponse(
+          videoId: id,
+          title: '',
+          description: '',
+          channelId: '',
+          channelTitle: '',
+          relatedVideos: [feedVideos[2], feedVideos[3]],
+        )),
+      );
+      final container = ProviderContainer(
+        overrides: [
+          playerServiceProvider.overrideWithValue(
+            KtuberPlayerService(backend: backend),
+          ),
+          innertubeClientProvider.overrideWithValue(client),
+        ],
+      );
+      addTearDown(container.dispose);
+      container.read(playerExpandedProvider.notifier).state = true;
+      final notifier = container.read(playerProvider.notifier);
+      await notifier.playPlaylist([feedVideos[0], feedVideos[4]]);
+      await tester.pump(const Duration(milliseconds: 300));
+      backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
+        'videoId': 'vid_0',
+        'width': 1920,
+        'height': 1080,
+      });
+      await tester.pump();
+
+      expect(backend.watchPrefetchCalls.single.videoIds, ['vid_4', 'vid_2']);
+      expect(backend.watchPrefetchCalls.single.standbyMetadata?['videoId'], 'vid_4');
+      expect(backend.watchPrefetchCalls.single.standbyMetadata?['secondaryVideoId'], isNull);
+      expect(container.read(watchStandbyCandidatesProvider)?.ids, {'vid_4'});
       await tester.pump(const Duration(milliseconds: 300));
     });
 
@@ -805,14 +900,12 @@ void main() {
         expect(container.read(playerProvider).isFirstFrameRendered, isFalse);
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // Native 'playing' before 'firstFrame' -> STILL zero prefetch calls!
         backend.emit(KtuberPlayerBackend.mainSlot, 'state', {
           'status': 'playing',
         });
         await Future<void>.delayed(Duration.zero);
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // The first frame enables prefetch for the top two distinct candidates.
         backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
           'videoId': 'vid_0',
           'width': 1920,
@@ -825,7 +918,6 @@ void main() {
         expect(backend.watchPrefetchCalls.single.videoIds, ['vid_1', 'vid_2']);
         expect(backend.watchPrefetchCalls.single.precacheFirst, isTrue);
 
-        // Subsequent progress ticks & pause/resume MUST NOT re-trigger prefetch!
         backend.emit(KtuberPlayerBackend.mainSlot, 'progress', {
           'positionMs': 5000,
           'durationMs': 60000,
@@ -858,7 +950,6 @@ void main() {
         final notifier = container.read(playerProvider.notifier);
         await notifier.playVideo(feedVideos[0]);
 
-        // Frame 1 arrives while /next is still in flight -> nothing to prefetch yet
         backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
           'videoId': 'vid_0',
           'width': 1920,
@@ -868,7 +959,6 @@ void main() {
         expect(container.read(playerProvider).isFirstFrameRendered, isTrue);
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // /next returns with self video first, followed by vid_2 -> skips vid_0, prefetches vid_2!
         watchNextGate.complete(
           WatchNextResponse(
             videoId: 'vid_0',
@@ -953,11 +1043,9 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // Switch rapidly to vid_5 BEFORE vid_0 renders Frame 1
         await notifier.playVideo(feedVideos[5]);
         await Future<void>.delayed(Duration.zero);
 
-        // Delayed firstFrame from aborted vid_0 must be ignored
         backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
           'videoId': 'vid_0',
           'width': 1920,
@@ -966,7 +1054,6 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // Real firstFrame for vid_5 prefetches ONLY vid_6
         backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
           'videoId': 'vid_5',
           'width': 1920,
@@ -1007,7 +1094,6 @@ void main() {
         await notifier.playVideo(feedVideos[0]);
         await Future<void>.delayed(Duration.zero);
 
-        // Native main slot still reports loading when Frame 1 fires -> rejects with false
         backend.watchPrefetchReturnValue = false;
         backend.emit(KtuberPlayerBackend.mainSlot, 'firstFrame', {
           'videoId': 'vid_0',
@@ -1018,7 +1104,6 @@ void main() {
         expect(backend.watchPrefetchCalls, hasLength(1));
         expect(service.lastWatchPrefetchAccepted, isFalse);
 
-        // Native finishes transitioning to playing -> auto-next retries cleanly and succeeds!
         backend.watchPrefetchReturnValue = true;
         backend.emit(KtuberPlayerBackend.mainSlot, 'state', {
           'status': 'playing',
@@ -1028,7 +1113,6 @@ void main() {
         expect(backend.watchPrefetchCalls.last.videoIds, ['vid_1']);
         expect(service.lastWatchPrefetchAccepted, isTrue);
 
-        // Further progress updates do NOT re-trigger
         backend.emit(KtuberPlayerBackend.mainSlot, 'progress', {
           'positionMs': 2000,
           'durationMs': 60000,
@@ -1100,7 +1184,6 @@ void main() {
 
         final shortsNotifier = container.read(shortsProvider.notifier);
 
-        // 1. Initial load plays s_1 via activatePreparedShort (cold miss -> preDecodedHit: false)
         await shortsNotifier.activateAndLoad(isActive: true);
         await Future<void>.delayed(Duration.zero);
 
@@ -1108,11 +1191,9 @@ void main() {
         expect(container.read(shortsProvider).shortsTextureId, 202);
         expect(container.read(shortsProvider).textureId, 202);
         expect(container.read(shortsProvider).isFirstFrameRendered, isFalse);
-        // MUST NOT prepare or preload before Frame 1 of current Short!
         expect(backend.preparedShorts, isEmpty);
         expect(backend.preloadedShorts, isEmpty);
 
-        // 2. Frame 1 of s_1 renders -> triggers prepareNextShort(s_2) + preloadShorts([s_2, s_3])!
         backend.emit(KtuberPlayerBackend.shortsSlot, 'state', {
           'status': 'playing',
         });
@@ -1132,7 +1213,6 @@ void main() {
         expect(service.preparedShortVideoId, 's_2');
         expect(service.preparedShortTextureId, 303);
 
-        // 3. Swipe to index 1 (s_2): atomic swap preDecodedHit == true!
         shortsNotifier.setIndex(1);
         await Future<void>.delayed(Duration.zero);
 
@@ -1147,11 +1227,9 @@ void main() {
         expect(s2State.isPlaying, isTrue);
         expect(s2State.videoWidth, 1080);
         expect(s2State.videoHeight, 1920);
-        // Immediately schedules next standby s_3 (on ping-pong texture 202!) + preload [s_3, s_4]!
         expect(backend.preparedShorts, ['s_2', 's_3']);
         expect(backend.preloadedShorts.last, ['s_3', 's_4']);
 
-        // 4. Swipe to index 2 (s_3): ping-pong atomic swap back to texture 202!
         shortsNotifier.setIndex(2);
         await Future<void>.delayed(Duration.zero);
 
@@ -1164,7 +1242,6 @@ void main() {
         expect(backend.preparedShorts, ['s_2', 's_3', 's_4']);
         expect(backend.preloadedShorts.last, ['s_4']);
 
-        // 5. Fallback when preDecodedHit == false: swipe backward to index 0 (standby holds s_4, NOT s_1!)
         shortsNotifier.setIndex(0);
         await Future<void>.delayed(Duration.zero);
 
@@ -1174,7 +1251,6 @@ void main() {
         expect(fallbackState.isPreDecodedHit, isFalse);
         final preparedCountBeforeFallbackFrame = backend.preparedShorts.length;
 
-        // Once fallback s_1 renders Frame 1 -> prepares s_2 again cleanly!
         backend.emit(KtuberPlayerBackend.shortsSlot, 'firstFrame', {
           'videoId': 's_1',
           'textureId': 202,
@@ -1190,7 +1266,6 @@ void main() {
         );
         expect(backend.preparedShorts.last, 's_2');
 
-        // 6. Swipe to last item (index 3, s_4): does not crash or prepare out-of-bounds
         shortsNotifier.setIndex(3);
         await Future<void>.delayed(Duration.zero);
         backend.emit(KtuberPlayerBackend.shortsSlot, 'firstFrame', {
@@ -1230,19 +1305,16 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(service.preparedShortVideoId, 's_2');
 
-        // A. Leave Shorts tab while Watch is idle -> clears standby tracking
         await shortsNotifier.setActive(false);
         expect(service.preparedShortVideoId, isNull);
         expect(service.isPreparedShortReady, isFalse);
 
-        // Return to Shorts tab -> resumes s_1 and re-prepares s_2 cleanly
         final preparedBeforeReturn = backend.preparedShorts.length;
         await shortsNotifier.setActive(true);
         await Future<void>.delayed(Duration.zero);
         expect(backend.preparedShorts.length, greaterThan(preparedBeforeReturn));
         expect(backend.preparedShorts.last, 's_2');
 
-        // B. Open Watch player -> stopShorts stops BOTH active & standby on native and clears state
         await container.read(playerProvider.notifier).playVideo(feedVideos[0]);
         await Future<void>.delayed(Duration.zero);
 
@@ -1250,7 +1322,6 @@ void main() {
         expect(service.preparedShortVideoId, isNull);
         expect(backend.standbyVideoId, isNull);
 
-        // Leave Shorts, stop Watch, return to Shorts -> cold-plays s_1 cleanly (miss) and re-prepares s_2 after Frame 1!
         await shortsNotifier.setActive(false);
         await container.read(playerProvider.notifier).stop();
         await shortsNotifier.setActive(true);
@@ -1289,7 +1360,6 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // Emit Frame 1 for s_1 -> prepares s_2 on standby texture 303
         backend.emit(KtuberPlayerBackend.shortsSlot, 'firstFrame', {
           'videoId': 's_1',
           'textureId': 202,
@@ -1306,11 +1376,9 @@ void main() {
         expect(s1Layer.duration, const Duration(milliseconds: 100));
         expect(tester.widget<Texture>(find.byType(Texture)).textureId, 202);
 
-        // Swipe vertically to Short 2 (s_2)
         await tester.fling(find.byType(PageView), const Offset(0, -500), 1500);
         await tester.pumpAndSettle();
 
-        // Card s_2 immediately renders swapped Texture(303) at opacity 1.0 with Duration.zero!
         expect(find.byType(ShortsVideoCard), findsOneWidget);
         final s2Layer = tester.widget<AnimatedOpacity>(
           find.byKey(const ValueKey('shorts_video_layer_s_2')),
@@ -1328,7 +1396,6 @@ void main() {
         backend = _TwoPlayerFakeBackend(
           onActivateOverride: (videoId) async {
             if (videoId == 's_2') {
-              // The standby texture swaps before the buffering player renders Frame 0.
               backend.activeShortsTextureId = 303;
               backend.standbyShortsTextureId = 202;
               backend.standbyVideoId = null;
@@ -1372,7 +1439,6 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(backend.preparedShorts, ['s_2']);
 
-        // Swipe to s_2 BEFORE shorts_next firstFrame arrives (standby still buffering!)
         shortsNotifier.setIndex(1);
         await Future<void>.delayed(Duration.zero);
         await Future<void>.delayed(Duration.zero);
@@ -1382,10 +1448,8 @@ void main() {
         expect(bufferingState.isFirstFrameRendered, isFalse);
         expect(bufferingState.isPreDecodedHit, isFalse);
         expect(service.shortsState.status, PlaybackStatus.loading);
-        // MUST NOT prepare s_3 while s_2 is still buffering!
         expect(backend.preparedShorts, ['s_2']);
 
-        // Real Frame 0 decodes on swapped texture 303 -> reveals & prepares s_3!
         backend.emit(KtuberPlayerBackend.shortsSlot, 'state', {
           'status': 'playing',
         });
@@ -1440,7 +1504,6 @@ void main() {
         });
         await Future<void>.delayed(Duration.zero);
 
-        // Standby s_2 finishes Frame 0 on texture 303
         backend.emit(KtuberPlayerBackend.shortsNextSlot, 'firstFrame', {
           'videoId': 's_2',
           'textureId': 303,
@@ -1450,7 +1513,6 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(service.isPreparedShortReady, isTrue);
 
-        // Swipe to s_2 while activatePreparedShort is STILL in flight!
         shortsNotifier.setIndex(1);
         final immediateState = container.read(shortsProvider);
         expect(immediateState.shortsTextureId, 303);
@@ -1459,10 +1521,8 @@ void main() {
         expect(immediateState.isPreDecodedHit, isTrue);
         expect(immediateState.videoWidth, 1080);
         expect(immediateState.videoHeight, 1920);
-        // MUST NOT launch prepareNextShort('s_3') before activatePreparedShort('s_2') finishes!
         expect(backend.preparedShorts, ['s_2']);
 
-        // Resolve activatePreparedShort as eviction miss (preDecodedHit: false) -> clean rollback!
         activateGate.complete(
           const PlayVideoResult(
             videoId: 's_2',
@@ -1481,7 +1541,6 @@ void main() {
         expect(rolledBack.videoHeight, 0);
         expect(backend.preparedShorts, ['s_2']);
 
-        // Cold fallback renders Frame 1 on texture 202 -> reveals & prepares s_3!
         backend.emit(KtuberPlayerBackend.shortsSlot, 'firstFrame', {
           'videoId': 's_2',
           'textureId': 202,
@@ -1533,8 +1592,6 @@ void main() {
         expect(service.preparedShortVideoId, 's_2');
         expect(service.preparedShortTextureId, 303);
 
-        // Swipe to s_2 BEFORE shorts_next firstFrame arrived; Kotlin emits shorts firstFrame
-        // with swapped texture 303 BEFORE MethodChannel reply returns!
         shortsNotifier.setIndex(1);
         await Future<void>.delayed(Duration.zero);
 
@@ -1546,12 +1603,10 @@ void main() {
         });
         await Future<void>.delayed(Duration.zero);
 
-        // On the VERY firstFrame update, isPreDecodedHit is ALREADY true (Duration.zero)!
         final onFirstFrame = container.read(shortsProvider);
         expect(onFirstFrame.isFirstFrameRendered, isTrue);
         expect(onFirstFrame.isPreDecodedHit, isTrue);
         expect(onFirstFrame.shortsTextureId, 303);
-        // Deferred until activatePreparedShort resolves
         expect(backend.preparedShorts, ['s_2']);
 
         activateGate.complete(
@@ -1598,7 +1653,6 @@ void main() {
 
         final shortsNotifier = container.read(shortsProvider.notifier);
 
-        // 1. Enter Shorts -> leave tab while activatePreparedShort is in flight -> returns null (SUPERSEDED)
         final loadFuture = shortsNotifier.activateAndLoad(isActive: true);
         await Future<void>.delayed(Duration.zero);
         await shortsNotifier.setActive(false);
@@ -1606,12 +1660,10 @@ void main() {
         await loadFuture;
         await Future<void>.delayed(Duration.zero);
 
-        // Returning to Shorts MUST call activatePreparedShort('s_1') again (NOT resumeShorts on empty player!)
         await shortsNotifier.setActive(true);
         await Future<void>.delayed(Duration.zero);
         expect(activateCount, 2);
 
-        // 2. User pauses while s_1 is loading -> Frame 1 arrives while paused -> unpause via togglePlay()
         shortsNotifier.togglePlay();
         backend.emit(KtuberPlayerBackend.shortsSlot, 'firstFrame', {
           'videoId': 's_1',
@@ -1622,7 +1674,6 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(backend.preparedShorts, isEmpty);
 
-        // Unpause -> MUST immediately prepare s_2 & preload [s_2, s_3]!
         shortsNotifier.togglePlay();
         await Future<void>.delayed(Duration.zero);
         expect(backend.preparedShorts, ['s_2']);
@@ -1631,17 +1682,201 @@ void main() {
         ]);
       },
     );
+
+    test(
+      'pause A, swipe to B, late tagged idle A keeps B active through promotion',
+      () async {
+        final a = Completer<PlayVideoResult?>();
+        final b = Completer<PlayVideoResult?>();
+        final backend = _TwoPlayerFakeBackend(
+          onActivateOverride: (id) => id == 's_1' ? a.future : b.future,
+        );
+        final service = KtuberPlayerService(backend: backend);
+        final container = ProviderContainer(
+          overrides: [
+            playerServiceProvider.overrideWithValue(service),
+            innertubeClientProvider.overrideWithValue(
+              _Wave4BFakeClient(shorts: shortItems),
+            ),
+          ],
+        );
+        addTearDown(service.dispose);
+        addTearDown(container.dispose);
+        final shorts = container.read(shortsProvider.notifier);
+        final first = shorts.activateAndLoad(isActive: true);
+        await Future<void>.delayed(Duration.zero);
+        shorts.togglePlay();
+        shorts.setIndex(1);
+        await Future<void>.delayed(Duration.zero);
+        expect(backend.activatedShorts, ['s_1', 's_2']);
+        backend.emit('shorts', 'state', {
+          'status': 'idle',
+          'playGeneration': 2,
+        });
+        a.complete(null);
+        await first;
+        await Future<void>.delayed(Duration.zero);
+        expect(service.shortsState.currentVideo?.id, 's_2');
+        b.complete(
+          const PlayVideoResult(
+            videoId: 's_2',
+            playGeneration: 3,
+            textureId: 303,
+            preDecodedHit: true,
+            firstFrameRendered: true,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(service.shortsState.isPlaying, isTrue);
+        expect(container.read(shortsProvider).activeVideoId, 's_2');
+        expect(container.read(shortsProvider).isPlaying, isTrue);
+      },
+    );
+
+    test(
+      'FLT-B1: pauseShorts during loading clears state, resumeShorts returns false on empty playback and reloads cleanly',
+      () async {
+        final loadGate = Completer<PlayVideoResult?>();
+        var activateCount = 0;
+        final backend = _TwoPlayerFakeBackend(
+          onActivateOverride: (videoId) {
+            activateCount++;
+            if (activateCount == 1) return loadGate.future;
+            return Future.value(
+              PlayVideoResult(
+                videoId: videoId,
+                textureId: 202,
+                firstFrameRendered: true,
+                preDecodedHit: true,
+              ),
+            );
+          },
+        );
+        final service = KtuberPlayerService(backend: backend);
+        final client = _Wave4BFakeClient(shorts: shortItems);
+        final container = ProviderContainer(
+          overrides: [
+            playerServiceProvider.overrideWithValue(service),
+            innertubeClientProvider.overrideWithValue(client),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final shortsNotifier = container.read(shortsProvider.notifier);
+
+        final loadFuture = shortsNotifier.activateAndLoad(isActive: true);
+        await Future<void>.delayed(Duration.zero);
+        expect(service.shortsState.status, PlaybackStatus.loading);
+        expect(activateCount, 1);
+
+        shortsNotifier.togglePlay();
+        await Future<void>.delayed(Duration.zero);
+        backend.emit(KtuberPlayerBackend.shortsSlot, 'state', {
+          'status': 'idle',
+          'videoId': null,
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(service.shortsState.status, PlaybackStatus.idle);
+        expect(service.shortsState.currentVideo, isNull);
+        expect(await service.resumeShorts(), isFalse);
+
+        loadGate.complete(null);
+        await loadFuture;
+        await Future<void>.delayed(Duration.zero);
+        expect(service.shortsState.status, PlaybackStatus.idle);
+
+        shortsNotifier.togglePlay();
+        await Future<void>.delayed(Duration.zero);
+        expect(activateCount, 2);
+        expect(container.read(shortsProvider).isPlaying, isTrue);
+        expect(service.shortsState.currentVideo?.id, 's_1');
+      },
+    );
+
+    test(
+      'FLT-B2: Watch 250ms progress ticks during _pauseWatchIfActive() do NOT kill newly activated Shorts',
+      () async {
+        final pauseGate = Completer<bool>();
+        final backend = _DelayedPauseFakeBackend(pauseGate: pauseGate);
+        final service = KtuberPlayerService(backend: backend);
+        final client = _Wave4BFakeClient(shorts: shortItems);
+        final container = ProviderContainer(
+          overrides: [
+            playerServiceProvider.overrideWithValue(service),
+            innertubeClientProvider.overrideWithValue(client),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        await service.playVideoById(
+          const VideoItem(
+            id: 'watch_1',
+            title: 'Watch 1',
+            author: 'Author',
+            duration: '5:00',
+            thumbnailUrl: '',
+          ),
+        );
+        backend.emit(KtuberPlayerBackend.mainSlot, 'state', {
+          'videoId': 'watch_1',
+          'status': 'playing',
+        });
+        await Future<void>.delayed(Duration.zero);
+        expect(service.state.isPlaying, isTrue);
+
+        final shortsNotifier = container.read(shortsProvider.notifier);
+        final activateFuture = shortsNotifier.activateAndLoad(isActive: true);
+        await Future<void>.delayed(Duration.zero);
+        final stopsBefore = backend.stopCallsFor(KtuberPlayerBackend.shortsSlot);
+
+        backend.emit(KtuberPlayerBackend.mainSlot, 'progress', {
+          'videoId': 'watch_1',
+          'positionMs': 1250,
+          'durationMs': 300000,
+          'bufferedPositionMs': 5000,
+        });
+        backend.emit(KtuberPlayerBackend.mainSlot, 'state', {
+          'videoId': 'watch_1',
+          'status': 'playing',
+        });
+        await Future<void>.delayed(Duration.zero);
+
+        expect(backend.stopCallsFor(KtuberPlayerBackend.shortsSlot), stopsBefore);
+        expect(container.read(shortsProvider).isPlaying, isTrue);
+
+        pauseGate.complete(true);
+        await activateFuture;
+        await Future<void>.delayed(Duration.zero);
+        expect(service.state.status, PlaybackStatus.paused);
+        expect(container.read(shortsProvider).isPlaying, isTrue);
+      },
+    );
   });
+}
+
+class _DelayedPauseFakeBackend extends _TwoPlayerFakeBackend {
+  final Completer<bool> pauseGate;
+  _DelayedPauseFakeBackend({required this.pauseGate});
+
+  @override
+  Future<bool> pause(String slot) async {
+    if (slot == KtuberPlayerBackend.mainSlot) {
+      return pauseGate.future;
+    }
+    return super.pause(slot);
+  }
 }
 
 class _WatchPrefetchCall {
   final List<String> videoIds;
   final bool precacheFirst;
 
-  const _WatchPrefetchCall(this.videoIds, this.precacheFirst);
+  final Map<String, String>? standbyMetadata;
+
+  const _WatchPrefetchCall(this.videoIds, this.precacheFirst, this.standbyMetadata);
 }
 
-class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
+class _TwoPlayerFakeBackend extends KtuberPlayerBackend {
   final _events = StreamController<BackendPlayerEvent>.broadcast();
 
   final List<_WatchPrefetchCall> watchPrefetchCalls = [];
@@ -1700,6 +1935,7 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
     List<String> videoIds, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
+    Map<String, String>? standbyMetadata,
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
   }) async {
@@ -1707,7 +1943,7 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
       throw StateError('Simulated prefetch failure');
     }
     watchPrefetchCalls.add(
-      _WatchPrefetchCall(List<String>.from(videoIds), precacheFirst),
+      _WatchPrefetchCall(List<String>.from(videoIds), precacheFirst, standbyMetadata),
     );
     return watchPrefetchReturnValue;
   }
@@ -1747,13 +1983,13 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
     String? thumbnailUrl,
     bool preferVietnameseAudio = true,
     bool loop = true,
+    bool forceRefresh = false,
   }) async {
     activatedShorts.add(videoId);
     if (onActivateOverride != null) {
       return onActivateOverride!(videoId);
     }
     if (standbyVideoId == videoId) {
-      // Atomic active <-> standby swap!
       final oldActiveTex = activeShortsTextureId;
       activeShortsTextureId = standbyShortsTextureId;
       standbyShortsTextureId = oldActiveTex;
@@ -1824,7 +2060,11 @@ class _TwoPlayerFakeBackend implements KtuberPlayerBackend {
   Future<bool> setVolume(String slot, double volume) async => true;
 
   @override
-  Future<bool> setQuality(String slot, int maxHeight) async => true;
+  Future<bool> setQuality(
+    String slot,
+    int maxHeight, {
+    bool fixedMode = false,
+  }) async => true;
 
   @override
   Future<bool> setAudioTrack(

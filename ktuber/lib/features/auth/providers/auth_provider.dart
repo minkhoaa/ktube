@@ -3,20 +3,30 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../../../core/innertube/endpoints/account_endpoint.dart';
+import '../../../core/innertube/innertube_client.dart'
+    show VerificationAvailability;
 import '../../../core/storage/secure_auth_store.dart';
+import '../../../core/navigation/network_recovery.dart'
+    show isTransportFailure, networkRecoveryProvider;
 import '../../player/providers/player_provider.dart';
 import '../services/silent_cookie_refresher.dart';
 
 class AuthState {
-  final bool isLoggedIn, isRestoring, sessionExpired;
+  final bool isLoggedIn, isRestoring, sessionExpired, verificationPending;
+  final RefreshStatus? refreshStatus;
   final String? userName, channelHandle, userAvatar, errorMessage, activePageId;
   final List<AccountChannel> availableChannels;
   final int sessionRevision;
+
+  (int, String?)? get ownerKey =>
+      isLoggedIn ? (sessionRevision, activePageId) : null;
 
   const AuthState({
     this.isLoggedIn = false,
     this.isRestoring = false,
     this.sessionExpired = false,
+    this.verificationPending = false,
+    this.refreshStatus,
     this.userName,
     this.channelHandle,
     this.userAvatar,
@@ -46,8 +56,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
   String? _activeCookie;
   String? _activePageId;
 
-  /// W2.7: non-blocking best-effort revocation of native account-scoped
-  /// playback context when auth identity is cleared or switched.
   void _resetPlaybackIdentityContext() {
     try {
       unawaited(
@@ -56,21 +64,34 @@ class AuthNotifier extends StateNotifier<AuthState> {
             .resetPlaybackIdentityContext()
             .catchError((_) => false),
       );
-    } catch (_) {
-      // Unauthenticated playback must never be blocked by identity cleanup.
-    }
+    } catch (_) {}
   }
 
   AuthNotifier(this._store, this._ref)
     : super(const AuthState(isRestoring: true)) {
+    checkLoginStatus();
+  }
+
+  void _bindRefresher(int generation) {
     try {
       _ref
           .read(innertubeClientProvider)
-          .setSessionExpiredRefresher(_trySilentRefreshForClient);
-    } catch (_) {
-      // Minimal test doubles may not implement optional refresher registration.
-    }
-    checkLoginStatus();
+          .setSessionExpiredRefresher(
+            () => _trySilentRefreshForClient(generation),
+          );
+    } catch (_) {}
+  }
+
+  Future<void> _writes = Future.value();
+  Future<void> _enqueueAuthStoreWrite(
+    int generation,
+    Future<void> Function() write,
+  ) {
+    final next = _writes.then((_) async {
+      if (mounted && generation == _generation) await write();
+    });
+    _writes = next.catchError((_) {});
+    return next;
   }
 
   @override
@@ -81,190 +102,342 @@ class AuthNotifier extends StateNotifier<AuthState> {
     super.dispose();
   }
 
-  // Feed and subscriptions watch `isLoggedIn`, so login/logout refreshes them.
-  void _publish(AuthState next) => state = next;
+  void _updateAuthState(AuthState next) => state = next;
 
-  Future<bool> _trySilentRefreshForClient() async {
-    if (!mounted || !state.isLoggedIn) return false;
-    final generation = _generation;
-    final refreshed = await _ref.read(silentCookieRefresherProvider).refresh();
-    if (!mounted || generation != _generation || refreshed == null) {
+  Future<bool> _trySilentRefreshForClient(int generation) async {
+    if (!mounted || generation != _generation || !state.isLoggedIn) {
       return false;
     }
+    return _refreshAndVerifySession(
+      generation,
+      state.channelHandle,
+      state.activePageId,
+    );
+  }
+
+  void _deferVerification(
+    int generation, [
+    RefreshStatus status = RefreshStatus.temporarilyUnavailable,
+    Object? cause,
+  ]) {
+    if (!mounted || generation != _generation) return;
+    _retryVerificationOnRecovery =
+        status == RefreshStatus.temporarilyUnavailable &&
+        (cause == null || isTransportFailure(cause));
+    ++_generation;
+    _activeSapisid = _activeCookie = _activePageId = null;
+    final client = _ref.read(innertubeClientProvider);
+    client.setAuthCredentials();
+    try {
+      client.setVerificationPending(true);
+    } catch (_) {}
+    _updateAuthState(
+      AuthState(
+        verificationPending: true,
+        refreshStatus: status,
+        sessionRevision: _sessionRevision,
+        errorMessage: 'Không thể xác minh tài khoản. Vui lòng thử lại.',
+      ),
+    );
+  }
+
+  Future<bool> _refreshAndVerifySession(
+    int generation,
+    String? handle,
+    String? pageId, {
+    bool restoring = false,
+    bool repairOnly = false,
+    ExtractedAuthCookies? rejected,
+  }) async {
     final client = _ref.read(innertubeClientProvider);
     try {
+      final refresher = _ref.read(silentCookieRefresherProvider);
+      final owner = (this, generation);
+      final result = repairOnly
+          ? await refresher.recollect(owner)
+          : await refresher.refreshResult(owner);
+      if (!mounted || generation != _generation) return false;
+      final refreshed = result.credentials;
+      if (refreshed == null) {
+        if (repairOnly) return false;
+        if (result.status == RefreshStatus.noUsableSession ||
+            result.status == RefreshStatus.unsupportedPlatform) {
+          await _expireSession();
+        } else {
+          _deferVerification(generation, result.status);
+        }
+        return false;
+      }
+      if (rejected != null && refreshed == rejected) {
+        await _expireSession();
+        return false;
+      }
+      if (handle == null || handle.trim().isEmpty) {
+        if (restoring) {
+          _deferVerification(generation, RefreshStatus.identityMismatch);
+        }
+        return false;
+      }
       final profile = await client.fetchAccountMenu(
         cookie: refreshed.cookieString,
         sapisid: refreshed.sapisid,
-        pageId: _activePageId,
+        pageId: pageId,
       );
       if (!mounted || generation != _generation) return false;
-      await _store.saveAuthSession(
-        sapisid: refreshed.sapisid,
-        cookieString: refreshed.cookieString,
-        userName: profile.userName,
-        userAvatar: profile.userAvatar,
-        pageId: _activePageId,
+      if (profile.channelHandle != handle ||
+          (!restoring && pageId != _activePageId)) {
+        if (restoring && !repairOnly) {
+          _deferVerification(generation, RefreshStatus.identityMismatch);
+        }
+        return false;
+      }
+      await _activateVerifiedSession(
+        generation,
+        refreshed.sapisid,
+        refreshed.cookieString,
+        pageId,
+        profile,
+        save: true,
+        rotation: true,
       );
-      if (!mounted || generation != _generation) return false;
-      _activeSapisid = refreshed.sapisid;
-      _activeCookie = refreshed.cookieString;
-      client.setAuthCredentials(
-        cookie: refreshed.cookieString,
-        sapisid: refreshed.sapisid,
-        pageId: _activePageId,
-      );
-      _publish(
-        AuthState(
-          isLoggedIn: true,
-          userName: profile.userName,
-          channelHandle: profile.channelHandle,
-          userAvatar: profile.userAvatar,
-          activePageId: _activePageId,
-          availableChannels: state.availableChannels,
-          sessionRevision: _sessionRevision,
-        ),
-      );
-      return true;
+      return mounted && generation == _generation;
     } on SessionExpired {
-      if (!mounted || generation != _generation) return false;
-      await _expireSession();
-      return false;
-    } catch (_) {
-      return false;
+      if (!repairOnly && mounted && generation == _generation) {
+        await _expireSession();
+      }
+    } catch (error) {
+      if (!repairOnly) {
+        _deferVerification(
+          generation,
+          RefreshStatus.temporarilyUnavailable,
+          error,
+        );
+      }
     }
+    return false;
   }
 
   Future<void> _expireSession() async {
+    ++_generation;
     _resetPlaybackIdentityContext();
     _activeSapisid = null;
     _activeCookie = null;
     _activePageId = null;
     _sessionRevision++;
-    _ref.read(innertubeClientProvider).setAuthCredentials();
-    _publish(
+    try {
+      _ref.read(innertubeClientProvider).setAuthCredentials();
+    } catch (_) {}
+    _updateAuthState(
       AuthState(sessionExpired: true, sessionRevision: _sessionRevision),
     );
     await Future.wait([
-      _store.clear(),
+      _enqueueAuthStoreClear(),
       _ref.read(clearLoginCookiesProvider)(),
     ]);
   }
 
-  Future<void> checkLoginStatus() async {
+  Future<void> _enqueueAuthStoreClear() {
+    final clear = _writes.then((_) => _store.clear());
+    _writes = clear.catchError((_) {});
+    return clear;
+  }
+
+  Future<void>? _verification;
+  bool _retryVerificationOnRecovery = false;
+  int _automaticVerifications = 0;
+
+  Future<void> retryPendingVerification() {
+    if (!mounted || !state.verificationPending) return Future.value();
+    final pending = _verification;
+    if (pending != null) return pending;
+    if (!_retryVerificationOnRecovery || _automaticVerifications >= 2) {
+      return Future.value();
+    }
+    _automaticVerifications++;
+    return _verifyStoredCredentials();
+  }
+
+  Future<void> checkLoginStatus() {
+    _automaticVerifications = 0;
+    if (!state.verificationPending) return _checkLoginStatus();
+    return _verification ?? _verifyStoredCredentials();
+  }
+
+  Future<void> _verifyStoredCredentials() => _verification = _checkLoginStatus()
+      .whenComplete(() => _verification = null);
+
+  Future<void> _checkLoginStatus() async {
+    final deferred = state.verificationPending;
     final generation = ++_generation;
+    final coordinator = _ref.read(networkRecoveryProvider.notifier);
+    final revision = coordinator.revision;
     try {
-      final key = await _store.getSapisid();
-      final cookie = await _store.getCookieString();
-      final pageId = await _store.getPageId();
+      await _writes;
+      final creds = await Future.wait<String?>([
+        _store.getSapisid(),
+        _store.getCookieString(),
+        _store.getPageId(),
+        _store.getChannelHandle(),
+      ]);
+      final key = creds[0];
+      final cookie = creds[1];
+      final pageId = creds[2];
       if (!mounted || generation != _generation) return;
+      final anchor = creds[3];
+      final normalizedPageId = pageId?.isNotEmpty == true ? pageId : null;
       if (key == null || key.isEmpty || cookie == null || cookie.isEmpty) {
+        if (anchor != null && anchor.isNotEmpty) {
+          final repaired = await _refreshAndVerifySession(
+            generation,
+            anchor,
+            normalizedPageId,
+            restoring: true,
+            repairOnly: true,
+          );
+          if (!repaired) _deferVerification(generation);
+          return;
+        }
         if (_activeSapisid != null) _resetPlaybackIdentityContext();
         _activeSapisid = null;
         _activeCookie = null;
         _activePageId = null;
-        _publish(const AuthState());
+        if (deferred || state.isLoggedIn) {
+          _ref.read(innertubeClientProvider).setAuthCredentials();
+        }
+        _updateAuthState(const AuthState());
         return;
       }
-      await _validate(
-        key,
-        cookie,
-        generation,
-        save: false,
-        pageId: pageId,
-        allowSilentRefresh: true,
-      );
-    } catch (_) {
-      if (mounted && generation == _generation && !state.sessionExpired) {
-        _publish(
-          const AuthState(
-            errorMessage: 'Không thể xác minh tài khoản. Vui lòng thử lại.',
+      if (!deferred) {
+        _activeSapisid = key;
+        _activeCookie = cookie;
+        _activePageId = normalizedPageId;
+        _bindRefresher(generation);
+        _ref
+            .read(innertubeClientProvider)
+            .setAuthCredentials(
+              cookie: cookie,
+              sapisid: key,
+              pageId: normalizedPageId,
+            );
+        _updateAuthState(
+          AuthState(
+            isLoggedIn: true,
+            activePageId: normalizedPageId,
+            sessionRevision: _sessionRevision,
           ),
         );
+      }
+      try {
+        final profile = await _ref
+            .read(innertubeClientProvider)
+            .fetchAccountMenu(
+              cookie: cookie,
+              sapisid: key,
+              pageId: normalizedPageId,
+            );
+        if (!mounted || generation != _generation) return;
+        if (anchor != null &&
+            anchor.isNotEmpty &&
+            profile.channelHandle != anchor) {
+          _deferVerification(generation, RefreshStatus.identityMismatch);
+          return;
+        }
+        if (profile.channelHandle?.isNotEmpty == true &&
+            needsCookieRepair(cookie, key)) {
+          final repaired = await _refreshAndVerifySession(
+            generation,
+            profile.channelHandle,
+            normalizedPageId,
+            restoring: true,
+            repairOnly: true,
+          );
+          if (repaired || !mounted || generation != _generation) return;
+        }
+        await _activateVerifiedSession(
+          generation,
+          key,
+          cookie,
+          normalizedPageId,
+          profile,
+          save: false,
+          rotation: deferred,
+        );
+      } on SessionExpired {
+        if (!mounted || generation != _generation) return;
+        await _refreshAndVerifySession(
+          generation,
+          anchor,
+          normalizedPageId,
+          restoring: true,
+          rejected: (sapisid: key, cookieString: cookie),
+        );
+      }
+    } catch (error) {
+      if (!mounted || generation != _generation) return;
+      _deferVerification(
+        generation,
+        RefreshStatus.temporarilyUnavailable,
+        error,
+      );
+      if (!mounted || deferred || coordinator.revision == revision) return;
+      final event = _ref.read(networkRecoveryProvider);
+      if (event != null && coordinator.isCurrent(event)) {
+        await retryPendingVerification();
       }
     }
   }
 
-  Future<void> _validate(
+  Future<void> _activateVerifiedSession(
+    int generation,
     String key,
     String cookie,
-    int generation, {
-    required bool save,
     String? pageId,
-    bool allowSilentRefresh = false,
+    AccountProfile profile, {
+    required bool save,
+    bool rotation = false,
   }) async {
-    final client = _ref.read(innertubeClientProvider);
-    final normalizedPageId =
-        (pageId != null && pageId.isNotEmpty) ? pageId : null;
-    try {
-      final profile = await client.fetchAccountMenu(
-        cookie: cookie,
-        sapisid: key,
-        pageId: normalizedPageId,
-      );
-      if (!mounted || generation != _generation) return;
+    if (!mounted || generation != _generation) return;
+    await _enqueueAuthStoreWrite(generation, () async {
       if (save) {
         await _store.saveAuthSession(
           sapisid: key,
           cookieString: cookie,
           userName: profile.userName,
           userAvatar: profile.userAvatar,
-          pageId: normalizedPageId,
+          pageId: pageId,
         );
-        if (!mounted || generation != _generation) return;
       }
-      if ((_activeSapisid != null && _activeSapisid != key) ||
-          (_activePageId != null && _activePageId != normalizedPageId)) {
-        _resetPlaybackIdentityContext();
-      }
-      final changed =
-          !state.isLoggedIn ||
-          _activeSapisid != key ||
-          _activePageId != normalizedPageId;
-      _activeSapisid = key;
-      _activeCookie = cookie;
-      _activePageId = normalizedPageId;
-      if (changed) _sessionRevision++;
-      client.setAuthCredentials(
-        cookie: cookie,
-        sapisid: key,
-        pageId: normalizedPageId,
-      );
-      _publish(
-        AuthState(
-          isLoggedIn: true,
-          userName: profile.userName,
-          channelHandle: profile.channelHandle,
-          userAvatar: profile.userAvatar,
-          activePageId: normalizedPageId,
-          availableChannels: state.availableChannels,
-          sessionRevision: _sessionRevision,
-        ),
-      );
-      unawaited(_loadAvailableChannels(cookie, key, generation));
-    } on SessionExpired {
-      if (!mounted || generation != _generation) return;
-      if (allowSilentRefresh) {
-        final refreshed = await _ref
-            .read(silentCookieRefresherProvider)
-            .refresh();
-        if (!mounted || generation != _generation) return;
-        if (refreshed != null &&
-            (refreshed.sapisid != key || refreshed.cookieString != cookie)) {
-          await _validate(
-            refreshed.sapisid,
-            refreshed.cookieString,
-            generation,
-            save: true,
-            pageId: normalizedPageId,
-            allowSilentRefresh: false,
-          );
-          return;
-        }
-      }
-      await _expireSession();
-      rethrow;
+      await _store.saveChannelHandle(profile.channelHandle);
+    });
+    if (!mounted || generation != _generation) return;
+    if (!rotation &&
+        (_activeSapisid != key ||
+            _activeCookie != cookie ||
+            _activePageId != pageId ||
+            !state.isLoggedIn)) {
+      if (_activeSapisid != null) _resetPlaybackIdentityContext();
+      _sessionRevision++;
     }
+    _automaticVerifications = 0;
+    _activeSapisid = key;
+    _activeCookie = cookie;
+    _activePageId = pageId;
+    _bindRefresher(generation);
+    _ref
+        .read(innertubeClientProvider)
+        .setAuthCredentials(cookie: cookie, sapisid: key, pageId: pageId);
+    _updateAuthState(
+      AuthState(
+        isLoggedIn: true,
+        userName: profile.userName,
+        channelHandle: profile.channelHandle,
+        userAvatar: profile.userAvatar,
+        activePageId: pageId,
+        availableChannels: state.availableChannels,
+        sessionRevision: _sessionRevision,
+      ),
+    );
+    unawaited(_loadAvailableChannels(cookie, key, generation));
   }
 
   Future<void> _loadAvailableChannels(
@@ -290,7 +463,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
                 : ch.isSelected,
           ),
       ];
-      _publish(
+      _updateAuthState(
         AuthState(
           isLoggedIn: state.isLoggedIn,
           userName: state.userName,
@@ -301,28 +474,36 @@ class AuthNotifier extends StateNotifier<AuthState> {
           sessionRevision: _sessionRevision,
         ),
       );
-    } catch (_) {
-      // Accounts list is optional enrichment; keep current session intact.
-    }
+    } catch (_) {}
   }
+
+  int? _pendingSwitch;
 
   Future<void> switchChannel(AccountChannel channel) async {
     final sapisid = _activeSapisid;
     final cookie = _activeCookie;
     if (!state.isLoggedIn || sapisid == null || cookie == null) return;
-    final nextPageId =
-        (channel.pageId != null && channel.pageId!.isNotEmpty)
-            ? channel.pageId
-            : null;
-    if (nextPageId == _activePageId) return;
+    final nextPageId = (channel.pageId != null && channel.pageId!.isNotEmpty)
+        ? channel.pageId
+        : null;
+    if (nextPageId == _activePageId && _pendingSwitch == null) return;
 
-    ++_generation;
+    final generation = ++_generation;
+    _pendingSwitch = generation;
+    try {
+      await _enqueueAuthStoreWrite(generation, () async {
+        await _store.savePageId(nextPageId);
+        await _store.saveChannelHandle(channel.channelHandle);
+      });
+    } finally {
+      if (_pendingSwitch == generation) _pendingSwitch = null;
+    }
+    if (!mounted || generation != _generation) return;
+
     _resetPlaybackIdentityContext();
     _activePageId = nextPageId;
     _sessionRevision++;
-
-    await _store.savePageId(nextPageId);
-    if (!mounted) return;
+    _bindRefresher(generation);
 
     _ref
         .read(innertubeClientProvider)
@@ -344,7 +525,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
         ),
     ];
 
-    _publish(
+    if (!mounted || generation != _generation) return;
+    _updateAuthState(
       AuthState(
         isLoggedIn: true,
         userName: channel.userName,
@@ -362,7 +544,20 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required String cookieString,
     String? userName,
     String? userAvatar,
-  }) => _validate(sapisid, cookieString, ++_generation, save: true);
+  }) async {
+    final generation = ++_generation;
+    final profile = await _ref
+        .read(innertubeClientProvider)
+        .fetchAccountMenu(cookie: cookieString, sapisid: sapisid);
+    await _activateVerifiedSession(
+      generation,
+      sapisid,
+      cookieString,
+      null,
+      profile,
+      save: true,
+    );
+  }
 
   Future<void> logout() async {
     ++_generation;
@@ -372,14 +567,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
     _activePageId = null;
     _sessionRevision++;
     _ref.read(innertubeClientProvider).setAuthCredentials();
-    try {
-      await Future.wait([
-        _store.clear(),
-        _ref.read(clearLoginCookiesProvider)(),
-      ]);
-    } finally {
-      if (mounted) _publish(AuthState(sessionRevision: _sessionRevision));
-    }
+    final clear = _enqueueAuthStoreClear();
+    _updateAuthState(AuthState(sessionRevision: _sessionRevision));
+    await Future.wait([clear, _ref.read(clearLoginCookiesProvider)()]);
   }
 }
 

@@ -82,7 +82,7 @@ class MediaEngineCacheAndTrackSelectionTest {
         private val mediaBytes: ByteArray,
         private val rejectOldExpire: () -> Boolean,
         private val recordedUris: MutableList<String>,
-    ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
+    ) : BaseDataSource( true), HttpDataSource {
 
         private var openedUri: Uri? = null
         private var sliceStart: Int = 0
@@ -164,8 +164,8 @@ class MediaEngineCacheAndTrackSelectionTest {
             StandaloneDatabaseProvider(context),
         )
 
-        val totalSize = 320 * 1024 // 320 KiB
-        val preloadSize = 256 * 1024 // 256 KiB
+        val totalSize = 320 * 1024
+        val preloadSize = 256 * 1024
         val payload = ByteArray(totalSize) { i -> (i * 31 + 7).toByte() }
         val cacheKey = "ktuber:/v/short123/itag/247"
         val oldUrl = "https://rr2---sn.googlevideo.com/videoplayback?itag=247&expire=OLD&clen=$totalSize"
@@ -196,7 +196,6 @@ class MediaEngineCacheAndTrackSelectionTest {
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         try {
-            // 1. Preload first 256 KiB using oldUrl (simulating ShortsPreloadController).
             val preloadSpec = DataSpec.Builder()
                 .setUri(oldUrl)
                 .setPosition(0L)
@@ -209,15 +208,12 @@ class MediaEngineCacheAndTrackSelectionTest {
             assertTrue(recordedUris[0].contains("expire=OLD"))
             assertTrue(recordedUris[0].contains("range=0-${preloadSize - 1}"))
 
-            // Critical assertion: SimpleCache exo_redir MUST remain null (never poisoned with &range=...&expire=OLD).
             val redirectedUri = ContentMetadata.getRedirectedUri(simpleCache.getContentMetadata(cacheKey))
             assertNull("exo_redir must NOT be polluted by rewritten chunk URL", redirectedUri)
 
-            // 2. Simulate Wi-Fi <-> 4G IP switch or 6h URL expiry: oldUrl now returns HTTP 403!
             oldUrlExpired = true
             recordedUris.clear()
 
-            // 3. Playback reads full 320 KiB using freshUrl + same cacheKey.
             val readDataSource = cacheFactory.createDataSource()
             val readSpec = DataSpec.Builder()
                 .setUri(freshUrl)
@@ -235,11 +231,9 @@ class MediaEngineCacheAndTrackSelectionTest {
             }
             readDataSource.close()
 
-            // Verify byte-for-byte integrity across cached head (0..256KB) + fresh tail (256KB..320KB).
             assertEquals(totalSize, totalRead)
             assertArrayEquals(payload, actual)
 
-            // Verify 0..256KB came 100% from SimpleCache and ONLY 256KB..320KB hit network with expire=NEW!
             assertEquals(1, recordedUris.size)
             assertTrue("Must use fresh URL on cache miss, got: ${recordedUris[0]}", recordedUris[0].contains("expire=NEW"))
             assertTrue(
@@ -340,7 +334,7 @@ class MediaEngineCacheAndTrackSelectionTest {
             currentParams: androidx.media3.common.TrackSelectionParameters = trackSelector.parameters,
         ): Format {
             val dash = InMemoryDashBuilder(flagshipSelector).build(
-                manifest = manifest,
+                manifest = manifest.copy(playbackIntent = com.ktuber.mediaengine.extractor.PlaybackIntent.SILENT_VIDEO_ALLOWED),
                 preferredQualityHeight = maxHeight,
                 profile = flagshipProfile,
             )!!
@@ -373,7 +367,6 @@ class MediaEngineCacheAndTrackSelectionTest {
             return selection!!.selectedFormat
         }
 
-        // Case 1: Mixed codec ladder — AV1 up to 1080p, VP9 up to 2160p -> user selects 2160p -> MUST pick 2160p VP9!
         val vp9Only4kManifest = makeManifest(
             videos = listOf(
                 makeVideoFormat(399, 1920, 1080, "video/mp4", "av01.0.08M.08", 2_000_000),
@@ -385,7 +378,6 @@ class MediaEngineCacheAndTrackSelectionTest {
         assertEquals(2160, pickedVp94k.height)
         assertEquals(MimeTypes.VIDEO_VP9, pickedVp94k.sampleMimeType)
 
-        // Case 2: Both AV1 2160p & VP9 2160p exist -> user selects 2160p -> MUST pick 2160p HW AV1!
         val both4kManifest = vp9Only4kManifest.copy(
             videoStreams = vp9Only4kManifest.videoStreams +
                 makeVideoFormat(401, 3840, 2160, "video/mp4", "av01.0.12M.08", 12_000_000),
@@ -394,7 +386,6 @@ class MediaEngineCacheAndTrackSelectionTest {
         assertEquals(2160, pickedAv14k.height)
         assertEquals(MimeTypes.VIDEO_AV1, pickedAv14k.sampleMimeType)
 
-        // Case 3: Portrait 9:16 Shorts (1080x1920, 720x1280, 480x854, 360x640)
         val short720 = makeVideoFormat(247, 720, 1280, "video/webm", "vp9", 1_500_000)
         val portraitManifest = makeManifest(
             videos = listOf(
@@ -404,12 +395,10 @@ class MediaEngineCacheAndTrackSelectionTest {
                 makeVideoFormat(248, 1080, 1920, "video/webm", "vp9", 3_000_000),
             ),
         )
-        // Selecting 1080p on vertical video MUST pick 1080x1920 (NOT drop to 480x854!).
         val pickedPortrait1080 = selectSingleVideoFormat(portraitManifest, maxHeight = 1080)
         assertEquals(1080, pickedPortrait1080.width)
         assertEquals(1920, pickedPortrait1080.height)
 
-        // Precached Shorts Auto mode starts at 720x1280 without locking the adaptive group.
         val pickedPrecachedShort = selectSingleVideoFormat(
             manifest = portraitManifest,
             maxHeight = 0,
@@ -418,7 +407,6 @@ class MediaEngineCacheAndTrackSelectionTest {
         assertEquals(720, pickedPrecachedShort.width)
         assertEquals(1280, pickedPrecachedShort.height)
 
-        // An explicit 480p selection still picks 480x854.
         val pickedDowngraded480 = selectSingleVideoFormat(
             manifest = portraitManifest,
             maxHeight = 480,
@@ -466,14 +454,11 @@ class MediaEngineCacheAndTrackSelectionTest {
                 audios = listOf(enDefault, viAuto, viHuman),
             )
 
-            // MUST pick 720x1280 (itag 247), NOT 360x640 (itag 243)!
             assertEquals(247, controller.selectPreferredShortsVideo(manifest)?.itag)
-            // MUST prefer original/human Vietnamese (vi.4) over auto-dubbed (vi.3).
             assertEquals("vi.4", controller.selectPreferredShortsAudio(manifest, preferVietnameseAudio = true)?.audioTrack?.id)
-            // Before caching, findPrecachedVideoStream returns null.
             assertNull(controller.findPrecachedVideoStream(manifest))
 
-            fun cacheHead(videoId: String, bytes: Int) {
+            fun cacheHead(videoId: String, bytes: Int, stream: EngineStreamFormat = short720) {
                 val cacheDs = CacheDataSource.Factory()
                     .setCache(simpleCache)
                     .setUpstreamDataSourceFactory { androidx.media3.datasource.ByteArrayDataSource(ByteArray(bytes)) }
@@ -481,9 +466,9 @@ class MediaEngineCacheAndTrackSelectionTest {
                 CacheWriter(
                     cacheDs,
                     DataSpec.Builder()
-                        .setUri(short720.url)
+                        .setUri(stream.url)
                         .setLength(bytes.toLong())
-                        .setKey(InMemoryDashBuilder.buildCacheKey(videoId, short720))
+                        .setKey(InMemoryDashBuilder.buildCacheKey(videoId, stream))
                         .build(),
                     null,
                     null,
@@ -492,7 +477,7 @@ class MediaEngineCacheAndTrackSelectionTest {
             val headerBytes = (short720.indexRange!!.end + 1).toInt()
             cacheHead(manifest.videoId, headerBytes)
             assertNull("A cached index is not a cached media head", controller.findPrecachedVideoStream(manifest))
-            val mediaBytes = 281_250 // 1.5 Mbps for 1.5 seconds
+            val mediaBytes = 281_250
             cacheHead(manifest.videoId, headerBytes + mediaBytes - 1)
             assertNull(controller.findPrecachedVideoStream(manifest))
             cacheHead(manifest.videoId, headerBytes + mediaBytes)
@@ -500,9 +485,9 @@ class MediaEngineCacheAndTrackSelectionTest {
 
             val smallLength = headerBytes + 300
             val smallStream = short720.copy(contentLength = smallLength.toLong())
-            cacheHead("shortFixture", smallLength - 1)
+            cacheHead("shortFixture", smallLength - 1, smallStream)
             assertFalse(ShortsPreloadController.hasCachedHeadBytes(simpleCache, "shortFixture", smallStream))
-            cacheHead("shortFixture", smallLength)
+            cacheHead("shortFixture", smallLength, smallStream)
             assertTrue(ShortsPreloadController.hasCachedHeadBytes(simpleCache, "shortFixture", smallStream))
             controller.release()
         } finally {

@@ -7,7 +7,96 @@ import 'package:ktuber/core/storage/local_playlists_store.dart';
 import 'package:ktuber/features/playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 import 'package:ktuber/features/playlist/providers/user_playlists_provider.dart';
 
+import 'package:ktuber/core/innertube/models/user_playlist.dart';
+import 'package:ktuber/core/innertube/models/video_item.dart';
+
+class _MembershipStore extends Fake implements LocalPlaylistsStore {
+  final videos = <String>[];
+  var attempts = 0;
+
+  @override
+  Future<List<UserPlaylist>> getAllPlaylists() async => [
+    UserPlaylist(
+      id: 'p',
+      title: 'Favorites',
+      videoIds: [...videos],
+      isDefault: false,
+    ),
+  ];
+
+  @override
+  Future<bool> toggleVideoInPlaylist(
+    String playlistId,
+    String videoId, {
+    VideoItem? video,
+  }) async {
+    if (++attempts == 1) throw const FileSystemException('disk full');
+    videos.add(videoId);
+    return true;
+  }
+}
+
 void main() {
+  testWidgets(
+    'membership write error is announced in the open sheet and can be retried',
+    (t) async {
+      final membership = _MembershipStore();
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            localPlaylistsStoreProvider.overrideWithValue(membership),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showModalBottomSheet<void>(
+                    context: context,
+                    useRootNavigator: true,
+                    isScrollControlled: true,
+                    builder: (_) =>
+                        const SaveToPlaylistBottomSheet(videoId: 'video'),
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('Open'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Favorites'));
+      await t.pumpAndSettle();
+
+      final sheet = find.byType(SaveToPlaylistBottomSheet);
+      final error = find.descendant(
+        of: sheet,
+        matching: find.text(
+          'Không thể lưu vào danh sách phát. Vui lòng thử lại.',
+        ),
+      );
+      expect(sheet, findsOneWidget);
+      expect(error.hitTestable(), findsOneWidget);
+      expect(t.getSemantics(error), isSemantics(isLiveRegion: true));
+      expect(find.byType(SnackBar), findsNothing);
+      expect(
+        t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isFalse,
+      );
+
+      await t.tap(find.text('Favorites'));
+      await t.pumpAndSettle();
+      expect(sheet, findsOneWidget);
+      expect(error, findsNothing);
+      expect(
+        t.widget<CheckboxListTile>(find.byType(CheckboxListTile)).value,
+        isTrue,
+      );
+      expect(membership.videos, ['video']);
+    },
+  );
+
   late Directory directory;
   late JsonPlaylistsStore store;
 

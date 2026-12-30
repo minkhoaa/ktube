@@ -16,6 +16,7 @@ import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
 import 'package:ktuber/main.dart';
 import 'package:ktuber/core/innertube/models/channel_detail.dart';
 import 'package:ktuber/features/channel/presentation/channel_screen.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 const _a = VideoItem(
   id: 'a',
@@ -238,7 +239,7 @@ void main() {
         await t.pageBack();
         await t.pumpAndSettle();
       }
-      await t.tap(find.byIcon(Icons.more_vert));
+      await t.tap(find.byIcon(KtuberIcons.moreVert));
       await t.pumpAndSettle();
       expect(find.text('Đi tới kênh'), findsOneWidget);
       await t.tap(find.text('Không quan tâm'));
@@ -275,7 +276,6 @@ void main() {
         child: const KTuberApp(),
       ),
     );
-    // Auth restore completes before the first Home request is issued.
     await t.pump();
     client.requests['Home']!.single.completeError(StateError('offline'));
     await t.pumpAndSettle();
@@ -300,6 +300,96 @@ void main() {
     expect(client.requests['Home']!.length, 2);
     await t.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'feed undo floats above the dock and keyboard, and cancels feedback',
+    (t) async {
+      const hidden = VideoItem(
+        id: 'feedback',
+        title: 'Feedback video',
+        author: 'Creator',
+        channelId: 'creator',
+        thumbnailUrl: '',
+        duration: '1:11',
+        notInterestedFeedbackToken: 'hide-token',
+      );
+      final sent = <String>[];
+      t.view.devicePixelRatio = 1;
+      t.view.physicalSize = const Size(360, 720);
+      t.view.viewPadding = const FakeViewPadding(bottom: 24);
+      addTearDown(t.view.reset);
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            feedProvider.overrideWith(
+              (_) => FeedNotifier(
+                ({continuation}) async => const HomePage(items: [hidden]),
+                onNotInterested: (token) async => sent.add(token),
+              ),
+            ),
+            playerProvider.overrideWith(
+              (_) => _Spy(
+                const KtuberPlayerState(
+                  currentVideo: _a,
+                  status: PlaybackStatus.paused,
+                ),
+              ),
+            ),
+          ],
+          child: const KTuberApp(),
+        ),
+      );
+      await t.pumpAndSettle();
+      final card = find.byType(VideoCard);
+      final avatar = find.descendant(
+        of: card,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is InkWell &&
+              widget.child is SizedBox &&
+              (widget.child! as SizedBox).width == 48,
+        ),
+      );
+      expect(t.getSize(avatar), const Size.square(48));
+
+      Future<void> hide() async {
+        await t.tap(
+          find.descendant(of: card, matching: find.byTooltip('Thao tác khác')),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text('Không quan tâm'));
+        await t.pumpAndSettle();
+      }
+
+      await hide();
+      final snackBar = find.byType(SnackBar);
+      final mini = find.byType(MiniplayerView);
+      expect(
+        t.getBottomLeft(snackBar).dy,
+        lessThanOrEqualTo(t.getTopLeft(mini).dy),
+      );
+      t.view.viewInsets = const FakeViewPadding(bottom: 220);
+      await t.pumpAndSettle();
+      expect(
+        t.getBottomLeft(snackBar).dy,
+        lessThanOrEqualTo(t.getTopLeft(mini).dy),
+      );
+      expect(t.getBottomLeft(snackBar).dy, lessThan(500));
+      expect(sent, isEmpty);
+      await t.tap(find.text('Hoàn tác'));
+      t.view.resetViewInsets();
+      await t.pumpAndSettle();
+      expect(find.text(hidden.title), findsOneWidget);
+      await t.pump(feedFeedbackUndoWindow);
+      expect(sent, isEmpty);
+
+      await hide();
+      await t.pump(feedFeedbackUndoWindow);
+      await t.pumpAndSettle();
+      expect(sent, ['hide-token']);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
   for (final label in ['Home', 'Âm nhạc', 'Trực tiếp']) {
     testWidgets('Empty $label allows reloading the current topic', (t) async {
       final (client, player) = await _start(t);
@@ -375,7 +465,7 @@ void main() {
       await _refresh(t);
       expect(client.requests['Home']!.length, 2);
       final press = await t.startGesture(
-        t.getCenter(find.byIcon(Icons.more_vert)),
+        t.getCenter(find.byIcon(KtuberIcons.moreVert)),
       );
       await t.pump(const Duration(milliseconds: 125));
       client.requests['Home']!.last.complete([_b]);
@@ -415,7 +505,7 @@ void main() {
     final (client, player) = await _start(t);
     client.requests['Home']!.single.complete([_a]);
     await t.pumpAndSettle();
-    await t.longPress(find.byIcon(Icons.more_vert));
+    await t.longPress(find.byIcon(KtuberIcons.moreVert));
     await t.pumpAndSettle();
     expect(player.down, isEmpty);
     expect(player.played, isEmpty);
@@ -464,7 +554,7 @@ void main() {
     client.requests['Home']!.single.complete([_a]);
     await t.pumpAndSettle();
     await _refresh(t);
-    await t.tap(find.byIcon(Icons.more_vert));
+    await t.tap(find.byIcon(KtuberIcons.moreVert));
     await t.pump();
     await t.pump(const Duration(milliseconds: 450));
     client.requests['Home']!.last.complete([_b]);
@@ -480,11 +570,11 @@ void main() {
     client.requests['Home']!.single.complete([_a, _b]);
     await t.pumpAndSettle();
     final a = await t.startGesture(
-      t.getCenter(find.byIcon(Icons.more_vert).first),
+      t.getCenter(find.byIcon(KtuberIcons.moreVert).first),
       pointer: 5,
     );
     final b = await t.startGesture(
-      t.getCenter(find.byIcon(Icons.more_vert).last),
+      t.getCenter(find.byIcon(KtuberIcons.moreVert).last),
       pointer: 6,
     );
     await t.pump(const Duration(milliseconds: 125));
@@ -509,7 +599,7 @@ void main() {
       pointer: 5,
     );
     final b = await t.startGesture(
-      t.getCenter(find.byIcon(Icons.more_vert).last),
+      t.getCenter(find.byIcon(KtuberIcons.moreVert).last),
       pointer: 6,
     );
     await t.pump(const Duration(milliseconds: 125));

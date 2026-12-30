@@ -9,14 +9,19 @@ class YouTubeLink {
   final String id;
   final Duration start;
   final String? playlistId;
+  final int? playlistIndex;
   final VideoItem? shortVideo;
+
+  final bool liveHint;
 
   const YouTubeLink(
     this.type,
     this.id, {
     this.start = Duration.zero,
     this.playlistId,
+    this.playlistIndex,
     this.shortVideo,
+    this.liveHint = false,
   });
 }
 
@@ -38,7 +43,7 @@ class DeepLinkHandler {
 }
 
 final _url = RegExp(
-  r'''(?:^|[\s(<\["'])(?:https?://)?((?:(?:www\.|m\.)?youtube\.com|youtu\.be)/[^\s<>"']+)''',
+  r'''(?:^|[\s(<\["'])(?:https?://)?((?:(?:www\.|m\.|music\.)?youtube(?:-nocookie)?\.com|youtu\.be)/[^\s<>"']+)''',
   caseSensitive: false,
 );
 final _id = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
@@ -54,6 +59,10 @@ YouTubeLink? parseYouTubeUrl(String raw) {
       final query = uri.queryParameters;
       final list = query['list'];
       final playlist = list != null && _id.hasMatch(list) ? list : null;
+      final rawIndex = int.tryParse(query['index'] ?? '');
+      final playlistIndex = rawIndex != null && rawIndex > 0
+          ? rawIndex - 1
+          : null;
       final first = path.first;
       final second = path.elementAtOrNull(1);
       String? video;
@@ -64,7 +73,11 @@ YouTubeLink? parseYouTubeUrl(String raw) {
       } else if (first == 'live' || first == 'embed' || first == 'shorts') {
         video = second;
       } else if (first == 'playlist' && playlist != null) {
-        return YouTubeLink(YouTubeLinkType.playlist, playlist);
+        return YouTubeLink(
+          YouTubeLinkType.playlist,
+          playlist,
+          playlistIndex: playlistIndex,
+        );
       } else if (first == 'channel' &&
           second != null &&
           second.length > 2 &&
@@ -75,30 +88,57 @@ YouTubeLink? parseYouTubeUrl(String raw) {
         return YouTubeLink(YouTubeLinkType.channel, first);
       }
       if (video != null && video.length == 11 && _id.hasMatch(video)) {
+        final start = _extractTimestamp(uri);
         return YouTubeLink(
           first == 'shorts' ? YouTubeLinkType.shorts : YouTubeLinkType.video,
           video,
-          start: _timestamp(query['t']),
+          start: start,
           playlistId: playlist,
+          playlistIndex: playlistIndex,
+          liveHint: first == 'live',
         );
       }
     } on FormatException {
-      // Shared text can contain malformed percent-encoded URLs.
+      continue;
     }
   }
   return null;
 }
 
-Duration _timestamp(String? value) {
+Duration _extractTimestamp(Uri uri) {
+  final fromT = _parseTimestampDuration(uri.queryParameters['t']);
+  if (fromT > Duration.zero) return fromT;
+  final fromStart = _parseTimestampDuration(uri.queryParameters['start']);
+  if (fromStart > Duration.zero) return fromStart;
+  if (uri.fragment.isNotEmpty) {
+    final frag = uri.fragment;
+    final match = RegExp(
+      r'(?:^|&)(?:t|start)=([^&]+)',
+      caseSensitive: false,
+    ).firstMatch(frag);
+    if (match != null) {
+      final fromFrag = _parseTimestampDuration(match.group(1));
+      if (fromFrag > Duration.zero) return fromFrag;
+    }
+  }
+  return Duration.zero;
+}
+
+Duration _parseTimestampDuration(String? value) {
   if (value == null) return Duration.zero;
-  final seconds = RegExp(r'^\d{1,9}$').hasMatch(value)
-      ? int.parse(value)
+  final trimmed = value.trim().toLowerCase();
+  if (trimmed.isEmpty) return Duration.zero;
+  final seconds = RegExp(r'^\d{1,9}$').hasMatch(trimmed)
+      ? int.parse(trimmed)
       : null;
   if (seconds != null) return Duration(seconds: seconds);
   final parts = RegExp(
-    r'^(?:(\d{1,5})h)?(?:(\d{1,5})m)?(?:(\d{1,5})s)?$',
-  ).firstMatch(value);
-  if (parts == null) return Duration.zero;
+    r'^(?:(\d{1,5})h)?(?:(\d{1,5})m)?(?:(\d{1,5})s?)?$',
+  ).firstMatch(trimmed);
+  if (parts == null ||
+      (parts[1] == null && parts[2] == null && parts[3] == null)) {
+    return Duration.zero;
+  }
   return Duration(
     hours: int.parse(parts[1] ?? '0'),
     minutes: int.parse(parts[2] ?? '0'),

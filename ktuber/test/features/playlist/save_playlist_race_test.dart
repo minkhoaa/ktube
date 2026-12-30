@@ -6,6 +6,7 @@ import 'package:ktuber/core/innertube/models/user_playlist.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/storage/local_playlists_store.dart';
 import 'package:ktuber/features/playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 class _SlowStore extends Fake implements LocalPlaylistsStore {
   final gate = Completer<void>();
@@ -14,9 +15,17 @@ class _SlowStore extends Fake implements LocalPlaylistsStore {
   @override
   Future<List<UserPlaylist>> getAllPlaylists() async => const [];
   @override
-  Future<UserPlaylist> createPlaylist(String title) async {
+  Future<UserPlaylist> createPlaylist(
+    String title, {
+    bool Function()? canCommit,
+    String? withVideoId,
+    VideoItem? video,
+  }) async {
     created.add(title);
     await gate.future;
+    if (withVideoId != null) {
+      await addVideoToPlaylist('p', withVideoId, video: video);
+    }
     return UserPlaylist(id: 'p', title: title, videoIds: [], isDefault: false);
   }
 
@@ -97,7 +106,7 @@ void main() {
       await t.pump();
       expect(
         t
-            .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.check))
+            .widget<IconButton>(find.widgetWithIcon(IconButton, KtuberIcons.check))
             .onPressed,
         isNull,
       );

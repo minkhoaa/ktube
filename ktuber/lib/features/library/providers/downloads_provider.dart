@@ -14,6 +14,15 @@ class DownloadsState {
 
   const DownloadsState({this.tasks = const [], this.isLoading = false});
 
+  int get downloadedBytes => tasks.fold(
+    0,
+    (total, task) =>
+        total +
+        (task.isCompleted && task.hasKnownTotal
+            ? task.totalBytes
+            : task.downloadedBytes),
+  );
+
   DownloadsState copyWith({List<DownloadTask>? tasks, bool? isLoading}) {
     return DownloadsState(
       tasks: tasks ?? this.tasks,
@@ -29,7 +38,7 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
     loadDownloads();
   }
 
-  Future<DownloadTask> _interrupted(DownloadTask task) async {
+  Future<DownloadTask> _reconcileInterruptedDownload(DownloadTask task) async {
     var bytes = 0;
     final path = task.localPath;
     if (path != null && path.isNotEmpty) {
@@ -39,7 +48,9 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
             await FileSystemEntity.type(path, followLinks: false) ==
             FileSystemEntityType.file;
         if (task.isAdaptive && finalExists && await finalFile.length() > 0) {
-          final bytes = task.hasKnownTotal ? task.totalBytes : await finalFile.length();
+          final bytes = task.hasKnownTotal
+              ? task.totalBytes
+              : await finalFile.length();
           return task.copyWith(
             status: DownloadStatus.completed,
             totalBytes: bytes,
@@ -89,19 +100,29 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
         )
         .toList();
     for (final task in interrupted) {
-      final updated = await _interrupted(task);
+      final updated = await _reconcileInterruptedDownload(task);
       if (!mounted) return;
       final current = state.tasks.where((t) => t.id == task.id).firstOrNull;
       if (current != before[task.id] || service.isActive(task.id)) continue;
       tasks[task.id] = updated;
       try {
-        await store.saveDownload(updated);
+        if (store is LocalDownloadsStore) {
+          if (!await store.saveIfCurrent(task, updated)) {
+            final latest = await store.getDownload(task.id);
+            if (latest == null) {
+              tasks.remove(task.id);
+            } else {
+              tasks[task.id] = latest;
+            }
+          }
+        } else {
+          await store.saveDownload(updated);
+        }
       } catch (error) {
         debugPrint('Cannot save interrupted download: $error');
       }
     }
     if (!mounted) return;
-    // Progress can arrive while files are being checked.
     for (final id in before.keys) {
       if (!state.tasks.any((t) => t.id == id)) tasks.remove(id);
     }
@@ -157,6 +178,19 @@ class DownloadsNotifier extends StateNotifier<DownloadsState> {
   Future<void> retryDownload(String id) => _ref
       .read(downloaderServiceProvider)
       .retryDownload(id, onProgress: _updateSingleTask);
+
+  Future<Set<String>> removeDownloads(Set<String> ids) async {
+    final failed = <String>{};
+    for (final id in ids) {
+      if (!mounted) break;
+      try {
+        await removeDownload(id);
+      } catch (_) {
+        failed.add(id);
+      }
+    }
+    return failed;
+  }
 
   Future<void> removeDownload(String id) async {
     final store = _ref.read(downloadsStoreProvider);

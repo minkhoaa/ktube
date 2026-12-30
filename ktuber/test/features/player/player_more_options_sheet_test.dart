@@ -96,6 +96,22 @@ void main() {
     expect(pickedTrack?.id, equals('en.1'));
   });
 
+  testWidgets('auto resolution and live sleep timer helper are visible', (t) async {
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: QualitySelectorSheet(
+      availableQualities: const ['Auto', '720p'],
+      selectedQuality: 'Auto',
+      activeVideoHeight: 1080,
+      onQualitySelected: (_) {},
+    ))));
+    expect(find.text('Tự động (1080p)'), findsOneWidget);
+    await t.pumpWidget(MaterialApp(home: Scaffold(body: SleepTimerSheet(
+      isLive: true, onEndOfVideo: () => fail('Live end timer is disabled'),
+      onTimerSelected: (_) {},
+    ))));
+    expect(find.text('Hết video hiện tại'), findsNothing);
+    expect(find.text('Hẹn theo thời lượng cho video trực tiếp.'), findsOneWidget);
+  });
+
   testWidgets('SleepTimerSheet triggers selected duration', (tester) async {
     Duration? pickedTimer;
 

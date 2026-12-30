@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/innertube/models/user_playlist.dart';
 import '../../../../core/innertube/models/video_item.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/ktuber_surfaces.dart';
+import '../../../../core/theme/yt_theme.dart';
 import '../../../auth/providers/auth_provider.dart';
 import '../../providers/user_playlists_provider.dart';
 
@@ -29,6 +32,9 @@ class _SaveToPlaylistBottomSheetState
   final _titleController = TextEditingController();
   bool _showCreate = false;
   bool _saving = false;
+  final _errorKey = GlobalKey();
+  bool _failed = false;
+  String? _failedPlaylistId;
   String _privacyStatus = 'PRIVATE';
 
   static const _privacyOptions = <(String, String)>[
@@ -46,8 +52,7 @@ class _SaveToPlaylistBottomSheetState
   Future<void> _createPlaylist() async {
     final title = _titleController.text.trim();
     if (title.isEmpty || _saving) return;
-    setState(() => _saving = true);
-    try {
+    await _runSavePlaylistAction(() async {
       await ref
           .read(userPlaylistsProvider.notifier)
           .createPlaylist(
@@ -63,11 +68,31 @@ class _SaveToPlaylistBottomSheetState
           _privacyStatus = 'PRIVATE';
         });
       }
+    });
+  }
+
+  Future<void> _runSavePlaylistAction(
+    Future<void> Function() action, {
+    String? playlistId,
+  }) async {
+    if (_saving) return;
+    setState(() {
+      _saving = true;
+      _failed = false;
+    });
+    try {
+      await action();
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Không thể lưu vào danh sách phát.')),
-        );
+        setState(() {
+          _failed = true;
+          _failedPlaylistId = playlistId;
+        });
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_errorKey.currentContext case final errorContext?) {
+            Scrollable.ensureVisible(errorContext);
+          }
+        });
       }
     } finally {
       if (mounted) setState(() => _saving = false);
@@ -78,128 +103,133 @@ class _SaveToPlaylistBottomSheetState
   Widget build(BuildContext context) {
     final playlists = ref.watch(userPlaylistsProvider);
     final isLoggedIn = ref.watch(authProvider.select((s) => s.isLoggedIn));
-    return SafeArea(
-      child: Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
+    Widget errorBanner() => Padding(
+      key: _errorKey,
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Semantics(
+        liveRegion: true,
+        child: Text(
+          'Không thể lưu vào danh sách phát. Vui lòng thử lại.',
+          style: TextStyle(color: context.palette.danger),
         ),
-        child: Material(
-          color: Theme.of(context).colorScheme.surface,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
-          clipBehavior: Clip.antiAlias,
-          // A pinned title can leave the field a zero-height viewport when
-          // a landscape keyboard opens. Let it scroll with the choices.
-          child: ListView(
-            shrinkWrap: true,
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
-            children: [
-              const Text(
-                'Lưu vào danh sách phát',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+      ),
+    );
+    final p = context.palette;
+    return Padding(
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: KtuberBottomSheetFrame(
+        child: ListView(
+          shrinkWrap: true,
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Semantics(
+                header: true,
+                child: Text(
+                  'Lưu vào danh sách phát',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: p.inkPrimary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.25,
+                  ),
+                ),
               ),
-              for (final playlist in playlists)
-                Row(
-                  children: [
-                    Expanded(
-                      child: CheckboxListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: Text(playlist.title),
-                        value: playlist.videoIds.contains(widget.videoId),
-                        onChanged: (_) async {
-                          try {
-                            await ref
-                                .read(userPlaylistsProvider.notifier)
-                                .toggleVideoInPlaylist(
-                                  playlist.id,
-                                  widget.videoId,
-                                  video: widget.video,
-                                );
-                          } catch (_) {
-                            if (context.mounted) {
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                const SnackBar(
-                                  content: Text(
-                                    'Không thể lưu vào danh sách phát.',
+            ),
+            for (final playlist in playlists) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: CheckboxListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(playlist.title),
+                      value: playlist.videoIds.contains(widget.videoId),
+                      onChanged: _saving
+                          ? null
+                          : (_) => _runSavePlaylistAction(
+                              () => ref
+                                  .read(userPlaylistsProvider.notifier)
+                                  .toggleVideoInPlaylist(
+                                    playlist.id,
+                                    widget.videoId,
+                                    video: widget.video,
                                   ),
-                                ),
-                              );
-                            }
-                          }
-                        },
-                      ),
-                    ),
-                    if (widget.onOpenPlaylist != null)
-                      IconButton(
-                        tooltip: 'Mở danh sách phát',
-                        icon: const Icon(Icons.playlist_play),
-                        onPressed: () {
-                          Navigator.pop(context);
-                          widget.onOpenPlaylist!(playlist);
-                        },
-                      ),
-                  ],
-                ),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.add),
-                title: const Text('Tạo danh sách phát mới'),
-                onTap: _saving
-                    ? null
-                    : () => setState(() => _showCreate = !_showCreate),
-              ),
-              if (_showCreate) ...[
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _titleController,
-                        enabled: !_saving,
-                        autofocus: true,
-                        textInputAction: TextInputAction.done,
-                        onSubmitted: (_) => _createPlaylist(),
-                        decoration: const InputDecoration(
-                          hintText: 'Tên danh sách phát',
-                        ),
-                      ),
-                    ),
-                    ValueListenableBuilder<TextEditingValue>(
-                      valueListenable: _titleController,
-                      builder: (context, value, _) => IconButton(
-                        onPressed: _saving || value.text.trim().isEmpty
-                            ? null
-                            : _createPlaylist,
-                        icon: const Icon(Icons.check),
-                        tooltip: 'Tạo',
-                      ),
-                    ),
-                  ],
-                ),
-                if (isLoggedIn)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 8),
-                    child: Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      children: [
-                        for (final (value, label) in _privacyOptions)
-                          ChoiceChip(
-                            label: Text(label),
-                            selected: _privacyStatus == value,
-                            onSelected: _saving
-                                ? null
-                                : (selected) {
-                                    if (selected) {
-                                      setState(() => _privacyStatus = value);
-                                    }
-                                  },
-                          ),
-                      ],
+                              playlistId: playlist.id,
+                            ),
                     ),
                   ),
-              ],
+                  if (widget.onOpenPlaylist != null)
+                    IconButton(
+                      tooltip: 'Mở danh sách phát',
+                      icon: const Icon(KtuberIcons.playlistPlay),
+                      onPressed: () {
+                        Navigator.pop(context);
+                        widget.onOpenPlaylist!(playlist);
+                      },
+                    ),
+                ],
+              ),
+              if (_failed && _failedPlaylistId == playlist.id) errorBanner(),
             ],
-          ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(KtuberIcons.add),
+              title: const Text('Tạo danh sách phát mới'),
+              onTap: _saving
+                  ? null
+                  : () => setState(() => _showCreate = !_showCreate),
+            ),
+            if (_showCreate) ...[
+              if (_failed && _failedPlaylistId == null) errorBanner(),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: _titleController,
+                      enabled: !_saving,
+                      autofocus: true,
+                      textInputAction: TextInputAction.done,
+                      onSubmitted: (_) => _createPlaylist(),
+                      decoration: const InputDecoration(
+                        hintText: 'Tên danh sách phát',
+                      ),
+                    ),
+                  ),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _titleController,
+                    builder: (context, value, _) => IconButton(
+                      onPressed: _saving || value.text.trim().isEmpty
+                          ? null
+                          : _createPlaylist,
+                      icon: const Icon(KtuberIcons.check),
+                      tooltip: 'Tạo',
+                    ),
+                  ),
+                ],
+              ),
+              if (isLoggedIn)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      for (final (value, label) in _privacyOptions)
+                        KtuberChoicePill(
+                          label: label,
+                          selected: _privacyStatus == value,
+                          enabled: !_saving,
+                          onSelected: _saving
+                              ? null
+                              : () => setState(() => _privacyStatus = value),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
+          ],
         ),
       ),
     );

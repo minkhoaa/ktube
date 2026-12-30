@@ -27,7 +27,6 @@ class AccountChannel {
     this.isSelected = false,
   });
 
-  /// Stable identity key for comparing channels (empty string for primary).
   String get key => pageId ?? '';
 
   @override
@@ -67,8 +66,6 @@ class AccountEndpoint {
     throw const SessionExpired();
   }
 
-  /// Parses `account/accounts_list` response into primary + Brand Account
-  /// channels.
   static List<AccountChannel> parseAccountsList(Json json) {
     if (json['responseContext']?['mainAppWebResponseContext']?['loggedOut'] ==
         true) {

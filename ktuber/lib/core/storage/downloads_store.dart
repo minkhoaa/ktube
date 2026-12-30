@@ -43,6 +43,21 @@ class LocalDownloadsStore implements DownloadsStore {
   Future<void> saveDownload(DownloadTask task) =>
       _store.update((old) => {...old, task.id: task});
 
+  Future<bool> saveIfCurrent(DownloadTask expected, DownloadTask next) async {
+    if (expected.id != next.id) throw ArgumentError('Download ID changed');
+    var current = true;
+    await _store.update((old) {
+      final row = old[expected.id];
+      current =
+          row != null &&
+          row.status == expected.status &&
+          row.localPath == expected.localPath &&
+          row.downloadedBytes == expected.downloadedBytes;
+      return current ? {...old, next.id: next} : old;
+    }, canCommit: () => current);
+    return current;
+  }
+
   @override
   Future<void> removeDownload(String id) async {
     DownloadTask? removed;
@@ -52,7 +67,6 @@ class LocalDownloadsStore implements DownloadsStore {
         return {...old}..remove(id);
       },
       afterCommit: (registry, next) async {
-        // Only unlink owned media after commit, while still holding the lock.
         final target = removed?.localPath;
         if (target == null || target.isEmpty) return;
         final owner = path.join(registry.parent.path, 'downloads');
@@ -67,7 +81,6 @@ class LocalDownloadsStore implements DownloadsStore {
           '$target.artwork',
           if (removed!.isAdaptive) '$target.mux.part',
         ]) {
-          // Older versions shared a file between tasks.
           if (next.values.any(
             (t) =>
                 t.localPath != null &&
@@ -82,7 +95,7 @@ class LocalDownloadsStore implements DownloadsStore {
           try {
             await File(name).delete();
           } on PathNotFoundException {
-            // Already removed by cancellation, or never finalized.
+            continue;
           }
         }
       },

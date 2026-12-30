@@ -85,33 +85,26 @@ class OfflinePlaybackAndTelemetryTest {
             writeBytes(byteArrayOf(1, 2, 3, 4))
         }
 
-        // 1. null / blank -> null (fall through to online InnerTube path)
         assertNull(KtuberMedia3Engine.resolveLocalMediaUri(null))
         assertNull(KtuberMedia3Engine.resolveLocalMediaUri("   "))
 
-        // 2. Plain existing absolute path -> canonical file:// Uri
         val fromPath = KtuberMedia3Engine.resolveLocalMediaUri(plainFile.absolutePath)
         assertEquals(Uri.fromFile(plainFile), fromPath)
 
-        // 3. file:// URI (properly percent-encoded)
         val encodedUriStr = Uri.fromFile(specialFile).toString()
         assertTrue(encodedUriStr.contains("%20"))
         assertTrue(encodedUriStr.contains("%23"))
         assertEquals(Uri.fromFile(specialFile), KtuberMedia3Engine.resolveLocalMediaUri(encodedUriStr))
 
-        // 4. file:// URI with unencoded spaces and '#'
         val unencodedFileUri = "file://${specialFile.absolutePath}"
         assertEquals(Uri.fromFile(specialFile), KtuberMedia3Engine.resolveLocalMediaUri(unencodedFileUri))
 
-        // 4b. file://localhost/... URI with unencoded spaces and '#'
         val localhostFileUri = "file://localhost${specialFile.absolutePath}"
         assertEquals(Uri.fromFile(specialFile), KtuberMedia3Engine.resolveLocalMediaUri(localhostFileUri))
 
-        // 4c. Single-slash RFC 8089 file:/... URI with unencoded spaces and '#'
         val singleSlashFileUri = "file:${specialFile.absolutePath}"
         assertEquals(Uri.fromFile(specialFile), KtuberMedia3Engine.resolveLocalMediaUri(singleSlashFileUri))
 
-        // 5. content:// URI passes through when authority is present, rejects empty content://
         val contentUri = KtuberMedia3Engine.resolveLocalMediaUri("content://media/external/video/media/99")
         assertEquals("content", contentUri?.scheme)
 
@@ -123,7 +116,6 @@ class OfflinePlaybackAndTelemetryTest {
         }
         assertTrue("Expected IllegalArgumentException for empty content:// URI", emptyContentThrew)
 
-        // 6. Missing plain path -> FileNotFoundException
         var missingPathThrew = false
         try {
             KtuberMedia3Engine.resolveLocalMediaUri(File(tempFolder.root, "missing.mp4").absolutePath)
@@ -132,7 +124,6 @@ class OfflinePlaybackAndTelemetryTest {
         }
         assertTrue("Expected FileNotFoundException for missing plain path", missingPathThrew)
 
-        // 7. Missing file:// URI -> FileNotFoundException
         var missingFileUriThrew = false
         try {
             KtuberMedia3Engine.resolveLocalMediaUri("file://${File(tempFolder.root, "missing2.mp4").absolutePath}")
@@ -141,7 +132,6 @@ class OfflinePlaybackAndTelemetryTest {
         }
         assertTrue("Expected FileNotFoundException for missing file:// URI", missingFileUriThrew)
 
-        // 8. Directory instead of file -> FileNotFoundException
         var dirThrew = false
         try {
             KtuberMedia3Engine.resolveLocalMediaUri(tempFolder.root.absolutePath)
@@ -150,7 +140,6 @@ class OfflinePlaybackAndTelemetryTest {
         }
         assertTrue("Expected FileNotFoundException for directory path", dirThrew)
 
-        // 9. Remote http/https URL -> IllegalArgumentException (never bypasses InnerTube via DefaultHttpDataSource)
         var remoteThrew = false
         try {
             KtuberMedia3Engine.resolveLocalMediaUri("https://example.com/video.mp4")
@@ -184,7 +173,6 @@ class OfflinePlaybackAndTelemetryTest {
         )
 
         try {
-            // A. Play via file:// URI
             val resultFromUri = engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -202,7 +190,6 @@ class OfflinePlaybackAndTelemetryTest {
             assertEquals(KtuberMedia3Engine.LOCAL_CLIENT_USED, resultFromUri["clientUsed"])
             assertEquals(KtuberMedia3Engine.LOCAL_PROTOCOL, resultFromUri["protocol"])
 
-            // CRITICAL: InnerTubeExtractor MUST NOT be touched at all!
             verifyNoInteractions(mockExtractor)
 
             val player = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN)
@@ -219,7 +206,6 @@ class OfflinePlaybackAndTelemetryTest {
             assertEquals(KtuberMedia3Engine.LOCAL_SOURCE_PROVIDER, telemetryMap["sourceProvider"])
             assertEquals(false, telemetryMap["manifestCacheHit"])
 
-            // Verify DefaultDataSource.Factory reads exact bytes from the resolved local file URI
             val ds = DefaultDataSource.Factory(context).createDataSource()
             val openedLength = ds.open(DataSpec(Uri.fromFile(localFile)))
             assertEquals(payload.size.toLong(), openedLength)
@@ -234,7 +220,6 @@ class OfflinePlaybackAndTelemetryTest {
             assertEquals(payload.size, offset)
             assertArrayEquals(payload, readBuf)
 
-            // B. Play via plain existing filesystem path (no file:// prefix)
             val resultFromPath = engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -256,7 +241,6 @@ class OfflinePlaybackAndTelemetryTest {
             assertEquals(KtuberMedia3Engine.LOCAL_CLIENT_USED, resultFromPath["clientUsed"])
             verifyNoInteractions(mockExtractor)
 
-            // B2. setQuality during offline playback MUST NOT cap resolution or drop "Offline" label
             val tracksEvents = mutableListOf<Map<String, Any?>>()
             val qualityListener = object : EngineEventListener {
                 override fun onEngineEvent(event: Map<String, Any?>) {
@@ -276,7 +260,6 @@ class OfflinePlaybackAndTelemetryTest {
                 engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN)!!.trackSelectionParameters.maxVideoHeight,
             )
 
-            // C. Missing local file fails with FileNotFoundException, emits error, and NEVER hits network
             val emittedStatuses = mutableListOf<String>()
             engine.addListener(
                 object : EngineEventListener {
@@ -363,8 +346,6 @@ class OfflinePlaybackAndTelemetryTest {
         )
         val watchManifest = shortsManifest.copy(clientUsed = "ANDROID_20_10_38")
 
-        // Cache has SHORTS entry for shared_vid_01, NOT WATCH!
-        // Legacy getCachedManifest(videoId) would return non-null, while role-scoped getCachedManifest(videoId, WATCH) returns null!
         whenever(mockExtractor.getCachedManifest("shared_vid_01")).thenReturn(shortsManifest)
         whenever(mockExtractor.getCachedManifest("shared_vid_01", PlaybackRole.SHORTS)).thenReturn(shortsManifest)
         whenever(mockExtractor.getCachedManifest("shared_vid_01", PlaybackRole.WATCH)).thenReturn(null)
@@ -379,7 +360,6 @@ class OfflinePlaybackAndTelemetryTest {
         )
 
         try {
-            // 1. Play as WATCH when only SHORTS was cached -> manifestCacheHit MUST be false!
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -392,7 +372,6 @@ class OfflinePlaybackAndTelemetryTest {
             verify(mockExtractor).getCachedManifest("shared_vid_01", PlaybackRole.WATCH)
             verify(mockExtractor, never()).getCachedManifest("shared_vid_01")
 
-            // 2. Now WATCH is cached -> second play as WATCH reports manifestCacheHit == true!
             whenever(mockExtractor.getCachedManifest("shared_vid_01", PlaybackRole.WATCH)).thenReturn(watchManifest)
             engine.playVideo(
                 PlayVideoRequest(
@@ -447,7 +426,7 @@ class OfflinePlaybackAndTelemetryTest {
             on { activeTransport } doReturn "http_engine_h3"
             on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
         }
-        whenever(mockHttpEngine.postJson(any(), any(), any())).thenAnswer {
+        whenever(mockHttpEngine.postJson(any(), any(), any(), any())).thenAnswer {
             httpCalls.incrementAndGet()
             HttpResult(
                 statusCode = 200,
@@ -468,7 +447,6 @@ class OfflinePlaybackAndTelemetryTest {
         )
 
         try {
-            // 1. Play as SHORTS -> populates (real_vid_01, SHORTS) in real ManifestCache
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_SHORTS,
@@ -483,7 +461,6 @@ class OfflinePlaybackAndTelemetryTest {
             assertNotNull(realExtractor.getCachedManifest("real_vid_01"))
             assertEquals(1, httpCalls.get())
 
-            // 2. Play same videoId as WATCH -> MUST NOT report cache hit from SHORTS entry!
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -496,7 +473,6 @@ class OfflinePlaybackAndTelemetryTest {
             assertNotNull(realExtractor.getCachedManifest("real_vid_01", PlaybackRole.WATCH))
             assertEquals(2, httpCalls.get())
 
-            // 3. Second WATCH play -> real cache hit with ZERO additional HTTP calls!
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -515,7 +491,6 @@ class OfflinePlaybackAndTelemetryTest {
 
     @Test
     fun `refreshPausedFrameOnMain nudges 1ms with SeekParameters EXACT to bypass ExoPlayer same-ms no-op and skips non-ready or audio-only`() {
-        // 1. Paused VOD in STATE_READY at 42_350ms -> switches to EXACT, seeks to 42_349ms, restores CLOSEST_SYNC
         val pausedPlayer = mock<ExoPlayer> {
             on { playbackState } doReturn Player.STATE_READY
             on { playWhenReady } doReturn false
@@ -532,7 +507,6 @@ class OfflinePlaybackAndTelemetryTest {
         order.verify(pausedPlayer).seekTo(42_349L)
         order.verify(pausedPlayer).setSeekParameters(SeekParameters.CLOSEST_SYNC)
 
-        // 1b. Paused VOD at 0ms -> nudges to 1ms (still frame 0, bypasses same-ms short-circuit!)
         val pausedAtZero = mock<ExoPlayer> {
             on { playbackState } doReturn Player.STATE_READY
             on { playWhenReady } doReturn false
@@ -549,7 +523,6 @@ class OfflinePlaybackAndTelemetryTest {
         orderZero.verify(pausedAtZero).seekTo(1L)
         orderZero.verify(pausedAtZero).setSeekParameters(SeekParameters.CLOSEST_SYNC)
 
-        // 1c. Audio-only tracks (no C.TRACK_TYPE_VIDEO) -> skips pointless flush
         val audioGroup = TrackGroup(
             Format.Builder().setSampleMimeType(MimeTypes.AUDIO_AAC).build(),
         )
@@ -575,7 +548,6 @@ class OfflinePlaybackAndTelemetryTest {
         assertFalse(KtuberMedia3Engine.refreshPausedFrameOnMain(audioOnlyPlayer))
         verify(audioOnlyPlayer, never()).seekTo(any<Long>())
 
-        // 2. Actively playing -> must NOT seek
         val playingPlayer = mock<ExoPlayer> {
             on { playbackState } doReturn Player.STATE_READY
             on { playWhenReady } doReturn true
@@ -585,7 +557,6 @@ class OfflinePlaybackAndTelemetryTest {
         assertFalse(KtuberMedia3Engine.refreshPausedFrameOnMain(playingPlayer))
         verify(playingPlayer, never()).seekTo(any<Long>())
 
-        // 3. Buffering / Idle / Ended -> must NOT seek
         for (state in listOf(Player.STATE_IDLE, Player.STATE_BUFFERING, Player.STATE_ENDED)) {
             val nonReadyPlayer = mock<ExoPlayer> {
                 on { playbackState } doReturn state
@@ -597,7 +568,6 @@ class OfflinePlaybackAndTelemetryTest {
             verify(nonReadyPlayer, never()).seekTo(any<Long>())
         }
 
-        // 4. Live stream paused -> must NOT seek
         val livePlayer = mock<ExoPlayer> {
             on { playbackState } doReturn Player.STATE_READY
             on { playWhenReady } doReturn false
@@ -607,7 +577,6 @@ class OfflinePlaybackAndTelemetryTest {
         assertFalse(KtuberMedia3Engine.refreshPausedFrameOnMain(livePlayer))
         verify(livePlayer, never()).seekTo(any<Long>())
 
-        // 5. Unseekable stream paused -> must NOT seek
         val unseekablePlayer = mock<ExoPlayer> {
             on { playbackState } doReturn Player.STATE_READY
             on { playWhenReady } doReturn false
@@ -655,6 +624,25 @@ class OfflinePlaybackAndTelemetryTest {
     }
 
     @Test
+    fun `resume does not restart a long segment or skip past history even when the index arrives late`() {
+        val positionUs = 9_101_000L
+        for (syncUs in listOf(3_200_000L, 7_100_999L, 9_102_000L)) {
+            for (late in listOf(false, true)) {
+                val child = mock<MediaPeriod>()
+                whenever(child.getAdjustedSeekPositionUs(positionUs, SeekParameters.PREVIOUS_SYNC))
+                    .thenReturn(if (late) positionUs else syncUs, syncUs)
+                whenever(child.selectTracks(any(), any(), any(), any(), eq(positionUs))).thenReturn(positionUs)
+                whenever(child.readDiscontinuity()).thenReturn(C.TIME_UNSET)
+                val period = SyncResumeMediaPeriod(child)
+                assertEquals(positionUs, period.selectTracks(emptyArray(), booleanArrayOf(), emptyArray(), booleanArrayOf(), positionUs))
+                period.continueLoading(LoadingInfo.Builder().setPlaybackPositionUs(positionUs).build())
+                assertEquals(C.TIME_UNSET, period.readDiscontinuity())
+                verify(child, never()).seekToUs(any())
+            }
+        }
+    }
+
+    @Test
     fun `resume that waits for a segment index seeks before loading the media chunk`() {
         val child = mock<MediaPeriod>()
         val positionUs = 15_500_000L
@@ -687,7 +675,7 @@ class OfflinePlaybackAndTelemetryTest {
         val recordedRendererResetsUs = CopyOnWriteArrayList<Long>()
         val spyVideoRenderer = SpyVideoRenderer(recordedRendererResetsUs)
         val spySource = SpySeekableMediaSource(
-            durationUs = 30_000_000L, // 30s VOD
+            durationUs = 30_000_000L,
             recordedSeeksUs = recordedSeeksUs,
             includeVideoTrack = true,
         )
@@ -708,7 +696,6 @@ class OfflinePlaybackAndTelemetryTest {
             assertEquals(Player.STATE_READY, player.playbackState)
             assertFalse(player.playWhenReady)
 
-            // 1. Seek to 15_000ms first and settle in paused STATE_READY
             player.setSeekParameters(SeekParameters.EXACT)
             player.seekTo(15_000L)
             player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -719,7 +706,6 @@ class OfflinePlaybackAndTelemetryTest {
             recordedSeeksUs.clear()
             recordedRendererResetsUs.clear()
 
-            // 2. Prove the bug we fixed: exact seek to currentPosition (15_000ms) is a NO-OP in Media3!
             player.setSeekParameters(SeekParameters.EXACT)
             player.seekTo(player.currentPosition)
             player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -733,8 +719,6 @@ class OfflinePlaybackAndTelemetryTest {
                 recordedRendererResetsUs.isEmpty(),
             )
 
-            // 3. Prove our fix: refreshPausedFrameOnMain ACTUALLY triggers MediaPeriod.seekToUs
-            //    AND resets the video renderer at 14_999ms!
             assertTrue(KtuberMedia3Engine.refreshPausedFrameOnMain(player))
             awaitMainCondition(timeoutMs = 3_000L) {
                 recordedSeeksUs.isNotEmpty() && player.playbackState == Player.STATE_READY
@@ -744,7 +728,6 @@ class OfflinePlaybackAndTelemetryTest {
             assertEquals(SeekParameters.CLOSEST_SYNC, player.seekParameters)
             assertFalse(player.playWhenReady)
 
-            // 4. Also verify at pos == 0ms -> nudges to 1ms (1_000us) and invokes seekToUs + renderer reset!
             player.setSeekParameters(SeekParameters.EXACT)
             player.seekTo(0L)
             player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -797,7 +780,6 @@ class OfflinePlaybackAndTelemetryTest {
             awaitMainCondition(timeoutMs = 3_000L) { player.playbackState == Player.STATE_READY }
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // Move to 15_000ms while paused
             player.setSeekParameters(SeekParameters.EXACT)
             player.seekTo(15_000L)
             player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -905,10 +887,10 @@ class OfflinePlaybackAndTelemetryTest {
             refreshSourceInfo(
                 SinglePeriodTimeline(
                     durationUs,
-                    /* isSeekable = */ true,
-                    /* isDynamic = */ false,
-                    /* useLiveConfiguration = */ false,
-                    /* manifest = */ null,
+ true,
+ false,
+ false,
+ null,
                     item,
                 ),
             )

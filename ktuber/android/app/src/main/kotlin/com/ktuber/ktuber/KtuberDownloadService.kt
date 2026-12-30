@@ -25,7 +25,6 @@ class KtuberDownloadService : Service() {
         instance = this
         starting = false
         ensureChannel(this)
-        // Satisfy startForegroundService even if the last task finished while starting.
         ServiceCompat.startForeground(
             this, PROGRESS_ID, progressNotification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
         )
@@ -36,13 +35,13 @@ class KtuberDownloadService : Service() {
                     .apply { acquire() }
             }
         } else {
-            finish()
+            stopDownloadService()
         }
         return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        finish()
+        stopDownloadService()
         onDownloadTimeout?.invoke()
     }
 
@@ -52,7 +51,7 @@ class KtuberDownloadService : Service() {
         super.onDestroy()
     }
 
-    private fun finish() {
+    private fun stopDownloadService() {
         if (instance === this) instance = null
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -101,12 +100,12 @@ class KtuberDownloadService : Service() {
                 runCatching {
                     NotificationManagerCompat.from(context).notify(
                         RESULT_ID,
-                        builder(context, task.title).setContentText(text).setAutoCancel(true).build(),
+                        createNotificationBuilder(context, task.title).setContentText(text).setAutoCancel(true).build(),
                     )
                 }
             }
             if (!hasDownloads) {
-                instance?.finish()
+                instance?.stopDownloadService()
                 onDownloadsIdle?.invoke()
             } else {
                 update(downloads.values.first())
@@ -121,7 +120,7 @@ class KtuberDownloadService : Service() {
             }
         }
 
-        private fun builder(context: Context, title: String): NotificationCompat.Builder {
+        private fun createNotificationBuilder(context: Context, title: String): NotificationCompat.Builder {
             val openApp = PendingIntent.getActivity(
                 context, 0,
                 Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -139,7 +138,7 @@ class KtuberDownloadService : Service() {
             val task = downloads.values.firstOrNull()
             val percent = task?.percent
             val count = "${downloads.size} mục đang tải"
-            return builder(context, task?.title ?: "Tải xuống KTuber")
+            return createNotificationBuilder(context, task?.title ?: "Tải xuống KTuber")
                 .setContentText(if (percent == null) count else "$percent% · $count")
                 .setProgress(100, percent ?: 0, percent == null)
                 .setOngoing(true)

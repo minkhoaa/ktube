@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:ktuber/features/comments/presentation/comments_bottom_sheet.dart';
+import 'package:ktuber/features/comments/presentation/widgets/comment_tile.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/comment_thread.dart';
@@ -25,6 +29,16 @@ class _Client extends Fake implements InnertubeClient {
   }
 }
 
+class _Disabled extends Fake implements InnertubeClient {
+  int calls = 0;
+
+  @override
+  Future<CommentsPageResult> fetchComments(String token) async {
+    calls++;
+    return const CommentsPageResult(threads: [], commentsDisabled: true);
+  }
+}
+
 void main() {
   late CommentsNotifier notifier;
   late _Client client;
@@ -35,6 +49,126 @@ void main() {
   tearDown(() {
     if (notifier.mounted) notifier.dispose();
   });
+
+  test('disabled metadata never dispatches even with a valid token', () async {
+    await notifier.loadInitialComments(
+      'valid',
+      videoId: 'v',
+      commentsDisabled: true,
+    );
+    expect(notifier.state.matchesRequest('v', 'valid', true), isTrue);
+    expect(notifier.state.commentsDisabled, isTrue);
+    expect(client.requests, isEmpty);
+  });
+
+  for (final fullscreen in [false, true]) {
+    testWidgets('endpoint disabled stays resolved (fullscreen: $fullscreen)', (
+      t,
+    ) async {
+      final endpoint = _Disabled();
+      await t.pumpWidget(
+        ProviderScope(
+          overrides: [
+            commentsProvider.overrideWith(
+              (_) => CommentsNotifier(client: endpoint, loggedIn: () => false),
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: Consumer(
+                builder: (context, ref, _) => fullscreen
+                    ? FullscreenCommentsPanel(
+                        videoId: 'v',
+                        token: 'valid',
+                        disabled: false,
+                        count: 1,
+                        activeVideoId: () => 'v',
+                        seek: (_) {},
+                        onClose: () {},
+                      )
+                    : TextButton(
+                        onPressed: () => showVideoComments(
+                          context,
+                          ref,
+                          videoId: 'v',
+                          token: 'valid',
+                          disabled: false,
+                          count: 1,
+                          activeVideoId: () => 'v',
+                          seek: (_) {},
+                        ),
+                        child: const Text('open'),
+                      ),
+              ),
+            ),
+          ),
+        ),
+      );
+      if (!fullscreen) await t.tap(find.text('open'));
+      for (var i = 0; i < 12; i++) {
+        await t.pump(const Duration(milliseconds: 60));
+      }
+      expect(endpoint.calls, 1);
+      expect(find.textContaining('đã bị tắt'), findsOneWidget);
+    });
+  }
+
+  testWidgets(
+    '200 replies are lazy and preserve the expanded draft offscreen',
+    (t) async {
+      final actions = CommentsNotifier(client: client, loggedIn: () => true);
+      addTearDown(actions.dispose);
+      const parent = CommentThread(
+        commentId: 'root',
+        authorName: 'root',
+        text: 'post',
+        publishedTimeText: '',
+        replyCount: 200,
+      );
+      final load = actions.loadInitialComments('a');
+      client.replies.single.complete([parent]);
+      await load;
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CommentsBottomSheet(
+              commentCountText: '1',
+              comments: const [parent],
+              actions: actions,
+              replies: {
+                'root': ReplyPage(
+                  items: List.generate(200, (i) => _comment('row$i')),
+                ),
+              },
+              onLoadMore: () {},
+              onTimestampTap: (_) {},
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('200 phản hồi'));
+      await t.pumpAndSettle();
+      expect(
+        find.byType(CommentTile).evaluate().length,
+        inInclusiveRange(2, 20),
+      );
+      await t.enterText(find.byType(TextField).first, 'draft');
+      FocusManager.instance.primaryFocus?.unfocus();
+      final scroll = t
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      scroll.jumpTo(4000);
+      await t.pumpAndSettle();
+      expect(
+        find.byType(CommentTile, skipOffstage: false).evaluate().length,
+        lessThan(20),
+      );
+      scroll.jumpTo(0);
+      await t.pumpAndSettle();
+      expect(find.text('draft'), findsOneWidget);
+      expect(find.text('row0'), findsWidgets);
+    },
+  );
 
   test('new token hides old rows before the next frame', () async {
     final a = notifier.loadInitialComments('A');

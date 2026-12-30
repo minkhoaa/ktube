@@ -1,5 +1,8 @@
 import 'dart:async';
+
+import '../../auth/providers/incognito_mode_provider.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/network_recovery.dart';
 import '../../../core/innertube/models/search_filter.dart';
 import '../../../core/innertube/models/paged_result.dart';
 import '../../../core/innertube/models/search_result_item.dart';
@@ -11,7 +14,8 @@ extension SearchFilterMatch on SearchFilter {
       type == other.type &&
       sortBy == other.sortBy &&
       duration == other.duration &&
-      uploadDate == other.uploadDate;
+      uploadDate == other.uploadDate &&
+      liveOnly == other.liveOnly;
 }
 
 class SearchState {
@@ -101,12 +105,30 @@ class SearchNotifier extends StateNotifier<SearchState> {
   static const Duration suggestionDebounce = Duration(milliseconds: 200);
 
   final Ref _ref;
+  late final _recovery = RecoverySlot(_ref);
   Timer? _debounceTimer;
   int _suggestionGeneration = 0;
   int _searchGeneration = 0;
+  int _resultGeneration = 0;
   int _historyGeneration = 0;
 
   SearchNotifier(this._ref) : super(const SearchState()) {
+    _ref.listen(incognitoModeProvider, (_, _) => clear());
+    _ref.listen(requestCountryProvider, (_, _) {
+      final previous = state;
+      clear();
+      if (previous.showSuggestions) {
+        onQueryChanged(previous.query);
+      } else {
+        unawaited(
+          performSearch(
+            previous.submittedQuery,
+            filter: previous.filter,
+            recordHistory: false,
+          ),
+        );
+      }
+    });
     loadHistory();
   }
 
@@ -121,6 +143,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
   }
 
   Future<void> _persistHistoryQuery(String clean) async {
+    if (_ref.read(incognitoModeProvider)) return;
     final historyGen = ++_historyGeneration;
     try {
       final store = _ref.read(searchHistoryStoreProvider);
@@ -223,13 +246,16 @@ class SearchNotifier extends StateNotifier<SearchState> {
     _debounceTimer?.cancel();
     _suggestionGeneration++;
     final generation = ++_searchGeneration;
+    final attempt = _recovery.begin();
+    if (!isRefresh) _resultGeneration++;
 
     final isNewQuery =
         state.submittedQuery.isNotEmpty &&
         clean.toLowerCase() != state.submittedQuery.toLowerCase();
     final effectiveFilter =
         filter ?? (isNewQuery ? const SearchFilter() : state.filter);
-    final shouldRecordHistory = recordHistory && !isRefresh;
+    final shouldRecordHistory =
+        recordHistory && !isRefresh && !_ref.read(incognitoModeProvider);
     final optimisticHistory = shouldRecordHistory
         ? <String>[clean, ...state.history.where((item) => item != clean)]
         : state.history;
@@ -256,6 +282,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
       final client = _ref.read(innertubeClientProvider);
       final results = await client.searchPage(clean, filter: effectiveFilter);
       if (!mounted || generation != _searchGeneration) return;
+      if (isRefresh) _recordResultChange(results);
       state = state.copyWith(
         page: results,
         isLoadingMore: false,
@@ -266,6 +293,19 @@ class SearchNotifier extends StateNotifier<SearchState> {
       );
     } catch (e) {
       if (!mounted || generation != _searchGeneration) return;
+      attempt.failed(
+        e,
+        () => performSearch(
+          clean,
+          filter: effectiveFilter,
+          isRefresh: isRefresh,
+          recordHistory: false,
+        ),
+        when: () =>
+            mounted &&
+            generation == _searchGeneration &&
+            !state.showSuggestions,
+      );
       state = state.copyWith(
         isLoadingMore: false,
         isLoading: false,
@@ -274,8 +314,6 @@ class SearchNotifier extends StateNotifier<SearchState> {
         error: e.toString(),
       );
     } finally {
-      // Preserve the completion contract for callers that await persistence,
-      // but publish results (including errors) without waiting for disk I/O.
       if (historyFuture != null) await historyFuture;
     }
   }
@@ -289,6 +327,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
       return;
     }
     final generation = _searchGeneration;
+    final attempt = _recovery.begin();
     state = state.copyWith(isLoadingMore: true, clearError: true);
     try {
       final next = await _ref
@@ -299,19 +338,37 @@ class SearchNotifier extends StateNotifier<SearchState> {
             continuation: token,
           );
       if (!mounted || generation != _searchGeneration) return;
-      state = state.copyWith(
-        page: state.page.append(next, (item) => item.key),
-        isLoadingMore: false,
-      );
+      final page = state.page.append(next, (item) => item.key);
+      _recordResultChange(page);
+      state = state.copyWith(page: page, isLoadingMore: false);
     } catch (e) {
       if (mounted && generation == _searchGeneration) {
+        attempt.failed(
+          e,
+          loadMore,
+          when: () =>
+              mounted &&
+              generation == _searchGeneration &&
+              !state.showSuggestions &&
+              state.continuationToken == token,
+        );
         state = state.copyWith(isLoadingMore: false, error: e.toString());
       }
     }
   }
 
+  void _recordResultChange(PagedResult<SearchResultItem> page) {
+    final previous = state.results;
+    if (previous.length != page.items.length ||
+        Iterable<int>.generate(
+          previous.length,
+        ).any((i) => previous[i].key != page.items[i].key)) {
+      _resultGeneration++;
+    }
+  }
+
   void Function() hide(SearchResultItem item) {
-    final generation = _searchGeneration;
+    final generation = _resultGeneration;
     final index = state.results.indexOf(item);
     void replace(List<SearchResultItem> items) {
       state = state.copyWith(
@@ -325,9 +382,9 @@ class SearchNotifier extends StateNotifier<SearchState> {
     replace([...state.results]..remove(item));
     return () {
       if (mounted &&
-          generation == _searchGeneration &&
+          generation == _resultGeneration &&
           index >= 0 &&
-          !state.results.contains(item)) {
+          !state.results.any((result) => result.key == item.key)) {
         replace(
           [...state.results]
             ..insert(index.clamp(0, state.results.length), item),
@@ -362,8 +419,6 @@ class SearchNotifier extends StateNotifier<SearchState> {
   }
 
   Future<void> applyFilter(SearchFilter filter) async {
-    // Taps can arrive before a chip rebuilds or disappears after Clear.
-    // Compare with the live selection, not the one in the last frame.
     if (!mounted ||
         state.showSuggestions ||
         state.filter.matchesFilter(filter)) {
@@ -401,6 +456,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
     _debounceTimer?.cancel();
     _suggestionGeneration++;
     _searchGeneration++;
+    _resultGeneration++;
     state = state.copyWith(
       query: '',
       submittedQuery: '',

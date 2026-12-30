@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude Keystore-encrypted auth prefs from cloud backup so restoring on a
+         new device or after an OS upgrade never triggers AEADBadTagException.
+         In-place APK updates keep all app-private files automatically. -->
+    <exclude domain="sharedpref" path="FlutterSecureStorage"/>
+    <exclude domain="sharedpref" path="FlutterSecureStorage.xml"/>
+</full-backup-content>

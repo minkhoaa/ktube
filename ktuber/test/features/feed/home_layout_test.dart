@@ -17,6 +17,7 @@ import 'package:ktuber/features/feed/presentation/feed_screen.dart';
 import 'package:ktuber/features/feed/presentation/widgets/video_card.dart';
 import 'package:ktuber/features/feed/providers/feed_provider.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 const _recorded = VideoItem(
   id: 'a',
@@ -111,8 +112,8 @@ void main() {
           matching: find.byType(AspectRatio),
         );
         final rect = tester.getRect(thumb);
-        expect(rect.left, 0);
-        expect(rect.size, Size(width, width * 9 / 16));
+        expect(rect.left, 12);
+        expect(rect.size, Size(width - 24, (width - 24) * 9 / 16));
         final metadata = find.byWidgetPredicate(
           (widget) =>
               widget is Text &&
@@ -127,7 +128,8 @@ void main() {
         final chip = tester.getSize(
           find.widgetWithText(InkWell, 'Tất cả').first,
         );
-        expect(chip.height, greaterThanOrEqualTo(44.0));
+        expect(chip.height, greaterThanOrEqualTo(48.0));
+        expect(chip.width, greaterThanOrEqualTo(48.0));
         expect(find.byTooltip('Tìm kiếm'), findsOneWidget);
         expect(find.byTooltip('Cài đặt'), findsOneWidget);
         expect(find.byTooltip('Thịnh hành'), findsOneWidget);
@@ -202,7 +204,7 @@ void main() {
       final client = _TopicClient();
       await tester.pumpWidget(_home(client: client));
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.more_vert).first);
+      await tester.tap(find.byIcon(KtuberIcons.moreVert).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Lưu vào danh sách phát'));
       await tester.pumpAndSettle();
@@ -217,7 +219,7 @@ void main() {
       expect(client.manifestCalls, isEmpty);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      await tester.tap(find.byIcon(Icons.more_vert).first);
+      await tester.tap(find.byIcon(KtuberIcons.moreVert).first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('Tải xuống'));
       await tester.pump();
@@ -280,7 +282,7 @@ void main() {
           ),
         ),
       );
-      await tester.tap(find.byIcon(Icons.more_vert));
+      await tester.tap(find.byIcon(KtuberIcons.moreVert));
       await tester.pumpAndSettle();
       expect(presses, 0);
       expect(find.text('Lưu vào danh sách phát'), findsOneWidget);

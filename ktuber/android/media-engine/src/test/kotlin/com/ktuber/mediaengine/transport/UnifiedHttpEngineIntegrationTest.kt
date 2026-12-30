@@ -39,7 +39,6 @@ class UnifiedHttpEngineIntegrationTest {
 
     @Test
     fun postJsonAndGzipGetWorkThroughUnifiedEngineAndCreateMedia3Factory() = runBlocking {
-        // Under Robolectric SDK 33 without GMS Dynamite, engine falls back cleanly to OkHttp H2.
         assertEquals(UnifiedHttpEngine.TRANSPORT_OKHTTP_H2, engine.activeTransport)
         assertNotNull(engine.getMedia3DataSourceFactory("KTuberTestUA/1.0"))
 
@@ -74,10 +73,8 @@ class UnifiedHttpEngineIntegrationTest {
         assertEquals("POST", recordedPost.method)
         assertEquals("""{"videoId":"0e3GPea1Tyg"}""", recordedPost.body.readUtf8())
         assertEquals("3", recordedPost.getHeader("X-YouTube-Client-Name"))
-        // OkHttp transparent gzip sends Accept-Encoding: gzip on the wire while still decoding transparently.
         assertEquals("gzip", recordedPost.getHeader("Accept-Encoding"))
 
-        // Verify GET + sw.js_data XSSI payload works too.
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)
@@ -87,7 +84,6 @@ class UnifiedHttpEngineIntegrationTest {
         assertEquals(200, getResult.statusCode)
         assertEquals(")]}'\n[[\"ok\"]]", String(getResult.bodyBytes, Charsets.UTF_8))
 
-        // Verify multi-token "gzip, br" still allows transparent OkHttp gzip decode and malformed Content-Type does not crash.
         server.enqueue(
             MockResponse()
                 .setResponseCode(200)

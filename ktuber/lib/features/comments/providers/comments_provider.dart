@@ -20,12 +20,12 @@ class ReplyPage extends PagedResult<CommentThread> {
 class CommentsState {
   final String? videoId;
   final List<CommentThread> comments;
-  final String? continuationToken,
+  final String? requestedToken,
       nextContinuationToken,
       topSortToken,
       newestSortToken,
       createCommentParams;
-  final bool isLoading, commentsDisabled;
+  final bool isLoading, commentsDisabled, requestedDisabled;
   final String? errorMessage;
   final CommentSort sort;
   final Map<String, ReplyPage> replies;
@@ -33,17 +33,23 @@ class CommentsState {
   const CommentsState({
     this.videoId,
     this.comments = const [],
-    this.continuationToken,
+    this.requestedToken,
     this.nextContinuationToken,
     this.topSortToken,
     this.newestSortToken,
     this.createCommentParams,
     this.isLoading = false,
     this.commentsDisabled = false,
+    this.requestedDisabled = false,
     this.errorMessage,
     this.sort = CommentSort.top,
     this.replies = const {},
   });
+
+  String? get continuationToken => requestedToken;
+
+  bool matchesRequest(String id, String? token, bool disabled) =>
+      videoId == id && requestedToken == token && requestedDisabled == disabled;
 
   bool canSeek(String? activeVideoId) =>
       videoId != null && videoId == activeVideoId;
@@ -56,12 +62,13 @@ class CommentsState {
   }) => CommentsState(
     videoId: videoId,
     comments: comments ?? this.comments,
-    continuationToken: continuationToken,
+    requestedToken: requestedToken,
     nextContinuationToken: nextContinuationToken,
     topSortToken: topSortToken,
     newestSortToken: newestSortToken,
     createCommentParams: createCommentParams,
     sort: sort,
+    requestedDisabled: requestedDisabled,
     commentsDisabled: commentsDisabled,
     isLoading: loading ?? isLoading,
     errorMessage: loading == true ? null : error ?? errorMessage,
@@ -88,13 +95,14 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
     ++_generation;
     state = CommentsState(
       videoId: videoId,
-      continuationToken: continuationToken,
+      requestedToken: continuationToken,
+      requestedDisabled: commentsDisabled,
       commentsDisabled: commentsDisabled,
     );
     if (!commentsDisabled &&
         continuationToken != null &&
         continuationToken.isNotEmpty) {
-      await _fetch(continuationToken);
+      await _fetchCommentsPage(continuationToken);
     }
   }
 
@@ -107,22 +115,23 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
     ++_generation;
     state = CommentsState(
       videoId: state.videoId,
-      continuationToken: state.continuationToken,
+      requestedToken: state.requestedToken,
+      requestedDisabled: state.requestedDisabled,
       sort: sort,
       topSortToken: state.topSortToken,
       newestSortToken: state.newestSortToken,
       createCommentParams: state.createCommentParams,
     );
-    await _fetch(token);
+    await _fetchCommentsPage(token);
   }
 
   Future<void> loadMore() async {
     if (state.isLoading || state.commentsDisabled) return;
     final token = state.nextContinuationToken;
     if (token != null) {
-      await _fetch(token);
+      await _fetchCommentsPage(token);
     } else if (state.errorMessage != null) {
-      await _fetch(
+      await _fetchCommentsPage(
         (state.sort == CommentSort.newest
                 ? state.newestSortToken
                 : state.topSortToken) ??
@@ -131,7 +140,7 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
     }
   }
 
-  Future<void> _fetch(String token) async {
+  Future<void> _fetchCommentsPage(String token) async {
     final generation = _generation;
     state = state.update(loading: true);
     try {
@@ -141,9 +150,10 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
       final next = page.nextContinuationToken;
       state = CommentsState(
         videoId: state.videoId,
-        continuationToken: state.continuationToken,
+        requestedToken: state.requestedToken,
         sort: state.sort,
         replies: state.replies,
+        requestedDisabled: state.requestedDisabled,
         commentsDisabled: page.commentsDisabled,
         comments: [
           ...state.comments,
@@ -168,16 +178,16 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
     }
   }
 
-  CommentThread _thread(String id) =>
+  CommentThread _findCommentThread(String id) =>
       state.comments.firstWhere((c) => c.commentId == id);
-  void _putReplies(String id, ReplyPage page) {
+  void _setRepliesForThread(String id, ReplyPage page) {
     state = state.update(replies: {...state.replies, id: page});
   }
 
   Future<void> loadReplies(String id) async {
     if (state.replies.containsKey(id)) return;
-    final token = _thread(id).nextRepliesContinuationToken;
-    _putReplies(id, ReplyPage(continuationToken: token));
+    final token = _findCommentThread(id).nextRepliesContinuationToken;
+    _setRepliesForThread(id, ReplyPage(continuationToken: token));
     await loadMoreReplies(id);
   }
 
@@ -186,7 +196,7 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
     final token = current?.continuationToken;
     if (current == null || current.loading || token == null) return;
     final generation = _generation;
-    _putReplies(
+    _setRepliesForThread(
       id,
       ReplyPage(items: current.items, continuationToken: token, loading: true),
     );
@@ -200,7 +210,7 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
         ),
         (c) => c.commentId,
       );
-      _putReplies(
+      _setRepliesForThread(
         id,
         ReplyPage(
           items: merged.items,
@@ -209,7 +219,7 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
       );
     } catch (_) {
       if (mounted && generation == _generation) {
-        _putReplies(
+        _setRepliesForThread(
           id,
           ReplyPage(
             items: state.replies[id]!.items,
@@ -233,7 +243,8 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
     if (!loggedIn) return signIn;
     final params = threadId == null
         ? state.createCommentParams
-        : target?.createReplyParams ?? _thread(threadId).createReplyParams;
+        : target?.createReplyParams ??
+              _findCommentThread(threadId).createReplyParams;
     if (params == null || text.trim().isEmpty) return rejected;
     final generation = _generation;
     try {
@@ -252,7 +263,7 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
         state = state.update(comments: [...result.threads, ...state.comments]);
       } else {
         final replies = state.replies[threadId] ?? const ReplyPage();
-        _putReplies(
+        _setRepliesForThread(
           threadId,
           ReplyPage(
             items: [...result.threads, ...replies.items],
@@ -300,7 +311,7 @@ class CommentsNotifier extends StateNotifier<CommentsState> {
         state = state.update(comments: update(state.comments));
       } else {
         final page = state.replies[threadId]!;
-        _putReplies(
+        _setRepliesForThread(
           threadId,
           ReplyPage(
             items: update(page.items),

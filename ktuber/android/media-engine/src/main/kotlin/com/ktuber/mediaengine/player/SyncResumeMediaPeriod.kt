@@ -9,16 +9,29 @@ import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.SampleStream
 import androidx.media3.exoplayer.trackselection.ExoTrackSelection
 
-/**
- * Media3 1.5.1 passes an initial seek straight to track selection. Apply the sync seek
- * to the prepared period before samples reach the decoder. DASH byte-range indexes
- * and HLS variant playlists may become available only after initial track selection.
- */
 @OptIn(UnstableApi::class)
-internal class SyncResumeMediaPeriod(val child: MediaPeriod) : MediaPeriod by child {
+internal class SyncResumeMediaPeriod(
+    val child: MediaPeriod,
+    private val onSyncCorrection: ((requestedPositionUs: Long, correctedPositionUs: Long, rewindDistanceUs: Long) -> Unit)? = null,
+) : MediaPeriod by child {
     private var initialSelection = true
     private var pendingPositionUs = C.TIME_UNSET
     private var discontinuityUs = C.TIME_UNSET
+
+    @Volatile
+    var lastRewindDistanceUs: Long = 0L
+        private set
+
+    val lastRewindDistanceMs: Long
+        get() = lastRewindDistanceUs / 1_000L
+
+    @Volatile
+    var correctionCount: Int = 0
+        private set
+
+    @Volatile
+    var pendingCorrectionCancelledBySeek: Boolean = false
+        private set
 
     override fun prepare(callback: MediaPeriod.Callback, positionUs: Long) {
         child.prepare(object : MediaPeriod.Callback {
@@ -36,6 +49,9 @@ internal class SyncResumeMediaPeriod(val child: MediaPeriod) : MediaPeriod by ch
         positionUs: Long,
     ): Long {
         val startUs = if (initialSelection) previousSync(positionUs) else positionUs
+        if (initialSelection && startUs != positionUs) {
+            recordCorrection(positionUs, startUs)
+        }
         val selectedUs = child.selectTracks(selections, mayRetainStreamFlags, streams, streamResetFlags, startUs)
         if (initialSelection && startUs == positionUs && selectedUs > 0L) {
             pendingPositionUs = selectedUs
@@ -62,6 +78,10 @@ internal class SyncResumeMediaPeriod(val child: MediaPeriod) : MediaPeriod by ch
     }
 
     override fun seekToUs(positionUs: Long): Long {
+        if (pendingPositionUs != C.TIME_UNSET || discontinuityUs != C.TIME_UNSET) {
+            pendingCorrectionCancelledBySeek = true
+        }
+        initialSelection = false
         pendingPositionUs = C.TIME_UNSET
         discontinuityUs = C.TIME_UNSET
         return child.seekToUs(positionUs)
@@ -73,6 +93,7 @@ internal class SyncResumeMediaPeriod(val child: MediaPeriod) : MediaPeriod by ch
         val syncUs = previousSync(positionUs)
         if (syncUs != positionUs) {
             pendingPositionUs = C.TIME_UNSET
+            recordCorrection(positionUs, syncUs)
             discontinuityUs = child.seekToUs(syncUs)
         } else {
             val bufferedUs = child.bufferedPositionUs
@@ -82,9 +103,22 @@ internal class SyncResumeMediaPeriod(val child: MediaPeriod) : MediaPeriod by ch
         }
     }
 
+    private fun recordCorrection(requestedPositionUs: Long, correctedPositionUs: Long) {
+        val rewindUs = (requestedPositionUs - correctedPositionUs).coerceIn(0L, MAX_RESUME_REWIND_US)
+        lastRewindDistanceUs = rewindUs
+        correctionCount++
+        onSyncCorrection?.invoke(requestedPositionUs, correctedPositionUs, rewindUs)
+    }
+
     private fun previousSync(positionUs: Long): Long {
         if (positionUs <= 0L) return positionUs
+        val earliest = (positionUs - MAX_RESUME_REWIND_US).coerceAtLeast(0L)
         return child.getAdjustedSeekPositionUs(positionUs, SeekParameters.PREVIOUS_SYNC)
-            .takeIf { it in 0L..positionUs } ?: positionUs
+            .takeIf { it in earliest..positionUs } ?: positionUs
+    }
+
+    companion object {
+        const val MAX_REWIND_MS = 2_000L
+        const val MAX_RESUME_REWIND_US = MAX_REWIND_MS * 1_000L
     }
 }

@@ -134,7 +134,6 @@ object AdaptiveMediaMuxer {
             throw IOException("Media track contains no samples")
         }
         val startOffsetUs = minOf(0L, video.sampleTime, audio.sampleTime)
-        // Interleave the two sources while preserving each extractor's sample order.
         while (video.sampleTrackIndex >= 0 || audio.sampleTrackIndex >= 0) {
             val useVideo = audio.sampleTrackIndex < 0 ||
                 video.sampleTrackIndex >= 0 && video.sampleTime <= audio.sampleTime

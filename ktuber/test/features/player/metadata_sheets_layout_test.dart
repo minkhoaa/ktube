@@ -9,6 +9,7 @@ import 'package:ktuber/features/player/presentation/widgets/player_more_options_
 import 'package:ktuber/features/player/presentation/widgets/quality_selector_sheet.dart';
 import 'package:ktuber/features/player/presentation/widgets/related_videos_list.dart';
 import 'package:ktuber/features/player/presentation/widgets/video_metadata_section.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 void main() {
   Future<void> show(
@@ -132,7 +133,7 @@ void main() {
         ),
       );
       expect(
-        tester.getCenter(find.byIcon(Icons.check_rounded)).dx,
+        tester.getCenter(find.byIcon(KtuberIcons.check)).dx,
         lessThan(tester.getTopLeft(find.text('720p60')).dx),
       );
       expect(find.text('HD'), findsOneWidget);
@@ -195,7 +196,7 @@ void main() {
         onVideoPointerDown: (_) => prefetch++,
       ),
     );
-    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.tap(find.byIcon(KtuberIcons.moreVert));
     await tester.pumpAndSettle();
     expect(find.text('Sao chép liên kết'), findsOneWidget);
     expect(prefetch, 0);
@@ -231,7 +232,7 @@ void main() {
       await show(tester, bar(null), width: 360);
       final like = find
           .ancestor(
-            of: find.byIcon(Icons.thumb_up_outlined),
+            of: find.byIcon(KtuberIcons.like),
             matching: find.byType(InkWell),
           )
           .first;

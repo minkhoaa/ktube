@@ -9,6 +9,14 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.test.core.app.ApplicationProvider
+import com.ktuber.mediaengine.transport.HttpResult
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.Continuation
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeout
+import org.mockito.kotlin.any as anyArg
+import org.mockito.kotlin.whenever
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -79,7 +87,6 @@ class PoTokenRedTeamFixesTest {
             val tornDown = AtomicBoolean(false)
 
             val mockWebView = mock(WebView::class.java)
-            // Even if stopLoading / onPause throw on a dead renderer, destroy() MUST still execute!
             doThrow(RuntimeException("dead renderer")).`when`(mockWebView).onPause()
 
             val mockLmkDetail = mock(RenderProcessGoneDetail::class.java)
@@ -98,7 +105,6 @@ class PoTokenRedTeamFixesTest {
                 },
             )
 
-            // Simulate Android 14-16 LMKD killing hidden WebView render process.
             val handled = client.onRenderProcessGone(mockWebView, mockLmkDetail)
 
             assertTrue("onRenderProcessGone MUST return true to prevent app crash", handled)
@@ -109,7 +115,6 @@ class PoTokenRedTeamFixesTest {
             assertNull(runBlocking { tokenDeferred.await() })
             verify(mockWebView, times(1)).destroy()
 
-            // Verify renderer crash (didCrash == true) and null view/detail also return true cleanly.
             val crashDetail = mock(RenderProcessGoneDetail::class.java)
             `when`(crashDetail.didCrash()).thenReturn(true)
             assertTrue(client.onRenderProcessGone(null, crashDetail))
@@ -147,13 +152,11 @@ class PoTokenRedTeamFixesTest {
 
         val provider = PoTokenProvider(trackingContext, httpEngine)
         try {
-            // Immediately after constructor, SharedPreferences MUST NOT have been touched on the caller (Main) thread.
             assertFalse(
                 "PoTokenProvider constructor must NOT call getSharedPreferences on caller/Main thread",
                 prefsCallerThreads.contains(callerThread),
             )
 
-            // Wait for background Dispatchers.IO restore to complete.
             provider.awaitPrefsRestoredForTest()
 
             assertTrue("Expected SharedPreferences to be loaded on Dispatchers.IO", prefsCallerThreads.isNotEmpty())
@@ -197,8 +200,6 @@ class PoTokenRedTeamFixesTest {
         try {
             mutexLocked.await()
 
-            // Even while visitorDataMutex is locked (simulating warmUpAsync blocked on slow /sw.js_data),
-            // getCachedVisitorDataNonBlocking() MUST return immediately in 0ms!
             val startMs = System.nanoTime() / 1_000_000L
             val initial = provider.getCachedVisitorDataNonBlocking()
             val elapsedMs = (System.nanoTime() / 1_000_000L) - startMs
@@ -206,7 +207,6 @@ class PoTokenRedTeamFixesTest {
             assertNull(initial)
             assertTrue("getCachedVisitorDataNonBlocking blocked for ${elapsedMs}ms", elapsedMs < 100L)
 
-            // Release the mutex -> background load triggered above completes and populates RAM.
             releaseMutex.complete(Unit)
             holderJob.join()
 
@@ -324,7 +324,6 @@ class PoTokenRedTeamFixesTest {
                 )
             }
 
-            // Wait for mintTokenInEphemeralWebView to post WebView setup onto Main Looper, then drain it.
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
             while (loadStarted.count > 0 && System.nanoTime() < deadline) {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -338,7 +337,6 @@ class PoTokenRedTeamFixesTest {
             val lmkDetail = mock(RenderProcessGoneDetail::class.java)
             `when`(lmkDetail.didCrash()).thenReturn(false)
 
-            // Trigger real onRenderProcessGone installed by mintTokenInEphemeralWebView!
             val startMs = System.nanoTime() / 1_000_000L
             val handled = realClient!!.onRenderProcessGone(mockWebView, lmkDetail)
             assertTrue("onRenderProcessGone MUST return true", handled)
@@ -348,7 +346,6 @@ class PoTokenRedTeamFixesTest {
             assertNull("LMK eviction must abort minting cleanly with null", outcome)
             assertTrue("mintTokenInEphemeralWebView must unblock immediately (took ${elapsedMs}ms)", elapsedMs < 1_000L)
 
-            // Drain any remaining Main Looper teardown posts (e.g. from finally / release).
             provider.destroyWebViewSafely(mockWebView, skipLoadBlank = false)
             provider.release()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -357,7 +354,6 @@ class PoTokenRedTeamFixesTest {
             verify(mockWebView, times(1)).destroy()
             verify(mockWebView, never()).loadUrl(anyString())
 
-            // Even if onRenderProcessTerminated callback throws unexpectedly, onRenderProcessGone MUST still return true.
             val throwingClient = provider.createBotGuardWebViewClient(
                 onMainFrameError = {},
                 onRenderProcessTerminated = { throw IllegalStateException("callback boom") },
@@ -375,7 +371,6 @@ class PoTokenRedTeamFixesTest {
     fun visitorDataSingleFlightCoalescesFailedRequestsAndSurvivesCallerTimeout() = runBlocking {
         val base = ApplicationProvider.getApplicationContext<Context>()
 
-        // Part 1: Failed /sw.js_data coalesces across non-blocking + concurrent getOrFetch calls (1 HTTP request only).
         val failProvider = PoTokenProvider(base, httpEngine)
         try {
             failProvider.awaitPrefsRestoredForTest()
@@ -394,7 +389,6 @@ class PoTokenRedTeamFixesTest {
             failProvider.release()
         }
 
-        // Part 2: Caller timeout (120ms) does NOT cancel underlying single-flight fetch (350ms); RAM gets populated!
         val timeoutProvider = PoTokenProvider(base, httpEngine)
         try {
             timeoutProvider.awaitPrefsRestoredForTest()
@@ -412,7 +406,6 @@ class PoTokenRedTeamFixesTest {
             }
             assertNull("Caller should time out at 120ms", timedOut)
 
-            // Underlying single-flight on provider scope continues and populates RAM for subsequent videos.
             val populated = withTimeoutOrNull(2_000L) {
                 while (true) {
                     timeoutProvider.getCachedVisitorDataNonBlocking()?.let { return@withTimeoutOrNull it }
@@ -423,6 +416,128 @@ class PoTokenRedTeamFixesTest {
             assertEquals(2, server.requestCount)
         } finally {
             timeoutProvider.release()
+        }
+    }
+
+    private fun PoTokenProvider.deadline(field: String): AtomicLong =
+        javaClass.getDeclaredField(field).apply { isAccessible = true }.get(this) as AtomicLong
+
+    @Test
+    fun staleChallengeFailureCannotRestoreBackoffAndNewFailuresStillEscalate() = runBlocking {
+        val transport = mock(UnifiedHttpEngine::class.java)
+        val started = CompletableDeferred<Job>()
+        val resume = CountDownLatch(1)
+        whenever(transport.postJson(anyArg(), anyArg(), anyArg(), anyArg())).thenAnswer {
+            val caller = it.rawArguments.last() as Continuation<*>
+            started.complete(caller.context.job)
+            resume.await(5, TimeUnit.SECONDS)
+            HttpResult(500, byteArrayOf(), "h2", 1)
+        }
+        val provider = PoTokenProvider(ApplicationProvider.getApplicationContext(), transport)
+        try {
+            provider.awaitPrefsRestoredForTest()
+            provider.seedVisitorDataForTest("old")
+            provider.warmUpAsync()
+            val old = withTimeout(3_000) { started.await() }
+            provider.resetPlaybackIdentityContext()
+            resume.countDown()
+            withTimeout(3_000) { old.join() }
+            val deadline = provider.deadline("nextAllowedRetryAtMs")
+            assertEquals(0L, deadline.get())
+            assertFalse(provider.credentialState == CredentialState.FAILED)
+
+            provider.seedVisitorDataForTest("new")
+            for (wait in listOf(30_000L, 120_000L, 600_000L)) {
+                deadline.set(0)
+                val before = System.currentTimeMillis()
+                provider.warmUpAsync()
+                withTimeout(3_000) {
+                    while (provider.credentialState != CredentialState.FAILED) delay(5)
+                }
+                assertTrue(deadline.get() in (before + wait)..(System.currentTimeMillis() + wait))
+            }
+        } finally {
+            resume.countDown()
+            provider.release()
+        }
+    }
+
+    @Test
+    fun staleBackgroundVisitorFailureCannotBlockNextIdentity() = runBlocking {
+        val transport = mock(UnifiedHttpEngine::class.java)
+        val started = CompletableDeferred<Job>()
+        val resume = CountDownLatch(1)
+        whenever(transport.get(anyArg(), anyArg())).thenAnswer {
+            val caller = it.rawArguments.last() as Continuation<*>
+            started.complete(caller.context.job)
+            resume.await(5, TimeUnit.SECONDS)
+            HttpResult(500, byteArrayOf(), "h2", 1)
+        }
+        val provider = PoTokenProvider(ApplicationProvider.getApplicationContext(), transport)
+        try {
+            provider.awaitPrefsRestoredForTest()
+            assertNull(provider.getCachedVisitorDataNonBlocking())
+            val old = withTimeout(3_000) { started.await() }
+            provider.resetPlaybackIdentityContext()
+            resume.countDown()
+            withTimeout(3_000) { old.join() }
+            assertEquals(0L, provider.deadline("nextVisitorDataBgRetryAtMs").get())
+        } finally {
+            resume.countDown()
+            provider.release()
+        }
+    }
+
+    @Test
+    fun resetRejectsLateMintEvenWhenVisitorValueIsReused() = runBlocking {
+        val provider = PoTokenProvider(ApplicationProvider.getApplicationContext(), httpEngine)
+        try {
+            provider.awaitPrefsRestoredForTest()
+            provider.seedVisitorDataForTest("same")
+            val generation = provider.deadline("identityGeneration").get()
+            val token = "A".repeat(128)
+            provider.resetPlaybackIdentityContext()
+            provider.seedVisitorDataForTest("same")
+            assertNull(provider.installMintedToken(generation, "same", token, System.currentTimeMillis(), 600_000))
+            assertNull(provider.getCachedToken())
+        } finally {
+            provider.release()
+        }
+    }
+
+    @Test
+    fun routineVisitorDataRotationDoesNotFireOnIdentityChangedOrDropWarmUp() = runBlocking {
+        val base = ApplicationProvider.getApplicationContext<Context>()
+        val provider = PoTokenProvider(base, httpEngine)
+        val identityChangedCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        provider.onIdentityChanged = { identityChangedCalls.incrementAndGet() }
+
+        try {
+            provider.awaitPrefsRestoredForTest()
+            val oldVd = "CgtPTERfVklTSVRPUl9EQVRBMTIzNDU2Nzg5MA%3D%3D"
+            val newVd = "CgtORVdfVklTSVRPUl9EQVRBMTIzNDU2Nzg5MA%3D%3D"
+            provider.seedVisitorDataForTest(oldVd, fetchedAtMs = System.currentTimeMillis() - 13L * 3600_000L)
+            identityChangedCalls.set(0)
+
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setBody(")]}'\n[[\"yt\",null,[[[\"v\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"12\",\"$newVd\"]]]]]"),
+            )
+            val swUrl = server.url("/sw_rotate").toString()
+            provider.swJsDataUrl = swUrl
+            val fetched = provider.getOrFetchVisitorData()
+            assertEquals(newVd, fetched)
+            assertEquals(
+                "Routine 12h visitorData refresh must NOT invoke onIdentityChanged (NET-B13)",
+                0,
+                identityChangedCalls.get(),
+            )
+
+            provider.resetPlaybackIdentityContext()
+            assertEquals(1, identityChangedCalls.get())
+        } finally {
+            provider.release()
         }
     }
 }

@@ -16,6 +16,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.ktuber.mediaengine.extractor.MiniJson
+import com.ktuber.mediaengine.transport.TransportRequestPolicy
 import com.ktuber.mediaengine.transport.UnifiedHttpEngine
 import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,16 +35,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * Background GVS `poToken` & `visitorData` provider:
- * - Zero latency (0 ms) on video playback critical path via non-blocking `getCachedToken()`.
- * - Caches `visitorData` from `/sw.js_data` (12h TTL) and `PoTokenBundle` (up to 6h TTL) in memory + SharedPreferences.
- * - Uses Google's WAA BotGuard flow (`Create` -> ephemeral hidden WebView VM snapshot ->
- *   Kotlin `UnifiedHttpEngine` `GenerateIT` over HTTP/3 QUIC -> WebView `WebPoMinter(integrityToken)(visitorData)`),
- *   with `/youtubei/v1/att/get` fallback, and destroys the `WebView` immediately in `finally`
- *   so it never retains 30-40 MB RAM.
- * - Fully resilient: offline/WebView errors never crash or block playback.
- */
 class PoTokenProvider(
     context: Context,
     private val httpEngine: UnifiedHttpEngine,
@@ -56,6 +47,18 @@ class PoTokenProvider(
 
     private val released = AtomicBoolean(false)
     private val warmingUp = AtomicBoolean(false)
+    private val deferredWarmup = AtomicBoolean(false)
+    private val identityLock = Any()
+    private val identityGeneration = AtomicLong()
+    private var lastResetGeneration = 0L
+    @Volatile internal var onIdentityChanged: (() -> Unit)? = null
+
+    val credentialState: CredentialState get() = when {
+        released.get() -> CredentialState.UNAVAILABLE
+        warmingUp.get() -> CredentialState.REFRESHING
+        consecutiveFailures.get() > 0 && cache.getValidToken() == null -> CredentialState.FAILED
+        else -> cache.state()
+    }
     private val consecutiveFailures = AtomicInteger(0)
     private val nextAllowedRetryAtMs = AtomicLong(0L)
     private val nextVisitorDataBgRetryAtMs = AtomicLong(0L)
@@ -77,46 +80,55 @@ class PoTokenProvider(
     private class PlaybackStarting : CancellationException()
 
     init {
-        // Offload SharedPreferences disk read to Dispatchers.IO so constructor never blocks Main Thread.
-        triggerPrefsRestoreAsync()
+        triggerSharedPreferencesRestoreAsync()
     }
 
-    /**
-     * Launches lazy background BotGuard/BgUtils minting via an ephemeral hidden WebView.
-     * Safe to call right after cold start; never blocks caller and immediately destroys the WebView.
-     */
     fun warmUpAsync() {
-        if (released.get() || isPlaybackStarting()) return
+        if (released.get()) return
+        if (isPlaybackStarting()) {
+            deferredWarmup.set(true)
+            if (isPlaybackStarting()) return
+        }
+        deferredWarmup.set(false)
+        val startGeneration = identityGeneration.get()
         val now = System.currentTimeMillis()
         if (now < nextAllowedRetryAtMs.get()) return
         if (!warmingUp.compareAndSet(false, true)) return
 
         scope.launch {
             var deferredForPlayback = false
+            var generation = startGeneration
             try {
-                awaitPrefsRestored()
-                if (released.get()) return@launch
+                awaitSharedPreferencesRestored()
+                if (released.get() || generation != identityGeneration.get()) return@launch
                 if (!cache.needsTokenRefresh()) return@launch
 
-                val visitorData = getOrFetchVisitorData()
+                val visitorData = resolveVisitorData(startGeneration)
                 if (visitorData.isBlank() || released.get()) {
-                    recordFailureBackoff("empty visitorData")
+                    recordFailureBackoff(generation, "empty visitorData")
                     return@launch
+                }
+                generation = synchronized(identityLock) {
+                    if (released.get() || startGeneration < lastResetGeneration ||
+                        cache.getStaleVisitorDataOrNull() != visitorData) return@launch
+                    identityGeneration.get()
                 }
 
                 val challenge = fetchChallengeWithFallback(visitorData)
                 if (challenge == null || released.get()) {
-                    recordFailureBackoff("challenge unavailable")
+                    recordFailureBackoff(generation, "challenge unavailable")
                     return@launch
                 }
 
+                if (generation != identityGeneration.get()) return@launch
                 val interpreterScript = challenge.interpreterScript
                     ?: challenge.interpreterUrl?.let { fetchInterpreterScript(it) }
                 if (interpreterScript.isNullOrBlank() || released.get()) {
-                    recordFailureBackoff("interpreter script unavailable")
+                    recordFailureBackoff(generation, "interpreter script unavailable")
                     return@launch
                 }
 
+                if (generation != identityGeneration.get()) return@launch
                 val mintOutcome = mintTokenInEphemeralWebView(
                     visitorData = visitorData,
                     challenge = challenge,
@@ -126,86 +138,95 @@ class PoTokenProvider(
                 val mintedToken = mintOutcome?.poToken
                 if (BotGuardChallengeParser.isPlausiblePoToken(mintedToken) && mintedToken != null) {
                     val nowMs = System.currentTimeMillis()
-                    val effectiveTtlMs = mintOutcome.estimatedTtlSecs
-                        ?.takeIf { it > 0L }
-                        ?.let { secs ->
-                            (secs * 1_000L).coerceIn(
-                                PoTokenCache.MIN_PO_TOKEN_TTL_MS,
-                                PoTokenCache.DEFAULT_PO_TOKEN_TTL_MS,
-                            )
-                        }
-                        ?: PoTokenCache.DEFAULT_PO_TOKEN_TTL_MS
-                    val bundle = cache.putToken(
-                        visitorData = visitorData,
-                        poToken = mintedToken.trim(),
-                        source = SOURCE_WEBVIEW_BOTGUARD,
-                        fetchedAtMs = nowMs,
-                        expiresAtMs = nowMs + effectiveTtlMs,
-                    )
-                    persistBundle(bundle)
-                    consecutiveFailures.set(0)
-                    nextAllowedRetryAtMs.set(0L)
+                    val effectiveTtlMs = PoTokenCache.usableLifetimeMs(mintOutcome.estimatedTtlSecs)
+                    val bundle = installMintedToken(generation, visitorData, mintedToken, nowMs, effectiveTtlMs)
+                        ?: return@launch
+                    persistBundle(bundle, generation)
                     Log.i(TAG, "Minted GVS poToken successfully (len=${bundle.poToken.length}, ttlSec=${effectiveTtlMs / 1000})")
                 } else {
-                    recordFailureBackoff("WebView BotGuard returned no valid poToken")
+                    recordFailureBackoff(generation, "WebView BotGuard returned no valid poToken")
                 }
             } catch (_: PlaybackStarting) {
                 deferredForPlayback = true
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                recordFailureBackoff("warmUpAsync error: ${t.message}")
+                recordFailureBackoff(generation, "warmUpAsync error: ${t.javaClass.simpleName}")
             } finally {
                 warmingUp.set(false)
-                // Frame 0 may have arrived while the aborted warmup was still unwinding.
-                if (deferredForPlayback) refreshIfNeededAsync()
+                if (deferredForPlayback && generation == identityGeneration.get()) refreshIfNeededAsync()
             }
         }
     }
 
-    /**
-     * Non-blocking (0 ms) lock-free read for the playback critical path.
-     */
     fun getCachedToken(): PoTokenBundle? = cache.getValidToken()
 
-    /**
-     * Non-blocking (0 ms) lock-free RAM read for `visitorData` on the playback critical path
-     * (e.g. cold-start WATCH). Never acquires [visitorDataMutex] and never performs disk I/O
-     * on the caller's thread; triggers asynchronous loading from SharedPreferences / network
-     * on [Dispatchers.IO] when missing or stale.
-     */
     fun getCachedVisitorDataNonBlocking(): String? {
-        cache.getValidToken()?.visitorData?.takeIf { it.isNotBlank() }?.let { return it }
         cache.getFreshVisitorData()?.let { return it }
         if (!released.get()) {
             triggerVisitorDataBackgroundLoad()
         }
-        return cache.getStaleVisitorDataOrNull()
+        return null
     }
 
-    /**
-     * Fetches fresh `visitorData` from `https://www.youtube.com/sw.js_data` (cached 12h in memory & prefs).
-     * Never throws on offline/parse error; degrades gracefully to stale cache or empty string.
-     */
-    suspend fun getOrFetchVisitorData(): String {
+    suspend fun getOrFetchVisitorData(): String = resolveVisitorData(identityGeneration.get())
+
+    private suspend fun resolveVisitorData(generation: Long): String {
         cache.getFreshVisitorData()?.let { return it }
         if (released.get()) return cache.getStaleVisitorDataOrNull().orEmpty()
 
-        awaitPrefsRestored()
+        awaitSharedPreferencesRestored()
         cache.getFreshVisitorData()?.let { return it }
         if (released.get()) return cache.getStaleVisitorDataOrNull().orEmpty()
 
-        val deferred = startOrJoinVisitorDataFlight(respectBackoff = false)
+        val deferred = startOrJoinVisitorDataFlight(generation, respectBackoff = false)
         val fetched = deferred?.await()
         return fetched?.takeIf { it.isNotBlank() }
             ?: cache.getFreshVisitorData()
             ?: cache.getStaleVisitorDataOrNull().orEmpty()
     }
 
+    internal suspend fun getFreshPlaybackVisitorData(): String? {
+        getOrFetchVisitorData()
+        return cache.getFreshVisitorData()
+    }
+
     fun refreshIfNeededAsync() {
         if (released.get()) return
         if (cache.needsTokenRefresh()) {
             warmUpAsync()
+        }
+    }
+
+    fun resumeDeferredWarmup() {
+        if (deferredWarmup.compareAndSet(true, false)) refreshIfNeededAsync()
+    }
+
+    fun resetPlaybackIdentityContext() {
+        synchronized(identityLock) {
+            lastResetGeneration = identityGeneration.incrementAndGet()
+            deferredWarmup.set(false)
+            cache.clear()
+            consecutiveFailures.set(0)
+            nextAllowedRetryAtMs.set(0L)
+            nextVisitorDataBgRetryAtMs.set(0L)
+            synchronized(visitorDataFlightLock) {
+                inFlightVisitorData?.complete(null)
+                inFlightVisitorData = null
+            }
+            onIdentityChanged?.invoke()
+            getOrOpenSharedPreferencesOnIo()?.edit()?.clear()?.apply()
+        }
+    }
+
+    private fun updateVisitor(value: String, at: Long, isRoutineRefresh: Boolean = false) = synchronized(identityLock) {
+        val old = cache.getStaleVisitorDataOrNull() ?: cache.getValidToken()?.visitorData
+        cache.putVisitorData(value, at)
+        if (old != null && old != value) {
+            identityGeneration.incrementAndGet()
+            if (!isRoutineRefresh) {
+                onIdentityChanged?.invoke()
+            }
         }
     }
 
@@ -226,7 +247,7 @@ class PoTokenProvider(
         fetchedAtMs: Long = System.currentTimeMillis(),
         expiresAtMs: Long = fetchedAtMs + PoTokenCache.DEFAULT_PO_TOKEN_TTL_MS,
     ) {
-        cache.putVisitorData(visitorData, fetchedAtMs)
+        updateVisitor(visitorData, fetchedAtMs)
         cache.putToken(
             visitorData = visitorData,
             poToken = poToken,
@@ -240,11 +261,11 @@ class PoTokenProvider(
         visitorData: String,
         fetchedAtMs: Long = System.currentTimeMillis(),
     ) {
-        cache.putVisitorData(visitorData, fetchedAtMs)
+        updateVisitor(visitorData, fetchedAtMs)
     }
 
     internal suspend fun awaitPrefsRestoredForTest() {
-        awaitPrefsRestored()
+        awaitSharedPreferencesRestored()
     }
 
     internal suspend fun holdVisitorDataMutexForTest(block: suspend () -> Unit) {
@@ -253,7 +274,10 @@ class PoTokenProvider(
         }
     }
 
-    internal suspend fun fetchVisitorDataFromUrl(swJsDataUrl: String): String? {
+    internal suspend fun fetchVisitorDataFromUrl(
+        swJsDataUrl: String,
+        generation: Long = identityGeneration.get(),
+    ): String? {
         try {
             val res = httpEngine.get(
                 url = swJsDataUrl,
@@ -269,8 +293,13 @@ class PoTokenProvider(
                 )
                 if (!parsed.isNullOrBlank()) {
                     val now = System.currentTimeMillis()
-                    cache.putVisitorData(parsed, now)
-                    persistVisitorData(parsed, now)
+                    val updated = synchronized(identityLock) {
+                        if (generation != identityGeneration.get()) return null
+                        updateVisitor(parsed, now, isRoutineRefresh = true)
+                        nextVisitorDataBgRetryAtMs.set(0L)
+                        identityGeneration.get()
+                    }
+                    persistVisitorData(parsed, now, updated)
                     return parsed
                 }
             }
@@ -293,6 +322,7 @@ class PoTokenProvider(
                     url = url,
                     headers = waaRpcHeaders(),
                     body = body,
+                    policy = TransportRequestPolicy.READ_ONLY_RPC,
                 )
                 if (res.statusCode !in 200..299 || res.bodyBytes.isEmpty()) {
                     continue
@@ -325,6 +355,7 @@ class PoTokenProvider(
                     url = url,
                     headers = waaRpcHeaders(),
                     body = body,
+                    policy = TransportRequestPolicy.READ_ONLY_RPC,
                 )
                 if (res.statusCode !in 200..299 || res.bodyBytes.isEmpty()) {
                     continue
@@ -345,9 +376,7 @@ class PoTokenProvider(
     }
 
     private suspend fun fetchChallengeWithFallback(visitorData: String): BotGuardChallenge? {
-        // Primary: YouTube/Google WAA Create (returns inline interpreter JS in 1 HTTP/3 call!).
         fetchWaaChallengeFromUrls()?.let { return it }
-        // Secondary fallback: InnerTube /youtubei/v1/att/get.
         return fetchAttGetChallenge(visitorData)
     }
 
@@ -380,6 +409,7 @@ class PoTokenProvider(
                     "Accept-Encoding" to "gzip",
                 ),
                 body = payload,
+                policy = TransportRequestPolicy.READ_ONLY_RPC,
             )
             if (res.statusCode !in 200..299 || res.bodyBytes.isEmpty()) {
                 return null
@@ -476,7 +506,6 @@ class PoTokenProvider(
                         return@post
                     }
 
-                    // Attach WebViewClient immediately before loading so early LMK renderer kills are caught.
                     webView.webViewClient = createBotGuardWebViewClient(
                         onMainFrameError = {
                             completeSnapshot(null)
@@ -545,7 +574,6 @@ class PoTokenProvider(
                 }
             }
 
-            // Step 1: Await BotGuard VM snapshot produced locally in WebView.
             val bgResponse = withTimeoutOrNull(snapshotTimeoutMs) {
                 snapshotDeferred.await()
             }
@@ -553,7 +581,6 @@ class PoTokenProvider(
                 return null
             }
 
-            // Step 2: Exchange BotGuard snapshot for Google IntegrityToken via UnifiedHttpEngine (QUIC, zero CORS).
             val integrityData = exchangeIntegrityToken(
                 requestKey = challenge.requestKey,
                 bgResponse = bgResponse,
@@ -561,7 +588,6 @@ class PoTokenProvider(
 
             if (released.get() || tornDown.get()) return null
 
-            // Step 3: Invoke WebPoMinter inside the still-live WebView using webPoSignalOutput[0].
             val mintJs = buildMintInvocationJs(
                 integrityToken = integrityData.integrityToken,
                 visitorData = visitorData,
@@ -640,7 +666,6 @@ class PoTokenProvider(
                     Log.w(TAG, "Error during WebView render-process recovery: ${t.message}")
                     destroyWebViewSafely(view, skipLoadBlank = true)
                 }
-                // Always return true so Android 14-16 LMKD killing the background renderer never kills KTuber.
                 return true
             }
         }
@@ -667,7 +692,6 @@ class PoTokenProvider(
                     runCatching { webView.loadUrl("about:blank") }
                     runCatching { webView.clearHistory() }
                 }
-                // Never call clearCache(true): that wipes process-wide WebView disk cache.
                 runCatching { webView.onPause() }
                 runCatching { webView.removeAllViews() }
             } finally {
@@ -843,7 +867,19 @@ class PoTokenProvider(
         "Referer" to "https://www.youtube.com/",
     )
 
-    private fun recordFailureBackoff(reason: String) {
+    internal fun installMintedToken(
+        generation: Long, visitorData: String, token: String, nowMs: Long, ttlMs: Long,
+    ): PoTokenBundle? = synchronized(identityLock) {
+        if (released.get() || generation != identityGeneration.get() ||
+            cache.getStaleVisitorDataOrNull() != visitorData) return null
+        val bundle = cache.putToken(visitorData, token.trim(), SOURCE_WEBVIEW_BOTGUARD, nowMs, nowMs + ttlMs)
+        consecutiveFailures.set(0)
+        nextAllowedRetryAtMs.set(0L)
+        bundle
+    }
+
+    private fun recordFailureBackoff(generation: Long, reason: String) = synchronized(identityLock) {
+        if (released.get() || generation != identityGeneration.get()) return@synchronized
         val count = consecutiveFailures.incrementAndGet()
         val delayMs = when {
             count <= 1 -> 30_000L
@@ -854,27 +890,38 @@ class PoTokenProvider(
         Log.w(TAG, "PoToken warm-up deferred ${delayMs / 1000}s (#$count): $reason")
     }
 
-    private fun triggerPrefsRestoreAsync() {
+    private fun triggerSharedPreferencesRestoreAsync() {
         if (released.get()) {
             prefsRestoreDone.complete(Unit)
             return
         }
         if (!prefsRestoreStarted.compareAndSet(false, true)) return
         scope.launch {
-            restoreFromPrefsOnIo()
+            synchronized(identityLock) {
+                if (identityGeneration.get() == 0L) restoreFromSharedPreferencesOnIo() else prefsRestoreDone.complete(Unit)
+            }
+        }
+    }
+
+    private fun recordVisitorFailure(generation: Long) = synchronized(identityLock) {
+        if (!released.get() && generation == identityGeneration.get()) {
+            nextVisitorDataBgRetryAtMs.set(System.currentTimeMillis() + VISITOR_DATA_BG_RETRY_BACKOFF_MS)
         }
     }
 
     private fun triggerVisitorDataBackgroundLoad() {
-        triggerPrefsRestoreAsync()
-        startOrJoinVisitorDataFlight(respectBackoff = true)
+        val generation = identityGeneration.get()
+        triggerSharedPreferencesRestoreAsync()
+        startOrJoinVisitorDataFlight(generation, respectBackoff = true)
     }
 
-    private fun startOrJoinVisitorDataFlight(respectBackoff: Boolean): CompletableDeferred<String?>? {
-        if (released.get()) return null
+    private fun startOrJoinVisitorDataFlight(
+        generation: Long,
+        respectBackoff: Boolean,
+    ): CompletableDeferred<String?>? {
         val deferred: CompletableDeferred<String?>
         synchronized(visitorDataFlightLock) {
-            if (released.get()) return null
+            if (released.get() || generation != identityGeneration.get()) return null
             inFlightVisitorData?.let { return it }
             if (respectBackoff && System.currentTimeMillis() < nextVisitorDataBgRetryAtMs.get()) {
                 return null
@@ -885,7 +932,7 @@ class PoTokenProvider(
 
         val job = scope.launch {
             try {
-                awaitPrefsRestored()
+                awaitSharedPreferencesRestored()
                 if (released.get()) {
                     deferred.complete(null)
                     return@launch
@@ -895,20 +942,17 @@ class PoTokenProvider(
                     return@launch
                 }
                 val fetched = visitorDataMutex.withLock {
+                    if (generation != identityGeneration.get()) return@withLock null
                     cache.getFreshVisitorData()?.let { return@withLock it }
-                    fetchVisitorDataFromUrl(swJsDataUrl)
+                    fetchVisitorDataFromUrl(swJsDataUrl, generation)
                 }
-                if (fetched.isNullOrBlank()) {
-                    nextVisitorDataBgRetryAtMs.set(System.currentTimeMillis() + VISITOR_DATA_BG_RETRY_BACKOFF_MS)
-                } else {
-                    nextVisitorDataBgRetryAtMs.set(0L)
-                }
+                if (fetched.isNullOrBlank()) recordVisitorFailure(generation)
                 deferred.complete(fetched)
             } catch (ce: CancellationException) {
                 deferred.complete(null)
                 throw ce
             } catch (_: Throwable) {
-                nextVisitorDataBgRetryAtMs.set(System.currentTimeMillis() + VISITOR_DATA_BG_RETRY_BACKOFF_MS)
+                recordVisitorFailure(generation)
                 deferred.complete(null)
             } finally {
                 synchronized(visitorDataFlightLock) {
@@ -934,15 +978,15 @@ class PoTokenProvider(
         return deferred
     }
 
-    private suspend fun awaitPrefsRestored() {
+    private suspend fun awaitSharedPreferencesRestored() {
         if (prefsRestoreDone.isCompleted || released.get()) return
-        triggerPrefsRestoreAsync()
+        triggerSharedPreferencesRestoreAsync()
         withTimeoutOrNull(PREFS_RESTORE_TIMEOUT_MS) {
             prefsRestoreDone.await()
         }
     }
 
-    private fun getOrOpenPrefsOnIo(): SharedPreferences? {
+    private fun getOrOpenSharedPreferencesOnIo(): SharedPreferences? {
         prefsRef?.let { return it }
         return synchronized(prefsLock) {
             prefsRef ?: try {
@@ -953,10 +997,10 @@ class PoTokenProvider(
         }
     }
 
-    private fun restoreFromPrefsOnIo() {
+    private fun restoreFromSharedPreferencesOnIo() {
         try {
             if (released.get()) return
-            val p = getOrOpenPrefsOnIo() ?: return
+            val p = getOrOpenSharedPreferencesOnIo() ?: return
             val savedVd = p.getString(KEY_VISITOR_DATA, null)
             val savedVdAt = p.getLong(KEY_VISITOR_DATA_AT, 0L)
             if (!savedVd.isNullOrBlank() && savedVdAt > 0L && cache.getStaleVisitorDataOrNull() == null) {
@@ -973,6 +1017,7 @@ class PoTokenProvider(
             if (cache.getValidToken() == null &&
                 !savedToken.isNullOrBlank() &&
                 !savedTokenVd.isNullOrBlank() &&
+                (cache.getStaleVisitorDataOrNull() ?: savedTokenVd) == savedTokenVd &&
                 savedTokenExp > 0L
             ) {
                 cache.restoreToken(
@@ -991,29 +1036,33 @@ class PoTokenProvider(
         }
     }
 
-    private suspend fun persistVisitorData(visitorData: String, fetchedAtMs: Long) {
+    private suspend fun persistVisitorData(visitorData: String, fetchedAtMs: Long, generation: Long) {
         withContext(Dispatchers.IO) {
-            try {
-                getOrOpenPrefsOnIo()?.edit()
+            synchronized(identityLock) {
+                if (identityGeneration.get() != generation) return@synchronized
+                runCatching {
+                getOrOpenSharedPreferencesOnIo()?.edit()
                     ?.putString(KEY_VISITOR_DATA, visitorData)
                     ?.putLong(KEY_VISITOR_DATA_AT, fetchedAtMs)
                     ?.apply()
-            } catch (_: Throwable) {
+                }
             }
         }
     }
 
-    private suspend fun persistBundle(bundle: PoTokenBundle) {
+    private suspend fun persistBundle(bundle: PoTokenBundle, generation: Long) {
         withContext(Dispatchers.IO) {
-            try {
-                getOrOpenPrefsOnIo()?.edit()
+            synchronized(identityLock) {
+                if (identityGeneration.get() != generation) return@synchronized
+                runCatching {
+                getOrOpenSharedPreferencesOnIo()?.edit()
                     ?.putString(KEY_PO_TOKEN, bundle.poToken)
                     ?.putString(KEY_PO_TOKEN_VD, bundle.visitorData)
                     ?.putLong(KEY_PO_TOKEN_AT, bundle.fetchedAtMs)
                     ?.putLong(KEY_PO_TOKEN_EXP, bundle.expiresAtMs)
                     ?.putString(KEY_PO_TOKEN_SOURCE, bundle.source)
                     ?.apply()
-            } catch (_: Throwable) {
+                }
             }
         }
     }
@@ -1034,7 +1083,6 @@ class PoTokenProvider(
         private const val GOOG_WAA_GENERATE_IT_URL = "https://jnn-pa.googleapis.com/\$rpc/google.internal.waa.v1.Waa/GenerateIT"
         private const val ATT_GET_URL = "https://www.youtube.com/youtubei/v1/att/get?prettyPrint=false"
 
-        // Google's public Web Anti-Abuse (WAA) API key shipped in YouTube's web player (BgUtils GOOG_API_KEY).
         internal const val WAA_PUBLIC_API_KEY = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
 
         private const val WEB_CLIENT_VERSION = "2.20250312.04.00"

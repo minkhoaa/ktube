@@ -11,7 +11,7 @@ class WatchHistoryStore {
         'watch_history.json',
         directoryProvider: directoryProvider,
         defaults: () => (items: const [], isPaused: false),
-        decode: (json) => _newest((
+        decode: (json) => _sortAndTrimHistory((
           items: [
             for (final row in json['items'] as List) HistoryItem.fromMap(row),
           ],
@@ -25,7 +25,10 @@ class WatchHistoryStore {
 
   final AtomicJsonStore<WatchHistory> _store;
 
-  static WatchHistory _newest(WatchHistory history) {
+  AtomicJsonReplacement backupReplacement(Map<String, Object?> json) =>
+      _store.replacement(json);
+
+  static WatchHistory _sortAndTrimHistory(WatchHistory history) {
     final sorted = [...history.items]
       ..sort((a, b) => b.watchedAt.compareTo(a.watchedAt));
     return (
@@ -37,7 +40,7 @@ class WatchHistoryStore {
   Future<WatchHistory> load() => _store.read();
 
   Future<WatchHistory> update(WatchHistory Function(WatchHistory) change) =>
-      _store.update((old) => _newest(change(old)));
+      _store.update((old) => _sortAndTrimHistory(change(old)), useCached: true);
 }
 
 final watchHistoryStoreProvider = Provider((ref) => WatchHistoryStore());

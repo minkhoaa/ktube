@@ -269,7 +269,6 @@ void main() {
     expect(find.text('360p MP4 (Video + Audio)'), findsOneWidget);
     expect(find.text('1080p MP4 (Video + Audio)'), findsOneWidget);
     expect(find.textContaining('≈ 4.5 MB'), findsOneWidget);
-    // Audio-only streams show exact .m4a and .webm extensions
     expect(find.text('Âm thanh (Audio-only)'), findsOneWidget);
     expect(find.textContaining('.m4a'), findsWidgets);
     expect(find.textContaining('.webm'), findsWidgets);

@@ -18,6 +18,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -80,28 +81,25 @@ class UnifiedHttpEngineRedTeamFixesTest {
         val ctorElapsedMs = (System.nanoTime() / 1_000_000L) - startMs
 
         try {
-            // Constructor must return immediately (never block waiting for slow GMS Cronet init!).
             assertTrue("Constructor blocked caller thread for ${ctorElapsedMs}ms", ctorElapsedMs < 250L)
             assertTrue(initStarted.await(2, TimeUnit.SECONDS))
 
-            // While Cronet is still initializing on IO, OkHttp H2 is ready immediately.
             assertEquals(UnifiedHttpEngine.TRANSPORT_OKHTTP_H2, engine.activeTransport)
             val dynamicFactory = engine.getMedia3DataSourceFactory("KTuberTest/1.0")
             dynamicFactory.setDefaultRequestProperties(mutableMapOf("X-Test-Header" to "ok"))
             val coldDataSource = dynamicFactory.createDataSource()
             assertNotNull(coldDataSource)
-            assertTrue("Before async upgrade, factory must create OkHttpDataSource", coldDataSource is OkHttpDataSource)
+            assertTrue("Before async upgrade, factory must create OkHttpDataSource", unwrapHttpDataSource(coldDataSource) is OkHttpDataSource)
 
             server.enqueue(MockResponse().setResponseCode(200).setBody("""{"coldStart":"instant"}"""))
             val res = engine.get(server.url("/cold").toString())
             assertEquals(200, res.statusCode)
             assertEquals("""{"coldStart":"instant"}""", String(res.bodyBytes, Charsets.UTF_8))
 
-            // Release Cronet initialization -> engine AND existing dynamic factory upgrade automatically to GMS Cronet H3!
             allowInitFinish.countDown()
             assertTrue(engine.awaitAsyncInitForTest(3_000L))
             assertEquals(UnifiedHttpEngine.TRANSPORT_GMS_CRONET_H3, engine.activeTransport)
-            val upgradedDataSource = dynamicFactory.createDataSource()
+            val upgradedDataSource = unwrapHttpDataSource(dynamicFactory.createDataSource())
             assertTrue(
                 "After async upgrade, existing factory must create CronetDataSource (got ${upgradedDataSource::class.java.simpleName})",
                 upgradedDataSource is CronetDataSource,
@@ -126,14 +124,11 @@ class UnifiedHttpEngineRedTeamFixesTest {
             platformEngineFactory = { null },
             cronetEngineFactory = {
                 initStarted.countDown()
-                // Simulate native JNI CronetEngine.Builder.build() that ignores Thread.interrupt()
-                // and finishes constructing the native engine after close() was called.
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
                 while (!allowInitFinish.get() && System.nanoTime() < deadline) {
                     try {
                         Thread.sleep(10L)
                     } catch (_: InterruptedException) {
-                        // Native JNI build does not abort on Java thread interrupt.
                     }
                 }
                 lateCronet
@@ -141,13 +136,63 @@ class UnifiedHttpEngineRedTeamFixesTest {
         )
 
         assertTrue(initStarted.await(2, TimeUnit.SECONDS))
-        // Close while async init is still mid-flight.
         engine.close()
         allowInitFinish.set(true)
         assertTrue(engine.awaitAsyncInitForTest(3_000L))
 
-        // Late-returning engine MUST be shut down immediately instead of leaking cache locks.
         verify(lateCronet, times(1)).shutdown()
+    }
+
+    @Test
+    fun closeDefersCronetShutdownUntilActiveRequestCompletes() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val fakeCronet = mock(CronetEngine::class.java)
+        val reqStarted = CountDownLatch(1)
+        val finishReq = AtomicReference<(() -> Unit)?>(null)
+        val shutdownCalls = AtomicInteger(0)
+
+        doAnswer {
+            shutdownCalls.incrementAndGet()
+            null
+        }.`when`(fakeCronet).shutdown()
+
+        `when`(fakeCronet.newUrlRequestBuilder(anyString(), any(), any())).thenAnswer { inv ->
+            val url = inv.getArgument<String>(0)
+            val cb = inv.getArgument<org.chromium.net.UrlRequest.Callback>(1)
+            val req = mock(org.chromium.net.UrlRequest::class.java)
+            val b = mock(org.chromium.net.UrlRequest.Builder::class.java)
+            val info = mock(org.chromium.net.UrlResponseInfo::class.java)
+            `when`(info.httpStatusCode).thenReturn(200)
+            `when`(info.negotiatedProtocol).thenReturn("h3")
+            `when`(info.allHeaders).thenReturn(emptyMap())
+            `when`(b.setHttpMethod(anyString())).thenReturn(b)
+            `when`(b.addHeader(anyString(), anyString())).thenReturn(b)
+            `when`(b.build()).thenReturn(req)
+            if (!url.contains("generate_204")) {
+                doAnswer {
+                    finishReq.set { cb.onSucceeded(req, info) }
+                    reqStarted.countDown()
+                    null
+                }.`when`(req).start()
+            }
+            b
+        }
+
+        val engine = UnifiedHttpEngine(
+            context = context,
+            platformEngineFactory = { null },
+            cronetEngineFactory = { fakeCronet },
+        )
+        assertTrue(engine.awaitAsyncInitForTest(3_000L))
+        val deferred = async(kotlinx.coroutines.Dispatchers.IO) {
+            engine.get("https://example.com/inflight")
+        }
+        assertTrue(reqStarted.await(2, TimeUnit.SECONDS))
+        engine.close()
+        assertEquals(0, shutdownCalls.get())
+        finishReq.get()?.invoke()
+        assertEquals(200, deferred.await().statusCode)
+        assertEquals(1, shutdownCalls.get())
     }
 
     @Test
@@ -171,12 +216,12 @@ class UnifiedHttpEngineRedTeamFixesTest {
             assertTrue(initStarted.await(2, TimeUnit.SECONDS))
             assertEquals(UnifiedHttpEngine.TRANSPORT_OKHTTP_H2, engine.activeTransport)
             val dynamicFactory = engine.getMedia3DataSourceFactory("KTuberTest/1.0")
-            assertTrue(dynamicFactory.createDataSource() is OkHttpDataSource)
+            assertTrue(unwrapHttpDataSource(dynamicFactory.createDataSource()) is OkHttpDataSource)
 
             allowInitFinish.countDown()
             assertTrue(engine.awaitAsyncInitForTest(3_000L))
             assertEquals(UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3, engine.activeTransport)
-            val upgraded = dynamicFactory.createDataSource()
+            val upgraded = unwrapHttpDataSource(dynamicFactory.createDataSource())
             assertTrue(
                 "After API 34 upgrade, factory must create HttpEngineDataSource (got ${upgraded::class.java.simpleName})",
                 upgraded is HttpEngineDataSource,
@@ -221,7 +266,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
         doAnswer { inv ->
             val buf = inv.getArgument<ByteBuffer>(0)
             if (canceled.get()) return@doAnswer null
-            // Simulate a captive portal trying to stream infinite 64 KiB HTML!
             val toWrite = buf.remaining()
             repeat(toWrite) { buf.put('H'.code.toByte()) }
             totalBytesFed.addAndGet(toWrite)
@@ -255,7 +299,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
         val directExecutor = Executor { it.run() }
         val scheduler = Executors.newSingleThreadScheduledExecutor()
         try {
-            // Case 1: Stalled captive portal (never responds) -> canceled by short timeout.
             val stalledRequest = mock(CronetUrlRequest::class.java)
             val stalledBuilder = mock(CronetUrlRequest.Builder::class.java)
             val stalledCronet = mock(CronetEngine::class.java)
@@ -278,7 +321,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
             )
             assertTrue("Stalled prewarm must be canceled by timeout", canceledLatch.await(2, TimeUnit.SECONDS))
 
-            // Case 2: Clean 204 (0 bytes -> onSucceeded) -> never canceled!
             val okCallbackRef = AtomicReference<CronetUrlRequest.Callback?>()
             val okRequest = mock(CronetUrlRequest::class.java)
             val okBuilder = mock(CronetUrlRequest.Builder::class.java)
@@ -319,7 +361,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
         val directExecutor = Executor { it.run() }
         val scheduler = Executors.newSingleThreadScheduledExecutor()
         try {
-            // Case 1: Captive portal streaming huge HTML -> stops strictly at 4096 bytes.
             val callbackRef = AtomicReference<PlatformUrlRequest.Callback?>()
             val request = mock(PlatformUrlRequest::class.java)
             val builder = mock(PlatformUrlRequest.Builder::class.java)
@@ -363,7 +404,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
             assertEquals(4096, totalBytes.get())
             assertTrue(canceled.get())
 
-            // Case 2: Stalled server -> canceled by short timeout.
             val stalledReq = mock(PlatformUrlRequest::class.java)
             val stalledBuilder = mock(PlatformUrlRequest.Builder::class.java)
             val stalledEngine = mock(HttpEngine::class.java)
@@ -395,7 +435,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
     fun fireAndForgetCancelsZeroByteReadLoopAndSkipsStartWhenSchedulerIsShutDown() {
         val directExecutor = Executor { it.run() }
 
-        // 1. GmsCronetBridge: 0-byte onReadCompleted cancels immediately instead of spinning until timeout.
         val cronetCb = AtomicReference<CronetUrlRequest.Callback?>()
         val cronetReq = mock(CronetUrlRequest::class.java)
         val cronetBuilder = mock(CronetUrlRequest.Builder::class.java)
@@ -412,7 +451,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
         doAnswer { cronetCb.get()?.onResponseStarted(cronetReq, cronetInfo); null }.`when`(cronetReq).start()
         doAnswer { inv ->
             val buf = inv.getArgument<ByteBuffer>(0)
-            // Deliver 0 bytes written to buffer!
             if (cronetReadCount.incrementAndGet() <= 5) {
                 cronetCb.get()?.onReadCompleted(cronetReq, cronetInfo, buf)
             }
@@ -433,7 +471,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
             activeScheduler.shutdownNow()
         }
 
-        // 2. Shutdown scheduler -> neither Cronet nor PlatformHttpEngine starts the request!
         val deadScheduler = Executors.newSingleThreadScheduledExecutor()
         deadScheduler.shutdownNow()
 
@@ -493,7 +530,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
         )
         try {
             assertTrue(engine.awaitAsyncInitForTest(3_000L))
-            // Captive portal returns 302 redirect to /login -> prewarm MUST NOT follow redirect!
             server.enqueue(
                 MockResponse()
                     .setResponseCode(302)
@@ -508,7 +544,6 @@ class UnifiedHttpEngineRedTeamFixesTest {
             val secondReq = server.takeRequest(250, TimeUnit.MILLISECONDS)
             assertEquals("OkHttp prewarm MUST NOT chase captive portal 302 redirects", null, secondReq)
 
-            // Large body (> 4096 B) -> must complete/cancel cleanly without hanging.
             server.enqueue(MockResponse().setResponseCode(200).setBody("H".repeat(32_768)))
             engine.firePrewarmUrl(server.url("/generate_204?large").toString())
             val largeReq = server.takeRequest(2, TimeUnit.SECONDS)

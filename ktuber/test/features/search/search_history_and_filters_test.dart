@@ -119,7 +119,6 @@ void main() {
       expect(find.text('Thời gian đăng'), findsOneWidget);
       expect(find.text('Sắp xếp theo'), findsOneWidget);
 
-      // Tap on 'Video' chip
       await tester.tap(find.text('Video'));
       await tester.pumpAndSettle();
 
@@ -129,7 +128,6 @@ void main() {
         await tester.tap(find.text(label));
         await tester.pumpAndSettle();
       }
-      // Tap 'Áp dụng'
       await tester.tap(find.text('Áp dụng'));
       await tester.pumpAndSettle();
 

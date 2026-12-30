@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/yt_theme.dart';
 
 class ChannelAboutTab extends StatelessWidget {
   final String? description;
@@ -14,15 +16,16 @@ class ChannelAboutTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
+          Text(
             'Mô tả kênh',
             style: TextStyle(
-              color: Colors.white,
+              color: p.inkPrimary,
               fontSize: 16,
               fontWeight: FontWeight.bold,
             ),
@@ -32,19 +35,19 @@ class ChannelAboutTab extends StatelessWidget {
             description != null && description!.isNotEmpty
                 ? description!
                 : 'Không có mô tả nào cho kênh này.',
-            style: const TextStyle(
-              color: Colors.white70,
+            style: TextStyle(
+              color: p.inkSecondary,
               fontSize: 14,
               height: 1.4,
             ),
           ),
           const SizedBox(height: 24),
-          const Divider(color: Colors.white12),
+          Divider(color: p.hairline),
           const SizedBox(height: 12),
-          const Text(
+          Text(
             'Thông tin thêm',
             style: TextStyle(
-              color: Colors.white,
+              color: p.inkPrimary,
               fontSize: 16,
               fontWeight: FontWeight.bold,
             ),
@@ -55,16 +58,16 @@ class ChannelAboutTab extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.people_alt_outlined,
-                    color: Colors.white60,
+                  Icon(
+                    KtuberIcons.people,
+                    color: p.inkSecondary,
                     size: 20,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       subscriberCountText!,
-                      style: const TextStyle(color: Colors.white),
+                      style: TextStyle(color: p.inkPrimary),
                     ),
                   ),
                 ],
@@ -75,16 +78,16 @@ class ChannelAboutTab extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 4),
               child: Row(
                 children: [
-                  const Icon(
-                    Icons.video_library_outlined,
-                    color: Colors.white60,
+                  Icon(
+                    KtuberIcons.library,
+                    color: p.inkSecondary,
                     size: 20,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
                     child: Text(
                       videosCountText!,
-                      style: const TextStyle(color: Colors.white),
+                      style: TextStyle(color: p.inkPrimary),
                     ),
                   ),
                 ],

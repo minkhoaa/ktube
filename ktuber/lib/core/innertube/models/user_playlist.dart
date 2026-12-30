@@ -6,6 +6,7 @@ class PlaylistVideoEntry extends VideoItem {
   PlaylistVideoEntry.fromVideo(VideoItem video, {DateTime? addedAt})
     : addedAt = addedAt ?? DateTime.now(),
       super(
+        isShort: video.isShort,
         id: video.id,
         title: video.title,
         author: video.author,
@@ -37,7 +38,27 @@ class UserPlaylist {
   final List<String> videoIds;
   final Map<String, PlaylistVideoEntry> entries;
   final DateTime updatedAt;
-  int get videoCount => videoIds.length;
+  final String? remoteId;
+  final bool isRemote;
+  final int? remoteVideoCount;
+  final String? thumbnailUrl;
+  final String? continuationToken;
+  final String? continuationCountry;
+  final Map<String, String> setVideoIds;
+  final Set<String> remoteVideoIds;
+
+  int get videoCount =>
+      remoteVideoCount != null && remoteVideoCount! > videoIds.length
+      ? remoteVideoCount!
+      : videoIds.length;
+
+  String? get effectiveRemoteId =>
+      remoteId ??
+      (id == 'watch_later'
+          ? 'WL'
+          : id == 'liked_videos'
+          ? 'LL'
+          : null);
 
   UserPlaylist({
     required this.id,
@@ -46,9 +67,19 @@ class UserPlaylist {
     required List<String> videoIds,
     Map<String, PlaylistVideoEntry> entries = const {},
     DateTime? updatedAt,
+    this.remoteId,
+    this.isRemote = false,
+    this.remoteVideoCount,
+    this.thumbnailUrl,
+    this.continuationToken,
+    this.continuationCountry,
+    Map<String, String> setVideoIds = const {},
+    Set<String> remoteVideoIds = const {},
   }) : videoIds = List.unmodifiable(videoIds),
        entries = Map.unmodifiable(entries),
-       updatedAt = updatedAt ?? DateTime.now();
+       updatedAt = updatedAt ?? DateTime.now(),
+       setVideoIds = Map.unmodifiable(setVideoIds),
+       remoteVideoIds = Set.unmodifiable(remoteVideoIds);
 
   factory UserPlaylist.fromMap(Map<String, dynamic> map) {
     final id = map['id'] as String;
@@ -65,6 +96,21 @@ class UserPlaylist {
           row['id'] as String: PlaylistVideoEntry.fromMap(row),
       },
       updatedAt: DateTime.tryParse(map['updatedAt'] as String? ?? ''),
+      remoteId: map['remoteId'] as String?,
+      isRemote: map['isRemote'] == true,
+      remoteVideoCount: map['remoteVideoCount'] as int?,
+      thumbnailUrl: map['thumbnailUrl'] as String?,
+      continuationToken: map['continuationToken'] as String?,
+      continuationCountry: map['continuationCountry'] as String?,
+      setVideoIds: {
+        for (final entry in (map['setVideoIds'] as Map? ?? const {}).entries)
+          if (entry.key is String && entry.value is String)
+            entry.key as String: entry.value as String,
+      },
+      remoteVideoIds: {
+        for (final vid in map['remoteVideoIds'] as List? ?? const [])
+          if (vid is String) vid,
+      },
     );
   }
 
@@ -75,6 +121,17 @@ class UserPlaylist {
     'videoIds': videoIds,
     'entries': [for (final entry in entries.values) entry.toMap()],
     'updatedAt': updatedAt.toIso8601String(),
+    if (remoteId != null && remoteId!.isNotEmpty) 'remoteId': remoteId,
+    if (isRemote) 'isRemote': true,
+    if (remoteVideoCount != null) 'remoteVideoCount': remoteVideoCount,
+    if (thumbnailUrl != null && thumbnailUrl!.isNotEmpty)
+      'thumbnailUrl': thumbnailUrl,
+    if (continuationToken != null && continuationToken!.isNotEmpty)
+      'continuationToken': continuationToken,
+    if (continuationToken != null && continuationCountry != null)
+      'continuationCountry': continuationCountry,
+    if (setVideoIds.isNotEmpty) 'setVideoIds': setVideoIds,
+    if (remoteVideoIds.isNotEmpty) 'remoteVideoIds': remoteVideoIds.toList(),
   };
 
   UserPlaylist copyWith({
@@ -82,6 +139,18 @@ class UserPlaylist {
     List<String>? videoIds,
     Map<String, PlaylistVideoEntry>? entries,
     DateTime? updatedAt,
+    String? remoteId,
+    bool clearRemoteId = false,
+    bool? isRemote,
+    int? remoteVideoCount,
+    bool clearRemoteVideoCount = false,
+    String? thumbnailUrl,
+    bool clearThumbnailUrl = false,
+    String? continuationToken,
+    String? continuationCountry,
+    bool clearContinuationToken = false,
+    Map<String, String>? setVideoIds,
+    Set<String>? remoteVideoIds,
   }) => UserPlaylist(
     id: id,
     title: title ?? this.title,
@@ -89,5 +158,23 @@ class UserPlaylist {
     videoIds: videoIds ?? this.videoIds,
     entries: entries ?? this.entries,
     updatedAt: updatedAt ?? this.updatedAt,
+    remoteId: clearRemoteId ? null : (remoteId ?? this.remoteId),
+    isRemote: isRemote ?? this.isRemote,
+    remoteVideoCount: clearRemoteVideoCount
+        ? null
+        : (remoteVideoCount ?? this.remoteVideoCount),
+    thumbnailUrl: clearThumbnailUrl
+        ? null
+        : (thumbnailUrl ?? this.thumbnailUrl),
+    continuationToken: clearContinuationToken
+        ? null
+        : (continuationToken ?? this.continuationToken),
+    continuationCountry: clearContinuationToken
+        ? null
+        : (continuationToken == null
+              ? this.continuationCountry
+              : continuationCountry),
+    setVideoIds: setVideoIds ?? this.setVideoIds,
+    remoteVideoIds: remoteVideoIds ?? this.remoteVideoIds,
   );
 }

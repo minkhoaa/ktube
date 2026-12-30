@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
@@ -8,6 +9,8 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:ktuber/core/innertube/endpoints/account_endpoint.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
+import 'package:ktuber/core/innertube/models/playlist_detail.dart';
+import 'package:ktuber/features/playlist/providers/playlist_provider.dart';
 import 'package:ktuber/core/storage/sapisid_hasher.dart';
 import 'package:ktuber/core/storage/secure_auth_store.dart';
 import 'package:ktuber/core/player/ktuber_player_service.dart';
@@ -69,9 +72,25 @@ class _Backend {
   });
 }
 
+class _PrivatePlaylists extends InnertubeClient {
+  _PrivatePlaylists(http.Client http) : super(httpClient: http);
+  final lateDetail = Completer<PlaylistDetail>();
+
+  @override
+  Future<PlaylistDetail> fetchPlaylist(String playlistId) async {
+    if (isAuthenticated && playlistId == 'pending') return lateDetail.future;
+    return PlaylistDetail(
+      id: playlistId,
+      title: isAuthenticated ? 'private' : 'guest',
+      author: '',
+    );
+  }
+}
+
 class _MemoryStore extends SecureAuthStore {
   String? sapisid, cookie, name, avatar, pageId;
   int clears = 0;
+  Completer<void>? blockPageSave;
 
   _MemoryStore({this.sapisid, this.cookie});
 
@@ -82,7 +101,10 @@ class _MemoryStore extends SecureAuthStore {
   @override
   Future<String?> getPageId() async => pageId;
   @override
-  Future<void> savePageId(String? pageId) async => this.pageId = pageId;
+  Future<void> savePageId(String? pageId) async {
+    await blockPageSave?.future;
+    this.pageId = pageId;
+  }
   @override
   Future<void> saveAuthSession({
     required String sapisid,
@@ -219,6 +241,68 @@ void main() {
 
     Future<void> settle() => pumpEventQueue(times: 60);
 
+    test(
+      'logout evicts open and closed details and rejects late private data',
+      () async {
+        final remote = _PrivatePlaylists(backend.httpClient);
+        addTearDown(remote.dispose);
+        client = remote;
+        final scope = container(_MemoryStore(sapisid: 'KEY', cookie: 'SID=1'));
+        await settle();
+        final open = playlistProvider('open');
+        final closed = playlistProvider('closed');
+        final pending = playlistProvider('pending');
+        scope.listen(open, (_, _) {});
+        scope.listen(pending, (_, _) {});
+        final route = scope.listen(closed, (_, _) {});
+        await settle();
+        expect(scope.read(open).playlist?.title, 'private');
+        expect(scope.read(closed).playlist?.title, 'private');
+        route.close();
+        await scope.read(authProvider.notifier).logout();
+        expect(scope.read(open).playlist?.title, isNot('private'));
+        scope.listen(closed, (_, _) {});
+        remote.lateDetail.complete(
+          const PlaylistDetail(id: 'pending', title: 'private', author: 'A'),
+        );
+        await settle();
+        for (final provider in [open, closed, pending]) {
+          expect(scope.read(provider).playlist?.title, 'guest');
+        }
+      },
+    );
+
+    for (final logout in [true, false]) {
+      test(
+        'blocked channel switch loses to ${logout ? 'logout' : 'newer switch'}',
+        () async {
+          final store = _MemoryStore(sapisid: 'KEY', cookie: 'SID=1');
+          final scope = container(store);
+          await settle();
+          final auth = scope.read(authProvider.notifier);
+          final gate = store.blockPageSave = Completer<void>();
+          final first = auth.switchChannel(
+            const AccountChannel(pageId: 'A', userName: 'A'),
+          );
+          await settle();
+          store.blockPageSave = null;
+          final last = logout
+              ? auth.logout()
+              : auth.switchChannel(
+                  const AccountChannel(pageId: 'B', userName: 'B'),
+                );
+          await settle();
+          gate.complete();
+          await Future.wait([first, last]);
+          expect(scope.read(authProvider).isLoggedIn, !logout);
+          expect(scope.read(authProvider).activePageId, logout ? null : 'B');
+          expect(client.isAuthenticated, !logout);
+          expect(client.activePageId, logout ? null : 'B');
+          expect(store.pageId, logout ? null : 'B');
+        },
+      );
+    }
+
     test('restores stored credentials after validating the real profile', () async {
       final c = container(_MemoryStore(sapisid: 'KEY', cookie: 'SID=1'));
       expect(c.read(authProvider).isRestoring, isTrue);
@@ -230,6 +314,37 @@ void main() {
       expect(state.userAvatar, 'https://img/large');
       expect(client.isAuthenticated, isTrue);
       expect(backend.requests.first.path, 'account/account_menu');
+    });
+
+    test('FLT-L1: checkLoginStatus unblocks isRestoring before account_menu completes', () async {
+      final gate = Completer<void>();
+      final slowClient = InnertubeClient(
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('account/account_menu')) {
+            await gate.future;
+            return http.Response.bytes(utf8.encode(jsonEncode(_menu())), 200);
+          }
+          return http.Response.bytes(utf8.encode(jsonEncode({'contents': {}})), 200);
+        }),
+      );
+      addTearDown(slowClient.dispose);
+      final c = ProviderContainer(
+        overrides: [
+          secureAuthStoreProvider.overrideWithValue(
+            _MemoryStore(sapisid: 'KEY', cookie: 'SID=1'),
+          ),
+          innertubeClientProvider.overrideWithValue(slowClient),
+          clearLoginCookiesProvider.overrideWithValue(() async {}),
+        ],
+      );
+      addTearDown(c.dispose);
+      expect(c.read(authProvider).isRestoring, isTrue);
+      await pumpEventQueue(times: 5);
+      expect(c.read(authProvider).isRestoring, isFalse);
+      expect(c.read(authProvider).isLoggedIn, isTrue);
+      gate.complete();
+      await settle();
+      expect(c.read(authProvider).userName, 'Khoa');
     });
 
     test('nothing stored resolves to a clean signed-out state', () async {
@@ -352,7 +467,6 @@ void main() {
           .saveLoginSession(sapisid: 'KEY', cookieString: 'SID=1');
       expect(spy.resets, 0);
 
-      // Switching to another account clears account-scoped native playback state.
       await c
           .read(authProvider.notifier)
           .saveLoginSession(sapisid: 'KEY_2', cookieString: 'SID=2');

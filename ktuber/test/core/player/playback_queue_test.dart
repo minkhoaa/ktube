@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/player/playback_queue.dart';
 
+import 'package:ktuber/features/player/providers/player_provider.dart';
+
 import 'queue_fixture.dart';
 
 void main() {
@@ -83,6 +85,29 @@ void main() {
     expect(order().currentIndex, -1);
   });
 
+  test(
+    'play now moves the exact upcoming entry and retains shuffle history',
+    () {
+      queue.playSingle(clip('watched'));
+      final offline = QueueEntry(video: clip('offline'), localPath: '/file');
+      queue.playList([...entries, offline], sourceTitle: 'Playlist');
+      final history = order().watchedHistoryStack;
+      queue.toggleShuffle();
+      final remaining = order().items
+          .skip(1)
+          .where((e) => e != offline)
+          .toList();
+      expect(queue.playNowPreservingQueue(clip('offline')), same(offline));
+      expect(order().current, same(offline));
+      expect(order().items.skip(2), remaining);
+      expect(order().watchedHistoryStack, same(history));
+      expect(order().sourceTitle, 'Playlist');
+      queue.toggleShuffle();
+      expect(order().items.map((e) => e.video.id), ['a', 'offline', 'b', 'c']);
+      expect(order().current, same(offline));
+    },
+  );
+
   testWidgets(
     'mixed offline queue advances immediately and wraps only with repeat all',
     (t) async {
@@ -101,6 +126,41 @@ void main() {
       expect(f.lastPlay['localUri'], 'file:///a');
     },
   );
+
+  for (final accepted in [true, false]) {
+    testWidgets('mid-video seek (accepted: $accepted) keeps autoplay', (
+      t,
+    ) async {
+      final f = QueueFixture();
+      f.backend.onSeek = (_, _) async => accepted;
+      await f.player.playVideo(clip('a'));
+      f.status('playing');
+      await t.pump(const Duration(milliseconds: 400));
+      await f.player.seek(const Duration(seconds: 10));
+      f.status('completed');
+      await t.pump();
+      expect(f.scope.read(autoplayCountdownProvider), isNotNull);
+      await t.pump(const Duration(seconds: 6));
+      expect(f.current, 'related');
+      expect(
+        f.backend.calls.where((c) => c.method == 'playVideo'),
+        hasLength(2),
+      );
+    });
+  }
+
+  testWidgets('explicit cancellation survives later seeks', (t) async {
+    final f = QueueFixture();
+    await f.player.playVideo(clip('a'));
+    f.status('playing');
+    await t.pump(const Duration(milliseconds: 400));
+    f.player.cancelAutoplay();
+    await f.player.seek(const Duration(seconds: 5));
+    f.status('completed');
+    await t.pump();
+    await t.pump(const Duration(seconds: 6));
+    expect(f.current, 'a');
+  });
 
   testWidgets('seek and replay both cancel pending autoplay', (t) async {
     final f = QueueFixture();

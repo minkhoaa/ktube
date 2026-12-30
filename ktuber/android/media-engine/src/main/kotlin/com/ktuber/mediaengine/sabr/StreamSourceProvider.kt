@@ -10,12 +10,27 @@ import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.ktuber.mediaengine.extractor.EngineStreamManifest
 
-/**
- * Pluggable MediaSource provider interface supporting waterfall resolution:
- * Priority 1: SABR (UMP protobuf, feature-flagged / Phase 2 ready)
- * Priority 2: In-Memory DASH (0 XML, instant multi-dub & ABR)
- * Priority 3: HLS / Live DASH / Merging / Progressive fallback
- */
+enum class PresentationType {
+    SABR,
+    LIVE_HLS,
+    LIVE_REMOTE_DASH,
+    VOD_IN_MEMORY_DASH,
+    VOD_MERGED_PROGRESSIVE,
+    VOD_HLS,
+    VOD_MUXED_PROGRESSIVE,
+    EXPLICIT_AUDIO_ONLY,
+    SINGLE_STREAM,
+}
+
+data class StreamSourceCandidate @OptIn(UnstableApi::class) constructor(
+    val id: String,
+    val providerName: String,
+    val priority: Int,
+    val presentationType: PresentationType,
+    val isLivePresentation: Boolean,
+    val createMediaSource: () -> MediaSource?,
+)
+
 @OptIn(UnstableApi::class)
 interface StreamSourceProvider {
     val priority: Int
@@ -29,17 +44,41 @@ interface StreamSourceProvider {
         manifest: EngineStreamManifest,
         dataSourceFactory: DataSource.Factory,
     ): MediaSource?
+
+    fun resolveCandidates(
+        manifest: EngineStreamManifest,
+        dataSourceFactory: DataSource.Factory,
+    ): List<StreamSourceCandidate> {
+        if (!supports(manifest)) return emptyList()
+        return listOf(
+            StreamSourceCandidate(
+                id = "$providerName:DEFAULT",
+                providerName = providerName,
+                priority = priority,
+                presentationType = PresentationType.SINGLE_STREAM,
+                isLivePresentation = manifest.isActiveLive,
+                createMediaSource = { createMediaSource(manifest, dataSourceFactory) },
+            ),
+        )
+    }
 }
 
-/** Fail fast on expired URLs so the engine can refresh the manifest immediately. */
 @OptIn(UnstableApi::class)
 internal object KtuberLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getFallbackSelectionFor(
         fallbackOptions: LoadErrorHandlingPolicy.FallbackOptions,
         loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo,
-    ): LoadErrorHandlingPolicy.FallbackSelection? =
-        if (isExpiredUrl(loadErrorInfo.exception)) null
-        else super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
+    ): LoadErrorHandlingPolicy.FallbackSelection? {
+        if (isExpiredUrl(loadErrorInfo.exception)) {
+            val data = loadErrorInfo.mediaLoadData
+            if ((data.dataType != C.DATA_TYPE_MEDIA && data.dataType != C.DATA_TYPE_MEDIA_INITIALIZATION) ||
+                (data.trackType != C.TRACK_TYPE_VIDEO && data.trackType != C.TRACK_TYPE_AUDIO) ||
+                loadErrorInfo.errorCount > 1 || fallbackOptions.numberOfExcludedLocations > 0 ||
+                fallbackOptions.numberOfExcludedTracks > 0
+            ) return null
+        }
+        return super.getFallbackSelectionFor(fallbackOptions, loadErrorInfo)
+    }
 
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
         if (isExpiredUrl(loadErrorInfo.exception)) {
@@ -48,18 +87,21 @@ internal object KtuberLoadErrorHandlingPolicy : DefaultLoadErrorHandlingPolicy()
         return super.getRetryDelayMsFor(loadErrorInfo)
     }
 
-    fun isExpiredUrl(error: Throwable?): Boolean {
+    fun extractHttpStatusCode(error: Throwable?): Int? {
         var current = error
         var depth = 0
         while (current != null && depth < 8) {
-            if (current is HttpDataSource.InvalidResponseCodeException &&
-                (current.responseCode == 403 || current.responseCode == 410)
-            ) {
-                return true
+            if (current is HttpDataSource.InvalidResponseCodeException) {
+                return current.responseCode
             }
             current = current.cause
             depth++
         }
-        return false
+        return null
+    }
+
+    fun isExpiredUrl(error: Throwable?): Boolean {
+        val code = extractHttpStatusCode(error)
+        return code == 403 || code == 410
     }
 }

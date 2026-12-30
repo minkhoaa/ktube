@@ -30,11 +30,9 @@ class TransportUtilsTest {
         val plainJson = """{"playabilityStatus":{"status":"OK"},"title":"Tiếng Việt"}"""
         val plainBytes = plainJson.toByteArray(Charsets.UTF_8)
 
-        // Plain JSON must pass through untouched.
         assertFalse(TransportUtils.isGzipPayload(plainBytes))
         assertArrayEquals(plainBytes, TransportUtils.maybeDecompressGzip(plainBytes))
 
-        // Real GZIP payload must decompress cleanly regardless of Content-Encoding header presence.
         val gzipped = ByteArrayOutputStream().use { baos ->
             GZIPOutputStream(baos).use { gz -> gz.write(plainBytes) }
             baos.toByteArray()
@@ -46,7 +44,6 @@ class TransportUtilsTest {
         )
         assertEquals(plainJson, String(decoded, Charsets.UTF_8))
 
-        // Corrupt bytes starting with gzip magic should not throw.
         val corrupt = byteArrayOf(0x1F.toByte(), 0x8B.toByte(), 0x00, 0x01)
         assertArrayEquals(corrupt, TransportUtils.maybeDecompressGzip(corrupt))
     }
@@ -94,14 +91,11 @@ class TransportUtilsTest {
         var now = 5_000L
         val limiter = PrewarmRateLimiter(windowMs = 10_000L, clockMs = { now })
 
-        // Single prewarm warms primary socket; immediate dual prewarm must STILL fire ?conn2!
         assertEquals(PrewarmAction.SINGLE_PRIMARY, limiter.planSingle("rr2.googlevideo.com"))
         assertEquals(PrewarmAction.SINGLE_SECONDARY, limiter.planDual("rr2.googlevideo.com"))
-        // Now both sockets are warm within the 10s window.
         assertEquals(PrewarmAction.NONE, limiter.planDual("rr2.googlevideo.com"))
         assertEquals(PrewarmAction.NONE, limiter.planSingle("rr2.googlevideo.com"))
 
-        // Fresh host triggers full DUAL immediately, and suppresses subsequent single within window.
         assertEquals(PrewarmAction.DUAL, limiter.planDual("rr3.googlevideo.com"))
         assertEquals(PrewarmAction.NONE, limiter.planSingle("rr3.googlevideo.com"))
 

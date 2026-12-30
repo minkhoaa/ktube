@@ -10,17 +10,16 @@ class PlaylistEndpoint {
     String author = '';
     String? videoCountText;
     String? thumbnailUrl;
+    String? continuationToken;
     final List<VideoItem> videos = [];
-    final Set<String> seenIds = {};
+    final Map<String, String> setVideoIds = {};
 
     try {
-      // Fallback metadata from playlistMetadataRenderer
       final plMeta = json['metadata']?['playlistMetadataRenderer'] as Map?;
       if (plMeta != null) {
         title = plMeta['title'] as String? ?? title;
       }
 
-      // Legacy playlistHeaderRenderer
       final legacyHeader = json['header']?['playlistHeaderRenderer'] as Map?;
       if (legacyHeader != null) {
         title = _extractText(legacyHeader['title']) ?? title;
@@ -37,7 +36,6 @@ class PlaylistEndpoint {
             thumbnailUrl;
       }
 
-      // YouTube 2025/2026 pageHeaderRenderer -> pageHeaderViewModel
       final pageHeader = json['header']?['pageHeaderRenderer'] as Map?;
       final vm = pageHeader?['content']?['pageHeaderViewModel'] as Map?;
       if (vm != null) {
@@ -86,7 +84,6 @@ class PlaylistEndpoint {
         }
       }
 
-      // Videos: supports BOTH legacy playlistVideoRenderer AND 2026 lockupViewModel
       final tabs =
           (json['contents']?['twoColumnBrowseResultsRenderer']?['tabs'] ??
                   json['contents']?['singleColumnBrowseResultsRenderer']?['tabs'])
@@ -96,14 +93,25 @@ class PlaylistEndpoint {
           if (tab is! Map) continue;
           final tabContent = tab['tabRenderer']?['content'];
           if (tabContent is Map) {
-            _collectPlaylistVideos(
-              tabContent,
-              videos,
-              seenIds,
-              fallbackAuthor: author,
-            );
+            continuationToken =
+                _collectPlaylistVideos(
+                  tabContent,
+                  videos,
+                  setVideoIds,
+                  fallbackAuthor: author,
+                ) ??
+                continuationToken;
           }
         }
+      } else {
+        continuationToken =
+            _collectPlaylistVideos(
+              json,
+              videos,
+              setVideoIds,
+              fallbackAuthor: author,
+            ) ??
+            continuationToken;
       }
 
       if (thumbnailUrl == null && videos.isNotEmpty) {
@@ -123,40 +131,64 @@ class PlaylistEndpoint {
       videoCountText: videoCountText,
       thumbnailUrl: thumbnailUrl,
       videos: videos,
+      continuationToken: continuationToken,
+      setVideoIds: setVideoIds,
     );
   }
 
-  static void _collectPlaylistVideos(
+  static String? _collectPlaylistVideos(
     dynamic node,
     List<VideoItem> videos,
-    Set<String> seenIds, {
+    Map<String, String> setVideoIds, {
     required String fallbackAuthor,
   }) {
     if (node is List) {
+      String? token;
       for (final elem in node) {
-        _collectPlaylistVideos(
+        token ??= _collectPlaylistVideos(
           elem,
           videos,
-          seenIds,
+          setVideoIds,
           fallbackAuthor: fallbackAuthor,
         );
       }
-      return;
+      return token;
     }
-    if (node is! Map) return;
+    if (node is! Map) return null;
+
+    if (node['continuationItemRenderer'] case Map cont) {
+      final next =
+          cont['continuationEndpoint']?['continuationCommand']?['token'];
+      if (next is String && next.isNotEmpty) return next;
+      return null;
+    }
 
     if (node['playlistVideoRenderer'] is Map) {
       final renderer = Map<String, dynamic>.from(
         node['playlistVideoRenderer'] as Map,
       );
       final id = renderer['videoId'] as String? ?? '';
-      if (id.isNotEmpty && seenIds.add(id)) {
+      if (id.isNotEmpty) {
         final vTitle = _extractText(renderer['title']) ?? '';
-        final vAuthor =
-            _extractText(renderer['shortBylineText']) ?? fallbackAuthor;
+        final byline = renderer['shortBylineText'];
+        final vAuthor = _extractText(byline) ?? fallbackAuthor;
+        String? channelId;
+        if (byline is Map && byline['runs'] is List) {
+          final runs = byline['runs'] as List;
+          if (runs.isNotEmpty && runs.first is Map) {
+            channelId =
+                (runs.first
+                        as Map)['navigationEndpoint']?['browseEndpoint']?['browseId']
+                    as String?;
+          }
+        }
         final vDuration = _extractText(renderer['lengthText']) ?? '';
         final vThumb =
             _extractLastImageUrl(renderer['thumbnail']?['thumbnails']) ?? '';
+        final setVideoId = renderer['setVideoId'] as String?;
+        if (setVideoId != null && setVideoId.isNotEmpty) {
+          setVideoIds[id] = setVideoId;
+        }
         videos.add(
           VideoItem(
             id: id,
@@ -164,40 +196,48 @@ class PlaylistEndpoint {
             author: vAuthor,
             duration: vDuration,
             thumbnailUrl: vThumb,
+            channelId: channelId,
           ),
         );
       }
-      return;
+      return null;
     }
 
     if (node['lockupViewModel'] is Map) {
       final v = VideoItem.tryFromLockupViewModel(
         Map<String, dynamic>.from(node['lockupViewModel'] as Map),
       );
-      if (v != null && v.id.isNotEmpty && seenIds.add(v.id)) {
+      if (v != null && v.id.isNotEmpty) {
         videos.add(v);
       }
-      return;
+      return null;
     }
 
+    String? token;
     for (final key in const [
       'sectionListRenderer',
       'itemSectionRenderer',
       'playlistVideoListRenderer',
       'richGridRenderer',
       'richItemRenderer',
+      'onResponseReceivedActions',
+      'appendContinuationItemsAction',
+      'continuationItems',
+      'continuationContents',
+      'playlistVideoListContinuation',
       'content',
       'contents',
     ]) {
       if (node.containsKey(key)) {
-        _collectPlaylistVideos(
+        token ??= _collectPlaylistVideos(
           node[key],
           videos,
-          seenIds,
+          setVideoIds,
           fallbackAuthor: fallbackAuthor,
         );
       }
     }
+    return token;
   }
 
   static String? _extractLastImageUrl(dynamic list) {
@@ -207,7 +247,7 @@ class PlaylistEndpoint {
       if (entry is Map) {
         final url = entry['url'] as String?;
         if (url != null && url.isNotEmpty) {
-          return url;
+          return url.startsWith('//') ? 'https:$url' : url;
         }
       }
     }

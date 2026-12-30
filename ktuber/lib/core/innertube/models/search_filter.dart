@@ -8,9 +8,9 @@ enum SearchSortBy { relevance, uploadDate, viewCount, rating }
 
 enum SearchDuration {
   any,
-  short, // < 4 mins
-  medium, // 4 - 20 mins
-  long, // > 20 mins
+  short,
+  medium,
+  long,
 }
 
 class SearchFilter {
@@ -18,31 +18,36 @@ class SearchFilter {
   final SearchUploadDate uploadDate;
   final SearchSortBy sortBy;
   final SearchDuration duration;
+  final bool liveOnly;
 
   const SearchFilter({
     this.type = SearchContentType.all,
     this.uploadDate = SearchUploadDate.all,
     this.sortBy = SearchSortBy.relevance,
     this.duration = SearchDuration.any,
+    this.liveOnly = false,
   });
 
   bool get hasActiveFilters =>
       type != SearchContentType.all ||
       uploadDate != SearchUploadDate.all ||
       sortBy != SearchSortBy.relevance ||
-      duration != SearchDuration.any;
+      duration != SearchDuration.any ||
+      liveOnly;
 
   SearchFilter copyWith({
     SearchContentType? type,
     SearchUploadDate? uploadDate,
     SearchSortBy? sortBy,
     SearchDuration? duration,
+    bool? liveOnly,
   }) {
     return SearchFilter(
       type: type ?? this.type,
       uploadDate: uploadDate ?? this.uploadDate,
       sortBy: sortBy ?? this.sortBy,
       duration: duration ?? this.duration,
+      liveOnly: liveOnly ?? this.liveOnly,
     );
   }
 
@@ -77,6 +82,7 @@ class SearchFilter {
       SearchDuration.long => 2,
       SearchDuration.medium => 3,
     });
+    if (liveOnly) field(filters, 8, 1);
     if (filters.isNotEmpty) {
       varint(bytes, (2 << 3) | 2);
       varint(bytes, filters.length);

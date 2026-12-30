@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/network_recovery.dart';
 import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/paged_result.dart';
 import '../../../core/innertube/models/video_item.dart';
@@ -29,9 +30,13 @@ class TrendingState {
 class TrendingNotifier extends StateNotifier<TrendingState> {
   final InnertubeClient _client;
   int _generation = 0;
-  TrendingNotifier({required InnertubeClient client})
-    : _client = client,
-      super(const TrendingState()) {
+  final RecoverySlot? recovery;
+  TrendingNotifier({
+    this.recovery,
+    required InnertubeClient client,
+    String initialCountry = 'VN',
+  }) : _client = client,
+       super(TrendingState(currentCountry: initialCountry)) {
     loadTrending();
   }
 
@@ -53,6 +58,7 @@ class TrendingNotifier extends StateNotifier<TrendingState> {
       return;
     }
     final generation = ++_generation;
+    final attempt = recovery?.begin();
     if (tab != null && previous != null && !more) {
       state = TrendingState(
         currentCountry: region,
@@ -85,6 +91,15 @@ class TrendingNotifier extends StateNotifier<TrendingState> {
       );
     } catch (e) {
       if (mounted && generation == _generation) {
+        attempt?.failed(
+          e,
+          more ? loadMore : () => loadTrending(),
+          when: () =>
+              mounted &&
+              generation == _generation &&
+              state.currentCountry == region &&
+              state.tab == category,
+        );
         state = TrendingState(
           currentCountry: region,
           tab: category,
@@ -95,11 +110,34 @@ class TrendingNotifier extends StateNotifier<TrendingState> {
     }
   }
 
-  void setCountry(String country) => loadTrending(country: country);
+  bool _countryOverridden = false;
+
+  void setCountry(String country) {
+    _countryOverridden = true;
+    loadTrending(country: country);
+  }
+
+  void followCountry(String country) {
+    if (!_countryOverridden && country != state.currentCountry) {
+      loadTrending(country: country);
+    }
+  }
+
   Future<void> loadMore() => loadTrending(more: true);
 }
 
+final trendingRouteScopeProvider = Provider<void>((ref) {}, dependencies: []);
+
 final trendingProvider =
-    StateNotifierProvider.autoDispose<TrendingNotifier, TrendingState>(
-      (ref) => TrendingNotifier(client: ref.watch(innertubeClientProvider)),
-    );
+    StateNotifierProvider.autoDispose<TrendingNotifier, TrendingState>((ref) {
+      final notifier = TrendingNotifier(
+        client: ref.watch(innertubeClientProvider),
+        initialCountry: ref.read(requestCountryProvider),
+        recovery: RecoverySlot(ref),
+      );
+      ref.listen(
+        requestCountryProvider,
+        (_, code) => notifier.followCountry(code),
+      );
+      return notifier;
+    }, dependencies: [trendingRouteScopeProvider]);

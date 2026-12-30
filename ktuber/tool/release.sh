@@ -1,19 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# KTuber versioned release & in-place update builder.
-#
-# Usage:
-#   ./tool/release.sh [options]
-#
-# Options:
-#   --bump <build|patch|minor|major>  Version bump mode (default: build)
-#   --version <X.Y.Z>                 Set explicit versionName (always bumps versionCode)
-#   --no-bump                         Keep pubspec.yaml version unchanged
-#   --install                         Install matching ABI APK in-place (adb install -r) on connected devices
-#   --device <serial>                 Restrict --install to a single adb device serial
-#   --skip-analyze                    Skip `flutter analyze` before building
-#   -h, --help                        Show this help message
+print_usage() {
+  cat <<'EOF'
+KTuber versioned release & in-place update builder.
+
+Usage:
+  ./tool/release.sh [options]
+
+Options:
+  --bump <build|patch|minor|major>  Version bump mode (default: build)
+  --version <X.Y.Z>                 Set explicit versionName (always bumps versionCode)
+  --no-bump                         Keep pubspec.yaml version unchanged
+  --changelog "<text>"              Release notes written to dist/version.json
+  --update-url "<url>"              Bake default KTUBER_UPDATE_URL into the APK
+  --base-download-url "<url>"       Base URL prefix written for APK download links in version.json
+  --remote-config-url "<url>"       Optional remote config URL written to version.json
+  --engine-config "<path>"          Optional engine_config.json path uploaded with --publish-github
+  --min-version-code <N>            Optional minSupportedVersionCode written to version.json
+  --publish-github                  Publish dist/version.json and split APKs with gh release create
+  --github-repo "<owner/repo>"      Target GitHub repository for --publish-github
+  --install                         Install matching ABI APK in-place (adb install -r) on connected devices
+  --device <serial>                 Restrict --install to a single adb device serial
+  --skip-analyze                    Skip `flutter analyze` before building
+  -h, --help                        Show this help message
+EOF
+}
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
@@ -22,8 +34,16 @@ DIST_DIR="$APP_DIR/dist"
 
 BUMP_MODE="build"
 EXPLICIT_VERSION=""
+CHANGELOG=""
+UPDATE_URL="${KTUBER_UPDATE_URL:-}"
+BASE_DOWNLOAD_URL=""
+REMOTE_CONFIG_URL=""
+ENGINE_CONFIG_PATH=""
+MIN_VERSION_CODE=""
 DO_BUMP=true
 DO_INSTALL=false
+PUBLISH_GITHUB=false
+GITHUB_REPO=""
 TARGET_DEVICE=""
 SKIP_ANALYZE=false
 
@@ -35,6 +55,38 @@ while [[ $# -gt 0 ]]; do
       ;;
     --version)
       EXPLICIT_VERSION="${2:-}"
+      shift 2
+      ;;
+    --changelog)
+      CHANGELOG="${2:-}"
+      shift 2
+      ;;
+    --update-url)
+      UPDATE_URL="${2:-}"
+      shift 2
+      ;;
+    --base-download-url)
+      BASE_DOWNLOAD_URL="${2:-}"
+      shift 2
+      ;;
+    --remote-config-url)
+      REMOTE_CONFIG_URL="${2:-}"
+      shift 2
+      ;;
+    --engine-config)
+      ENGINE_CONFIG_PATH="${2:-}"
+      shift 2
+      ;;
+    --min-version-code)
+      MIN_VERSION_CODE="${2:-}"
+      shift 2
+      ;;
+    --publish-github)
+      PUBLISH_GITHUB=true
+      shift
+      ;;
+    --github-repo)
+      GITHUB_REPO="${2:-}"
       shift 2
       ;;
     --no-bump)
@@ -54,7 +106,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      sed -n '3,16p' "$0" | sed 's/^# \{0,1\}//'
+      print_usage
       exit 0
       ;;
     *)
@@ -64,7 +116,6 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Locate Flutter SDK.
 if [[ -z "${FLUTTER:-}" ]]; then
   if command -v flutter >/dev/null 2>&1; then
     FLUTTER="$(command -v flutter)"
@@ -76,7 +127,6 @@ if [[ -z "${FLUTTER:-}" ]]; then
   fi
 fi
 
-# Ensure a Gradle-compatible JDK (prefer JDK 21 or 17).
 if [[ -z "${JAVA_HOME:-}" ]]; then
   for jdk in /usr/lib/jvm/java-21-openjdk /usr/lib/jvm/java-17-openjdk; do
     if [[ -d "$jdk" ]]; then
@@ -156,18 +206,25 @@ if [[ "$SKIP_ANALYZE" == false ]]; then
   "$FLUTTER" analyze
 fi
 
+BUILD_ARGS=(build apk --release --split-per-abi)
+if [[ -n "$UPDATE_URL" ]]; then
+  BUILD_ARGS+=("--dart-define=KTUBER_UPDATE_URL=${UPDATE_URL}")
+fi
+
 echo "Building split-per-abi release APKs (JAVA_HOME=${JAVA_HOME:-default})..."
-"$FLUTTER" build apk --release --split-per-abi
+"$FLUTTER" "${BUILD_ARGS[@]}"
 
 mkdir -p "$DIST_DIR"
 APK_OUT="$APP_DIR/build/app/outputs/flutter-apk"
 BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
+RELEASE_TAG="v${NEW_NAME}-b${NEW_CODE}"
+
 declare -A ABI_APKS=()
 for abi in arm64-v8a armeabi-v7a x86_64; do
   SRC="$APK_OUT/app-${abi}-release.apk"
   if [[ -f "$SRC" ]]; then
-    DEST="$DIST_DIR/KTuber-v${NEW_FULL}-${abi}.apk"
+    DEST="$DIST_DIR/KTuber-${RELEASE_TAG}-${abi}.apk"
     cp -f "$SRC" "$DEST"
     ln -sf "$(basename "$DEST")" "$DIST_DIR/KTuber-latest-${abi}.apk"
     ABI_APKS["$abi"]="$DEST"
@@ -176,29 +233,73 @@ for abi in arm64-v8a armeabi-v7a x86_64; do
   fi
 done
 
-# Write version.json metadata for future OTA update checks.
-{
-  echo "{"
-  echo "  \"versionName\": \"${NEW_NAME}\","
-  echo "  \"versionCode\": ${NEW_CODE},"
-  echo "  \"version\": \"${NEW_FULL}\","
-  echo "  \"builtAt\": \"${BUILT_AT}\","
-  echo "  \"apks\": {"
-  FIRST=true
+python3 - "$DIST_DIR/version.json" "$NEW_NAME" "$NEW_CODE" "$NEW_FULL" "$BUILT_AT" "$CHANGELOG" "$BASE_DOWNLOAD_URL" "$REMOTE_CONFIG_URL" "$MIN_VERSION_CODE" \
+  "${ABI_APKS[arm64-v8a]:-}" "${ABI_APKS[armeabi-v7a]:-}" "${ABI_APKS[x86_64]:-}" <<'PY'
+import hashlib, json, os, sys
+
+out_path, ver_name, ver_code, ver_full, built_at, changelog, base_url, remote_config_url, min_code, arm64, armv7, x64 = sys.argv[1:13]
+apks = {}
+for abi, path in [("arm64-v8a", arm64), ("armeabi-v7a", armv7), ("x86_64", x64)]:
+    if not path or not os.path.isfile(path):
+        continue
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    fname = os.path.basename(path)
+    entry = {
+        "file": fname,
+        "sha256": h.hexdigest(),
+        "sizeBytes": os.path.getsize(path),
+    }
+    if base_url:
+        entry["url"] = base_url.rstrip("/") + "/" + fname
+    apks[abi] = entry
+
+manifest = {
+    "versionName": ver_name,
+    "versionCode": int(ver_code),
+    "version": ver_full,
+    "builtAt": built_at,
+    "apks": apks,
+}
+if changelog:
+    manifest["changelog"] = changelog
+if base_url:
+    manifest["baseDownloadUrl"] = base_url
+if remote_config_url:
+    manifest["remoteConfigUrl"] = remote_config_url
+if min_code:
+    manifest["minSupportedVersionCode"] = int(min_code)
+
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(manifest, f, ensure_ascii=False, indent=2)
+    f.write("\n")
+PY
+echo "  -> $DIST_DIR/version.json"
+
+if [[ "$PUBLISH_GITHUB" == true ]]; then
+  if ! command -v gh >/dev/null 2>&1; then
+    echo "Error: gh CLI not found for --publish-github" >&2
+    exit 1
+  fi
+  GH_ASSETS=("$DIST_DIR/version.json")
+  if [[ -n "$ENGINE_CONFIG_PATH" && -f "$ENGINE_CONFIG_PATH" ]]; then
+    GH_ASSETS+=("$ENGINE_CONFIG_PATH")
+  fi
   for abi in arm64-v8a armeabi-v7a x86_64; do
     if [[ -n "${ABI_APKS[$abi]:-}" ]]; then
-      FILE="$(basename "${ABI_APKS[$abi]}")"
-      SHA="$(sha256sum "${ABI_APKS[$abi]}" | awk '{print $1}')"
-      if [[ "$FIRST" == false ]]; then echo ","; fi
-      FIRST=false
-      printf '    "%s": { "file": "%s", "sha256": "%s" }' "$abi" "$FILE" "$SHA"
+      GH_ASSETS+=("${ABI_APKS[$abi]}")
     fi
   done
-  echo ""
-  echo "  }"
-  echo "}"
-} > "$DIST_DIR/version.json"
-echo "  -> $DIST_DIR/version.json"
+  GH_NOTES="${CHANGELOG:-KTuber ${RELEASE_TAG}}"
+  GH_ARGS=(release create "$RELEASE_TAG" "${GH_ASSETS[@]}" --title "KTuber ${RELEASE_TAG}" --notes "$GH_NOTES")
+  if [[ -n "$GITHUB_REPO" ]]; then
+    GH_ARGS+=(--repo "$GITHUB_REPO")
+  fi
+  echo "Publishing GitHub release ${RELEASE_TAG}..."
+  gh "${GH_ARGS[@]}"
+fi
 
 if [[ "$DO_INSTALL" == true ]]; then
   if ! command -v adb >/dev/null 2>&1; then

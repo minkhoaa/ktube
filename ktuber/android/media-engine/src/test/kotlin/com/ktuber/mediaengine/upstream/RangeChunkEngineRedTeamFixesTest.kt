@@ -29,6 +29,61 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33])
 class RangeChunkEngineRedTeamFixesTest {
 
+    private fun verifyInterval(length: Long, coordinates: String? = null, advertised: Long = length) {
+        val upstream = object : ChunkUpstream {
+            override val responseHeaders = buildMap {
+                if (coordinates != null) put("content-range", listOf(coordinates))
+                if (advertised >= 0) put("Content-Length", listOf(advertised.toString()))
+            }
+            override val currentUrl: String? = null
+            override fun open(spec: ChunkRequestSpec) = length
+            override fun read(buffer: ByteArray, offset: Int, length: Int) = -1
+            override fun close() = Unit
+        }
+        val engine = RangeChunkEngine(upstream, requestCounter = AtomicLong())
+        val spec = ChunkRequestSpec("https://rr1.googlevideo.com/videoplayback?clen=32", 8, 8, 1, null, emptyMap())
+        try {
+            engine.open(spec)
+            if (length == -1L) readAll(engine)
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test fun knownClenShortResponseIsNotDefinitiveEof() {
+        org.junit.Assert.assertThrows(java.io.EOFException::class.java) { verifyInterval(4) }
+        org.junit.Assert.assertThrows(java.io.EOFException::class.java) { verifyInterval(-1) }
+    }
+
+    @Test fun knownClenZeroOriginResponseFails() {
+        org.junit.Assert.assertThrows(java.io.EOFException::class.java) { verifyInterval(0) }
+    }
+
+    @Test fun wrongContentRangeStartIsRejected() {
+        org.junit.Assert.assertThrows(IOException::class.java) { verifyInterval(8, "bytes 0-7/32") }
+    }
+
+    @Test fun wrongSameLengthResponseIsRejectedWhenCoordinatesAvailable() {
+        verifyInterval(8, "bytes 8-15/32")
+        for (header in listOf("bytes 9-16/32", "bytes 8-15/33", "bytes 8-14/32", "bytes 8-16/*", "broken")) {
+            org.junit.Assert.assertThrows(IOException::class.java) { verifyInterval(8, header) }
+        }
+        org.junit.Assert.assertThrows(IOException::class.java) { verifyInterval(8, "bytes 8-15/32", 7) }
+    }
+
+    @Test fun redirectNotReusedAcrossNetworkEpochs() {
+        var epoch = 1L
+        val cache = RedirectUrlCache().apply { currentNetworkEpoch = { epoch } }
+        cache.put("origin", "wifi")
+        assertEquals("wifi", cache.get("origin"))
+        epoch++
+        assertEquals(null, cache.get("origin"))
+        cache.put("origin", "cellular")
+        cache.put("origin", "wifi", 1L)
+        cache.remove("origin", "cellular", 1L)
+        assertEquals("cellular", cache.get("origin"))
+    }
+
     private fun makePattern(size: Int): ByteArray =
         ByteArray(size) { i -> ((i * 29 + 11) and 0xFF).toByte() }
 
@@ -63,7 +118,6 @@ class RangeChunkEngineRedTeamFixesTest {
                 throw IOException("Simulated 503 on redirected edge ${failRule.first}")
             }
 
-            // Simulate HTTP 302 redirect whenever hitting rr1-origin.
             activeUrl = if (spec.url.contains("rr1-origin.googlevideo.com") && redirectHostForOriginal != null) {
                 val targetHost = if (!redirectedOnce) {
                     redirectedOnce = true
@@ -107,7 +161,7 @@ class RangeChunkEngineRedTeamFixesTest {
 
     @Test
     fun boundedDashSegmentUpTo4MiBSendsSingleRangeRequestWithout256KiBSplit() {
-        val total = 5 * 1024 * 1024 // 5 MiB file
+        val total = 5 * 1024 * 1024
         val media = makePattern(total)
         val upstream = RedirectingFakeUpstream(media)
         val engine = RangeChunkEngine(
@@ -118,7 +172,6 @@ class RangeChunkEngineRedTeamFixesTest {
         )
         val url = "https://rr2---sn-42u-nbos.googlevideo.com/videoplayback?itag=248&clen=$total"
 
-        // Case 1: Typical 1.5 MiB DASH segment -> MUST send 1 single &range= request (no 256 KiB split!).
         val segOffset = 700L
         val segLen = 1_536_000L
         assertEquals(
@@ -132,7 +185,6 @@ class RangeChunkEngineRedTeamFixesTest {
         assertEquals("1.5 MiB DASH segment must be fetched in 1 single request", 1, upstream.recordedUrls.size)
         assertTrue(upstream.recordedUrls[0].contains("range=700-${segOffset + segLen - 1}&rn=1"))
 
-        // Case 2: Exact 4 MiB boundary -> STILL 1 single request!
         upstream.recordedUrls.clear()
         val exact4MiB = 4L * 1024L * 1024L
         assertEquals(
@@ -146,7 +198,6 @@ class RangeChunkEngineRedTeamFixesTest {
         assertEquals("Exact 4 MiB DASH segment must be fetched in 1 single request", 1, upstream.recordedUrls.size)
         assertTrue(upstream.recordedUrls[0].contains("range=0-${exact4MiB - 1}&rn=2"))
 
-        // Case 3: 4 MiB + 1 byte (> 4 MiB) -> MUST ramp up 256 KiB -> 2 MiB -> remainder!
         upstream.recordedUrls.clear()
         val over4MiB = exact4MiB + 1L
         assertEquals(
@@ -165,12 +216,7 @@ class RangeChunkEngineRedTeamFixesTest {
 
     @Test
     fun reuses302RedirectTargetWithinOpenSessionAndFallsBackToOriginalUrlOnError() {
-        // 5 MiB open-ended -> 4 chunks: 256 KiB (chunk 0), 2 MiB (chunk 1), 2 MiB (chunk 2), 768 KiB (chunk 3).
         val media = makePattern(5 * 1024 * 1024)
-        // Chunk 0 hits rr1-origin -> redirects to rr5-edge.
-        // Chunk 1 reuses rr5-edge (no 302!).
-        // Chunk 2 hits rr5-edge (recordedUrls #3) -> simulated 503 IOException -> falls back to rr1-origin -> redirects to rr6-edge!
-        // Chunk 3 reuses rr6-edge!
         val upstream = RedirectingFakeUpstream(
             backing = media,
             redirectHostForOriginal = "rr5-edge.googlevideo.com",
@@ -197,7 +243,6 @@ class RangeChunkEngineRedTeamFixesTest {
         assertTrue("Chunk 2 falls back to rr1-origin on error", upstream.recordedUrls[3].contains("rr1-origin.googlevideo.com"))
         assertTrue("Chunk 3 reuses new 302 rr6-edge directly", upstream.recordedUrls[4].contains("rr6-edge.googlevideo.com"))
 
-        // After close(), a new open() must start fresh from originUrl (never leaking prior session redirect!).
         upstream.recordedUrls.clear()
         engine.open(ChunkRequestSpec(originUrl, 0L, 1024L, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
         readAll(engine)
@@ -280,28 +325,24 @@ class RangeChunkEngineRedTeamFixesTest {
             clockMs = { nowMs },
         )
 
-        // 1. URL with decoded vd= matching encoded bundle.visitorData -> injects &pot=!
         val matchingUrl = "https://rr2---sn-42u-nbos.googlevideo.com/videoplayback?itag=248&vd=$vdADecoded&clen=${media.size}"
         engine.open(ChunkRequestSpec(matchingUrl, 0L, 1024L, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
         readAll(engine)
         engine.close()
         assertTrue(upstream.recordedUrls.last().contains("pot=$validPotA"))
 
-        // 2. URL with DIFFERENT vd= -> MUST NOT inject mismatched &pot=!
         val mismatchedUrl = "https://rr2---sn-42u-nbos.googlevideo.com/videoplayback?itag=248&vd=$vdB&clen=${media.size}"
         engine.open(ChunkRequestSpec(mismatchedUrl, 0L, 1024L, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
         readAll(engine)
         engine.close()
         assertFalse("Must NOT inject pot when URL vd= mismatches token visitorData", upstream.recordedUrls.last().contains("pot="))
 
-        // 3. Expired PoTokenBundle -> MUST NOT inject &pot=!
         nowMs += 60_000L
         engine.open(ChunkRequestSpec(matchingUrl, 0L, 1024L, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
         readAll(engine)
         engine.close()
         assertFalse("Must NOT inject expired PoTokenBundle", upstream.recordedUrls.last().contains("pot="))
 
-        // 4. Implausible/corrupt PoToken -> MUST NOT inject &pot=!
         nowMs = 1_000_000L
         currentBundle = PoTokenBundle(vdAEncoded, "bad short", nowMs, nowMs + 60_000L, "test")
         engine.open(ChunkRequestSpec(matchingUrl, 0L, 1024L, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
@@ -309,13 +350,10 @@ class RangeChunkEngineRedTeamFixesTest {
         engine.close()
         assertFalse("Must NOT inject implausible poToken", upstream.recordedUrls.last().contains("pot="))
 
-        // 5. Mid-session visitorData rotation across chunks: chunk 0 gets potA (VD_A),
-        //    bundle rotates to VD_B before chunk 1 -> chunk 1 MUST NOT inject mismatched potB!
         currentBundle = PoTokenBundle(vdAEncoded, validPotA, nowMs, nowMs + 60_000L, "webview_botguard")
         val plainUrl = "https://rr2---sn-42u-nbos.googlevideo.com/videoplayback?itag=248&clen=${media.size}"
         upstream.recordedUrls.clear()
         engine.open(ChunkRequestSpec(plainUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
-        // Read exact 256 KiB (chunk 0).
         val firstChunk = ByteArray(256 * 1024)
         var got = 0
         while (got < firstChunk.size) {
@@ -323,7 +361,6 @@ class RangeChunkEngineRedTeamFixesTest {
         }
         assertTrue(upstream.recordedUrls[0].contains("pot=$validPotA"))
 
-        // Rotate PoTokenProvider to a DIFFERENT visitorData before chunk 1 opens.
         currentBundle = PoTokenBundle(vdB, validPotB, nowMs, nowMs + 60_000L, "webview_botguard")
         readAll(engine)
         engine.close()
@@ -341,7 +378,7 @@ class RangeChunkEngineRedTeamFixesTest {
         val validPot = "MnMedia3ValidPoToken1234567890"
         poTokenProvider.seedTokenForTest(visitorData = vdA, poToken = validPot)
 
-        val payload = makePattern(1_000_000) // ~1 MiB DASH segment
+        val payload = makePattern(1_000_000)
         val openedUris = ArrayList<String>()
         val fakeUpstream = object : BaseDataSource(true), HttpDataSource {
             private var slice: ByteArray? = null
@@ -387,7 +424,6 @@ class RangeChunkEngineRedTeamFixesTest {
         }
 
         try {
-            // 1. Bounded 1 MiB DASH DataSpec with matching session -> 1 single request with &pot=!
             val factory = YouTubeRangeDataSourceFactory(
                 upstreamFactory = upstreamFactory,
                 poTokenProvider = poTokenProvider,
@@ -416,7 +452,6 @@ class RangeChunkEngineRedTeamFixesTest {
             assertTrue(openedUris[0].contains("pot=$validPot"))
             assertFalse(openedUris[0].contains("pot=&"))
 
-            // 2. Mismatched expectedVisitorData -> suppresses &pot=!
             openedUris.clear()
             val mismatchedFactory = YouTubeRangeDataSourceFactory(
                 upstreamFactory = upstreamFactory,
@@ -434,6 +469,25 @@ class RangeChunkEngineRedTeamFixesTest {
             ds2.close()
             assertEquals(1, openedUris.size)
             assertFalse(openedUris[0].contains("pot="))
+
+            openedUris.clear()
+            val nonWebFactory = YouTubeRangeDataSourceFactory(
+                upstreamFactory = upstreamFactory,
+                poTokenProvider = poTokenProvider,
+                expectedVisitorData = vdA,
+                injectPoToken = false,
+            )
+            val ds3 = nonWebFactory.createDataSource()
+            ds3.open(
+                DataSpec.Builder()
+                    .setUri(Uri.parse("https://rr2---sn-42u-nbos.googlevideo.com/videoplayback?itag=248"))
+                    .setPosition(0L)
+                    .setLength(1024L)
+                    .build(),
+            )
+            ds3.close()
+            assertEquals(1, openedUris.size)
+            assertFalse("Non-WEB client must not receive WebPO pot= parameter", openedUris[0].contains("pot="))
         } finally {
             poTokenProvider.release()
             httpEngine.close()
@@ -442,7 +496,6 @@ class RangeChunkEngineRedTeamFixesTest {
 
     @Test
     fun visitorDataNormalizationPreservesPlusAndNonGoogleVideoRedirectIsNeverCached() {
-        // Percent-encoded, double-encoded, decoded, and unpadded forms must match while preserving '+'.
         assertTrue(
             YouTubeUrlRewriter.visitorDataMatches(
                 "CgtA+B/C123%3D%3D",
@@ -462,7 +515,6 @@ class RangeChunkEngineRedTeamFixesTest {
             ),
         )
 
-        // Non-googlevideo redirect URL (e.g. captive portal) must NOT be cached for chunk 1.
         val media = makePattern(512 * 1024)
         val recorded = ArrayList<String>()
         val captiveRedirectUpstream = object : ChunkUpstream {
@@ -514,7 +566,7 @@ class RangeChunkEngineRedTeamFixesTest {
 
     @Test
     fun redirectedSessionStripsEchoedPotSoRefreshedOrExpiredTokensUpdateCleanly() {
-        val media = makePattern(768 * 1024) // 3 chunks of 256 KiB each
+        val media = makePattern(768 * 1024)
         var nowMs = 1_000_000L
         val vdA = "Cgt6d1d5b1V4a0V3WSiI2s2-BjIKCgJWThIEGgAgUw%3D%3D"
         val potA1 = "MnFirstTokenForSessionA1234567890"
@@ -548,19 +600,16 @@ class RangeChunkEngineRedTeamFixesTest {
             return out
         }
 
-        // Chunk 0 hits origin with potA1 -> 302 to rr5-edge (echoing pot=potA1!).
         val c0 = readExact(256 * 1024)
         assertTrue(upstream.recordedUrls[0].contains("rr1-origin.googlevideo.com"))
         assertTrue(upstream.recordedUrls[0].contains("pot=$potA1"))
 
-        // Refresh token to potA2 before Chunk 1 -> Chunk 1 reuses rr5-edge AND upgrades to potA2!
         currentBundle = PoTokenBundle(vdA, potA2, nowMs, nowMs + 60_000L, "webview_botguard")
         val c1 = readExact(256 * 1024)
         assertTrue(upstream.recordedUrls[1].contains("rr5-edge.googlevideo.com"))
         assertTrue("Refreshed token potA2 must replace echoed potA1", upstream.recordedUrls[1].contains("pot=$potA2"))
         assertFalse("Stale echoed potA1 must not remain", upstream.recordedUrls[1].contains(potA1))
 
-        // Expire token before Chunk 2 -> Chunk 2 reuses rr5-edge WITHOUT sending expired pot!
         nowMs += 60_000L
         val c2 = readExact(256 * 1024)
         engine.close()
@@ -569,7 +618,6 @@ class RangeChunkEngineRedTeamFixesTest {
         assertFalse("Expired pot must NOT leak from cached 302 URL", upstream.recordedUrls[2].contains("pot="))
         assertArrayEquals(media, c0 + c1 + c2)
 
-        // Contrast: if originalSpec.url ALREADY had a server-provided pot=, preserve it across 302 chunks.
         upstream.recordedUrls.clear()
         val serverPotUrl = "https://rr1-origin.googlevideo.com/videoplayback?itag=248&pot=SERVER_SIGNED_POT&clen=${media.size}"
         engine.open(ChunkRequestSpec(serverPotUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
@@ -585,7 +633,6 @@ class RangeChunkEngineRedTeamFixesTest {
         val media = makePattern(512 * 1024)
         val originUrl = "https://rr1-origin.googlevideo.com/videoplayback?itag=248&clen=${media.size}"
 
-        // Case 1: Redirected edge throws HTTP 416 on Chunk 1 despite known clen -> fall back to origin!
         val recorded416 = ArrayList<String>()
         val upstream416 = object : ChunkUpstream {
             private var slice: ByteArray? = null
@@ -634,7 +681,6 @@ class RangeChunkEngineRedTeamFixesTest {
         assertTrue(recorded416[1].contains("rr5-edge.googlevideo.com"))
         assertTrue(recorded416[2].contains("rr1-origin.googlevideo.com"))
 
-        // Case 2: Redirected edge returns 0 bytes on Chunk 1 despite known clen -> fall back to origin!
         val recordedZero = ArrayList<String>()
         val upstreamZero = object : ChunkUpstream {
             private var slice: ByteArray? = null
@@ -689,7 +735,6 @@ class RangeChunkEngineRedTeamFixesTest {
 
     @Test
     fun urlRewriterBoundaryCasesDuplicateEmptyVdHeaderConflictAndClosedDataSourceUri() {
-        // 1. First-param ?pot=, only-param ?pot=, percent-encoded space pot=%20, similar names & fragment preserved.
         val firstEmptyPot = YouTubeUrlRewriter.rewritePlaybackUrl(
             url = "https://rr2.googlevideo.com/videoplayback?pot=&itag=248&depot=keep&hotspot=&orange=1&urn=2#frag",
             rangeStart = 0L,
@@ -712,7 +757,6 @@ class RangeChunkEngineRedTeamFixesTest {
             onlyEmptyPot,
         )
 
-        // 2. Duplicate empty vd= followed by real vd= MUST still extract real vd= and block mismatched pot!
         val vdA = "Cgt6d1d5b1V4a0V3WSiI2s2-BjIKCgJWThIEGgAgUw%3D%3D"
         val vdB = "CgtBQkNERUZHSElKSyi9u82-BjIKCgJWThIEGgAgUQ%3D%3D"
         val dupVdUrl = "https://rr2.googlevideo.com/videoplayback?itag=248&vd=&vd=$vdB&clen=1024"
@@ -733,7 +777,6 @@ class RangeChunkEngineRedTeamFixesTest {
         engine.close()
         assertFalse("Duplicate empty vd= must not bypass mismatched vdB check", upstream.recordedUrls.last().contains("pot="))
 
-        // 3. Matching expectedVisitorData + conflicting X-Goog-Visitor-Id header MUST block pot injection!
         upstream.recordedUrls.clear()
         val plainUrl = "https://rr2.googlevideo.com/videoplayback?itag=248&clen=1024"
         engine.open(
@@ -750,7 +793,6 @@ class RangeChunkEngineRedTeamFixesTest {
         engine.close()
         assertFalse("Conflicting X-Goog-Visitor-Id header must block pot injection", upstream.recordedUrls.last().contains("pot="))
 
-        // 4. YouTubeRangeDataSource.getUri() must return null after close() even if upstream retains stale uri.
         val context = ApplicationProvider.getApplicationContext<Context>()
         val httpEngine = UnifiedHttpEngine(context)
         val poProvider = PoTokenProvider(context, httpEngine)
@@ -758,10 +800,10 @@ class RangeChunkEngineRedTeamFixesTest {
             private var lastUri: Uri? = null
             override fun open(dataSpec: DataSpec): Long {
                 lastUri = dataSpec.uri
-                return 0L
+                return 1024L
             }
             override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
-            override fun getUri(): Uri? = lastUri // Intentionally does NOT clear on close()!
+            override fun getUri(): Uri? = lastUri
             override fun getResponseCode(): Int = 200
             override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
             override fun setRequestProperty(name: String, value: String) = Unit
@@ -785,5 +827,168 @@ class RangeChunkEngineRedTeamFixesTest {
             poProvider.release()
             httpEngine.close()
         }
+    }
+
+    private class StatefulPassthroughUpstream(
+        private val openBehavior: (callIndex: Int, spec: ChunkRequestSpec) -> Long,
+        private val closeFailure: IOException? = null,
+        private val body: ByteArray = "#EXTM3U\n".toByteArray(),
+    ) : ChunkUpstream {
+        var openCalls = 0
+        var closeCalls = 0
+        private var stickyException: Throwable? = null
+        private var cursor = 0
+        private var activeUrl: String? = null
+
+        override fun open(spec: ChunkRequestSpec): Long {
+            stickyException?.let { throw IOException("Sticky failure because upstream.close() was never called", it) }
+            openCalls++
+            return try {
+                val len = openBehavior(openCalls, spec)
+                activeUrl = spec.url
+                cursor = 0
+                len
+            } catch (t: Throwable) {
+                stickyException = t
+                throw t
+            }
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            val rem = body.size - cursor
+            if (rem <= 0) return RangeChunkEngine.RESULT_END_OF_INPUT
+            val n = minOf(rem, length)
+            System.arraycopy(body, cursor, buffer, offset, n)
+            cursor += n
+            return n
+        }
+
+        override val currentUrl: String? get() = activeUrl
+        override val responseHeaders: Map<String, List<String>>
+            get() = if (activeUrl != null) mapOf("Content-Type" to listOf("application/vnd.apple.mpegurl")) else emptyMap()
+
+        override fun close() {
+            closeCalls++
+            stickyException = null
+            activeUrl = null
+            cursor = 0
+            closeFailure?.let { throw it }
+        }
+    }
+
+    @Test
+    fun failedPassthroughOpenClosesUpstreamExactlyOnce() {
+        val primaryError = IOException("Transient HLS playlist timeout")
+        val upstream = StatefulPassthroughUpstream(
+            openBehavior = { _, _ -> throw primaryError },
+        )
+        val engine = RangeChunkEngine(upstream = upstream, requestCounter = AtomicLong(0L))
+        val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8"
+
+        val thrown = try {
+            engine.open(ChunkRequestSpec(hlsUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
+            null
+        } catch (e: IOException) {
+            e
+        }
+
+        assertEquals(primaryError, thrown)
+        assertEquals("Failed passthrough open must immediately close underlying HTTP source", 1, upstream.closeCalls)
+        assertEquals(null, engine.currentUrl)
+        assertTrue(engine.responseHeaders.isEmpty())
+    }
+
+    @Test
+    fun failedPassthroughOpenCanRetrySameStatefulDataSource() {
+        val playlist = "#EXTM3U\n#EXT-X-VERSION:3\n".toByteArray()
+        val upstream = StatefulPassthroughUpstream(
+            openBehavior = { call, _ ->
+                if (call == 1) throw IOException("Transient 503 on HLS playlist")
+                playlist.size.toLong()
+            },
+            body = playlist,
+        )
+        val engine = RangeChunkEngine(upstream = upstream, requestCounter = AtomicLong(0L))
+        val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_playlist/index.m3u8"
+
+        try {
+            engine.open(ChunkRequestSpec(hlsUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
+            throw AssertionError("Expected first open to fail")
+        } catch (_: IOException) {
+        }
+        engine.close()
+
+        val len = engine.open(ChunkRequestSpec(hlsUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
+        assertEquals(playlist.size.toLong(), len)
+        assertArrayEquals(playlist, readAll(engine))
+        engine.close()
+
+        assertEquals(2, upstream.openCalls)
+        assertEquals("One close for failed open + one close for successful retry (no double-close)", 2, upstream.closeCalls)
+    }
+
+    @Test
+    fun failedOpenPreservesOriginalExceptionWhenCloseFails() {
+        val primaryError = IOException("Primary HTTP 502 error")
+        val cleanupError = IOException("Secondary close failure")
+        val upstream = StatefulPassthroughUpstream(
+            openBehavior = { _, _ -> throw primaryError },
+            closeFailure = cleanupError,
+        )
+        val engine = RangeChunkEngine(upstream = upstream, requestCounter = AtomicLong(0L))
+        val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8"
+
+        val thrown = try {
+            engine.open(ChunkRequestSpec(hlsUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
+            null
+        } catch (e: IOException) {
+            e
+        }
+
+        assertEquals("Primary open exception must be preserved", primaryError, thrown)
+        assertTrue(
+            "Secondary close exception must be attached as suppressed",
+            thrown!!.suppressed.contains(cleanupError),
+        )
+        assertEquals(1, upstream.closeCalls)
+    }
+
+    @Test
+    fun failedOpenFollowedByCallerCloseIsIdempotent() {
+        val upstream = StatefulPassthroughUpstream(
+            openBehavior = { _, _ -> throw IOException("Network reset") },
+        )
+        val engine = RangeChunkEngine(upstream = upstream, requestCounter = AtomicLong(0L))
+        val mpdUrl = "https://manifest.googlevideo.com/api/manifest/dash/live.mpd"
+
+        try {
+            engine.open(ChunkRequestSpec(mpdUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
+            throw AssertionError("Expected open to fail")
+        } catch (_: IOException) {
+        }
+
+        engine.close()
+        engine.close()
+        assertEquals("Caller close() after failed open must not double-close upstream", 1, upstream.closeCalls)
+    }
+
+    @Test
+    fun cancelledPassthroughOpenReleasesUnderlyingRequest() {
+        val cancellation = java.util.concurrent.CancellationException("Load canceled mid-open")
+        val upstream = StatefulPassthroughUpstream(
+            openBehavior = { _, _ -> throw cancellation },
+        )
+        val engine = RangeChunkEngine(upstream = upstream, requestCounter = AtomicLong(0L))
+        val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/master.m3u8"
+
+        val thrown = try {
+            engine.open(ChunkRequestSpec(hlsUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
+            null
+        } catch (e: java.util.concurrent.CancellationException) {
+            e
+        }
+
+        assertEquals(cancellation, thrown)
+        assertEquals("Cancelled passthrough open must release underlying request", 1, upstream.closeCalls)
     }
 }

@@ -38,6 +38,9 @@ class JsonSubscriptionsStore implements LocalSubscriptionsStore {
 
   final AtomicJsonStore<Map<String, SubscribedChannel>> _store;
 
+  AtomicJsonReplacement backupReplacement(List<Object?> rows) =>
+      _store.replacement(rows);
+
   @override
   Future<List<SubscribedChannel>> getSubscriptions() async =>
       List.unmodifiable((await _store.read()).values);

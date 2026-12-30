@@ -3,13 +3,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:ktuber/core/player/player_state.dart';
+import 'package:ktuber/core/player/playback_queue.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
 import 'package:ktuber/core/innertube/models/watch_next_response.dart';
 import 'package:ktuber/features/player/presentation/miniplayer_view.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/player/presentation/video_player_view.dart';
+import 'package:ktuber/features/player/presentation/widgets/related_videos_list.dart';
+import 'package:ktuber/features/player/presentation/widgets/player_more_options_sheet.dart';
 import 'package:ktuber/features/settings/providers/settings_provider.dart';
 import '../../core/player/queue_fixture.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 const sampleVideo = VideoItem(
   id: 'test_id',
@@ -55,12 +59,16 @@ bool _expanded(WidgetTester tester) => ProviderScope.containerOf(
 ).read(playerExpandedProvider);
 
 void main() {
-  testWidgets('background action resumes audio, keeps screen off, and expansion restores video', (t) async {
+  testWidgets('audio-only persists across expansion until video is enabled', (
+    t,
+  ) async {
     final screen = <bool>[];
     t.binding.defaultBinaryMessenger.setMockMethodCallHandler(
       const MethodChannel('com.ktuber/system_player'),
       (call) async {
-        if (call.method == 'setKeepScreenOn') screen.add(call.arguments['enabled'] as bool);
+        if (call.method == 'setKeepScreenOn') {
+          screen.add(call.arguments['enabled'] as bool);
+        }
         return false;
       },
     );
@@ -71,28 +79,54 @@ void main() {
     await t.pump();
     expect(screen.last, isTrue);
     await f.player.pause();
-    await t.pumpWidget(UncontrolledProviderScope(
-      container: f.scope,
-      child: MaterialApp(home: Scaffold(body: Consumer(builder: (_, ref, _) =>
-        ref.watch(playerExpandedProvider)
-          ? VideoPlayerView(onCollapse: () => f.scope.read(playerExpandedProvider.notifier).state = false)
-          : const MiniplayerView()))),
-    ));
+    f.scope.read(settingsProvider.notifier).setBackgroundPlayMode('off');
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: f.scope,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (_, ref, _) => ref.watch(playerExpandedProvider)
+                  ? VideoPlayerView(
+                      onCollapse: () =>
+                          f.scope.read(playerExpandedProvider.notifier).state =
+                              false,
+                    )
+                  : const MiniplayerView(),
+            ),
+          ),
+        ),
+      ),
+    );
     await t.pump();
-    await t.ensureVisible(find.text('Phát nền'));
-    await t.tap(find.text('Phát nền'));
+    await t.ensureVisible(find.text('Chỉ âm thanh'));
+    await t.tap(find.text('Chỉ âm thanh'));
     await t.pump();
     await t.pump();
     expect(f.scope.read(playerProvider).isPlaying, isTrue);
     expect(f.scope.read(playerProvider).isAudioOnlyMode, isTrue);
-    expect(find.text('Đang nghe nền (chỉ âm thanh)'), findsOneWidget);
+    expect(find.text('Chỉ âm thanh'), findsOneWidget);
+    expect(
+      find.text('Phát nền khi rời ứng dụng đang tắt trong Cài đặt.'),
+      findsOneWidget,
+    );
     expect(screen.last, isFalse);
-    await t.tap(find.byIcon(Icons.headphones));
+    await t.tap(find.byIcon(KtuberIcons.headphones));
+    await t.pump();
+    expect(f.scope.read(playerProvider).isAudioOnlyMode, isTrue);
+    expect(find.byKey(const ValueKey('audio_player_artwork')), findsOneWidget);
+    final showVideo = find.text('Hiện video');
+    await t.ensureVisible(showVideo);
+    await t.tap(showVideo);
     await t.pump();
     expect(f.scope.read(playerProvider).isAudioOnlyMode, isFalse);
     expect(screen.last, isTrue);
-    expect(f.backend.calls.where((c) => c.method == 'setAudioOnlyMode').map((c) => c.args['enabled']), [true, false]);
-    f.scope.read(settingsProvider.notifier).setBackgroundPlayMode('off');
+    expect(
+      f.backend.calls
+          .where((c) => c.method == 'setAudioOnlyMode')
+          .map((c) => c.args['enabled']),
+      [true, false],
+    );
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await t.pump();
     expect(f.scope.read(playerProvider).isPlaying, isFalse);
@@ -100,11 +134,149 @@ void main() {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
   });
 
+  testWidgets('Watch and miniplayer pause and resume during buffering', (
+    t,
+  ) async {
+    final f = QueueFixture();
+    await f.player.playVideo(clip('buffering'));
+    f.backend.emit('main', 'state', {
+      'status': 'buffering',
+      'playWhenReady': true,
+    });
+    final expanded = f.scope.read(playerExpandedProvider.notifier)
+      ..state = true;
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: f.scope,
+        child: MaterialApp(
+          home: Scaffold(
+            body: Consumer(
+              builder: (_, ref, _) {
+                return ref.watch(playerExpandedProvider)
+                    ? VideoPlayerView(onCollapse: () {})
+                    : const MiniplayerView();
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    await t.pump();
+    for (final watch in [true, false]) {
+      expanded.state = watch;
+      await t.pump();
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+      await t.tap(find.byTooltip('Tạm dừng'));
+      await t.pump();
+      expect(f.backend.calls.last.method, 'pause');
+      expect(f.scope.read(playerProvider).isLoading, isTrue);
+      expect(f.scope.read(playerProvider).intendsToPlay, isFalse);
+      expect(find.byType(CircularProgressIndicator), findsWidgets);
+      await t.tap(find.byTooltip('Phát'));
+      await t.pump();
+      expect(f.backend.calls.last.method, 'resume');
+      expect(f.scope.read(playerProvider).isLoading, isTrue);
+      expect(f.scope.read(playerProvider).intendsToPlay, isTrue);
+    }
+    f.backend.emit('main', 'state', {
+      'status': 'buffering',
+      'playWhenReady': false,
+    });
+    await t.pump();
+    expect(find.byTooltip('Phát'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Watch and player options report a rejected audio-only switch', (
+    t,
+  ) async {
+    final f = QueueFixture();
+    f.backend.acceptSelection = false;
+    await f.player.playVideo(clip('switch'));
+    f.status('playing');
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: f.scope,
+        child: MaterialApp(
+          home: Scaffold(body: VideoPlayerView(onCollapse: () {})),
+        ),
+      ),
+    );
+    await t.pump();
+    final action = find.text('Chỉ âm thanh');
+    await t.ensureVisible(action);
+    await t.tap(action);
+    await t.pumpAndSettle();
+    final error = find.text('Không thể bật chế độ chỉ âm thanh');
+    expect(error, findsOneWidget);
+    expect(f.scope.read(playerProvider).isAudioOnlyMode, isFalse);
+
+    await t.tap(find.byTooltip('Cài đặt'));
+    await t.pumpAndSettle();
+    final sheetAction = find.descendant(
+      of: find.byType(PlayerMoreOptionsSheet),
+      matching: action,
+    );
+    await t.ensureVisible(sheetAction);
+    await t.tap(sheetAction);
+    await t.pumpAndSettle();
+    expect(error, findsOneWidget);
+    expect(f.scope.read(playerProvider).isAudioOnlyMode, isFalse);
+    expect(
+      f.backend.calls.where((c) => c.method == 'setAudioOnlyMode'),
+      hasLength(2),
+    );
+    await t.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Watch plays a related video ahead of the existing queue', (
+    t,
+  ) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(400, 900);
+    addTearDown(t.view.reset);
+    final f = QueueFixture();
+    await f.player.playPlaylist([clip('current'), clip('queued')]);
+    f.status('playing');
+    await t.pumpWidget(
+      UncontrolledProviderScope(
+        container: f.scope,
+        child: MaterialApp(
+          home: Scaffold(body: VideoPlayerView(onCollapse: () {})),
+        ),
+      ),
+    );
+    await t.pump(const Duration(milliseconds: 350));
+    await t.pump();
+    final related = find.byType(RelatedVideoTile);
+    await t.scrollUntilVisible(
+      related,
+      100,
+      scrollable: find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .first,
+    );
+    await t.tap(related);
+    await t.pump();
+    final queue = f.scope.read(playbackQueueProvider);
+    expect(f.current, 'related');
+    expect(queue.currentIndex, 1);
+    expect(queue.items.map((e) => e.video.id), [
+      'current',
+      'related',
+      'queued',
+    ]);
+    expect(queue.sourceType, QueueSourceType.playlist);
+    await t.pump(const Duration(milliseconds: 350));
+  });
+
   testWidgets(
     'Next is disabled without related videos and plays in place at 320dp',
     (tester) async {
       final player = await _pump(tester, scale: 1.6);
-      final next = find.widgetWithIcon(IconButton, Icons.skip_next_rounded);
+      final next = find.widgetWithIcon(IconButton, KtuberIcons.skipNext);
       expect(tester.widget<IconButton>(next).onPressed, isNull);
       player.update(
         _initial.copyWith(
@@ -186,9 +358,9 @@ void main() {
       addTearDown(tester.view.reset);
       final player = await _pump(tester, width: 240, scale: 1.6);
       expect(tester.takeException(), isNull);
-      expect(tester.getRect(find.byType(AnimatedOpacity)).left, 48);
+      expect(tester.getRect(find.byKey(const ValueKey('mini_video_poster'))).left, 48);
       expect(
-        tester.getRect(find.byIcon(Icons.close)).right,
+        tester.getRect(find.byIcon(KtuberIcons.close)).right,
         lessThanOrEqualTo(240),
       );
       expect(
@@ -196,7 +368,7 @@ void main() {
         greaterThanOrEqualTo(44),
       );
       expect(find.byType(Texture), findsOneWidget);
-      await tester.tap(find.byIcon(Icons.close));
+      await tester.tap(find.byIcon(KtuberIcons.close));
       expect(player.actions, ['stop']);
     },
   );
@@ -207,7 +379,7 @@ void main() {
       await _pump(tester);
       expect(find.text('Never Gonna Give You Up'), findsOneWidget);
       expect(find.text('Rick Astley'), findsOneWidget);
-      expect(find.byIcon(Icons.pause), findsOneWidget);
+      expect(find.byIcon(KtuberIcons.pause), findsOneWidget);
     },
   );
 
@@ -218,10 +390,11 @@ void main() {
       final player = await _pump(tester, width: width);
       final bar = find.byType(MiniplayerView);
       expect(tester.getSize(bar), Size(width, 60));
-      final poster = find.byType(AnimatedOpacity);
+      final poster = find.byKey(const ValueKey('mini_video_poster'));
       expect(tester.getRect(poster), const Rect.fromLTWH(0, 0, 106, 60));
-      expect(tester.widget<AnimatedOpacity>(poster).opacity, 1);
-      expect(find.byType(Texture), findsOneWidget);
+      final cover = find.descendant(of: poster, matching: find.byType(ColoredBox));
+      expect(tester.widget<ColoredBox>(cover).color, Colors.black);
+      expect(tester.widget<Texture>(find.byType(Texture)).freeze, isTrue);
       for (final button in find.byType(IconButton).evaluate()) {
         expect(
           tester.getSize(find.byWidget(button.widget)),
@@ -230,7 +403,13 @@ void main() {
       }
       player.update(_initial.copyWith(isFirstFrameRendered: true));
       await tester.pump();
-      expect(tester.widget<AnimatedOpacity>(poster).opacity, 0);
+      expect(poster, findsNothing);
+      expect(tester.widget<Texture>(find.byType(Texture)).freeze, isFalse);
+      player.update(_initial.copyWith(currentVideo: clip('next')));
+      await tester.pump();
+      expect(poster, findsOneWidget);
+      expect(tester.widget<Texture>(find.byType(Texture)).freeze, isTrue);
+      expect(tester.widget<ColoredBox>(cover).color, Colors.black);
       expect(tester.takeException(), isNull);
     });
   }
@@ -257,12 +436,12 @@ void main() {
     'buttons never trigger expand; tap and upward swipe each expand',
     (tester) async {
       final player = await _pump(tester);
-      await tester.tap(find.byIcon(Icons.pause));
+      await tester.tap(find.byIcon(KtuberIcons.pause));
       expect(player.actions, ['pause']);
       expect(_expanded(tester), isFalse);
       player.update(_initial.copyWith(status: PlaybackStatus.paused));
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.play_arrow));
+      await tester.tap(find.byIcon(KtuberIcons.play));
       expect(player.actions, ['pause', 'resume']);
       await tester.drag(find.text(sampleVideo.title), const Offset(0, -80));
       await tester.pump();
@@ -298,8 +477,21 @@ void main() {
     expect(_expanded(tester), isFalse);
     await tester.drag(bar, const Offset(0, 80));
     await tester.pump();
+    expect(player.actions, isEmpty);
+    await tester.pumpAndSettle();
     expect(player.actions, ['stop']);
     expect(_expanded(tester), isFalse);
+  });
+
+  testWidgets('miniplayer shows and can cancel autoplay countdown', (t) async {
+    final player = await _pump(t);
+    final scope = ProviderScope.containerOf(t.element(find.byType(MiniplayerView)));
+    scope.read(autoplayCountdownProvider.notifier).state =
+        const UpNextCountdownState(sampleVideo, 4);
+    await t.pump();
+    expect(find.text('Tiếp theo sau 4 giây'), findsOneWidget);
+    await t.tap(find.text('Hủy'));
+    expect(player.actions, ['cancelAutoplay']);
   });
 
   testWidgets('retry and close target the right actions even with large text', (
@@ -310,7 +502,7 @@ void main() {
     await tester.pump();
     expect(tester.takeException(), isNull);
     await tester.tap(find.byTooltip('Thử lại'));
-    await tester.tap(find.byIcon(Icons.close));
+    await tester.tap(find.byIcon(KtuberIcons.close));
     expect(player.actions, ['retry', 'stop']);
     expect(_expanded(tester), isFalse);
   });
@@ -321,6 +513,9 @@ class FakePlayerNotifier extends StateNotifier<KtuberPlayerState>
   FakePlayerNotifier(super.state);
   final actions = <String>[];
   void update(KtuberPlayerState value) => state = value;
+
+  @override
+  void cancelAutoplay() => actions.add('cancelAutoplay');
   @override
   Future<void> skipNext() async {
     actions.add('next');

@@ -5,6 +5,8 @@ import '../../../../core/download/ktuber_downloader_service.dart';
 import '../../../../core/download/download_task.dart';
 import '../../../../core/innertube/models/stream_manifest.dart';
 import '../../../../core/innertube/models/video_item.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/yt_theme.dart';
 import '../../../library/providers/downloads_provider.dart';
 import '../../../settings/providers/settings_provider.dart';
 import '../../providers/player_provider.dart';
@@ -15,19 +17,19 @@ enum _DuplicateChoice { play, replace, keepBoth }
 Future<void> showDownloadDialog(BuildContext context, VideoItem video) async {
   final scope = ProviderScope.containerOf(context, listen: false);
   Future<(StreamManifest, int)> loadFormats() async {
-    final cached = await scope
-        .read(playerServiceProvider)
-        .getCachedManifestFormats(video.id);
-    final client = cached == null ? scope.read(innertubeClientProvider) : null;
-    final manifest =
-        cached ??
-        (video.isShort
-            ? await client!.getPlayerManifestWithOptions(
-                video.id,
-                isShort: true,
-              )
-            : await client!.getPlayerManifest(video.id));
-    return (manifest, await KtuberDownloaderService.androidSdk());
+    final sdkFuture = KtuberDownloaderService.androidSdk();
+    final manifestFuture = () async {
+      final cached = await scope
+          .read(playerServiceProvider)
+          .getCachedManifestFormats(video.id);
+      if (cached != null) return cached;
+      final client = scope.read(innertubeClientProvider);
+      return video.isShort
+          ? client.getPlayerManifestWithOptions(video.id, isShort: true)
+          : client.getPlayerManifest(video.id);
+    }();
+    final results = await Future.wait([manifestFuture, sdkFuture]);
+    return (results[0] as StreamManifest, results[1] as int);
   }
 
   var request = loadFormats();
@@ -68,6 +70,11 @@ Future<void> showDownloadDialog(BuildContext context, VideoItem video) async {
             }
             final (manifest, sdk) = data;
             final playing = scope.read(playerProvider);
+            final downloadedKeys = {
+              for (final task in scope.read(downloadsProvider).tasks)
+                if (task.videoId == video.id && task.isCompleted)
+                  ?task.streamIdentity,
+            };
             return DownloadQualityDialog(
               manifest: manifest,
               videoTitle: video.title,
@@ -78,6 +85,7 @@ Future<void> showDownloadDialog(BuildContext context, VideoItem video) async {
                   ? playing.selectedAudioTrack?.id
                   : null,
               androidSdk: sdk,
+              downloadedKeys: downloadedKeys,
               onSelectOption: (option) => Navigator.pop(sheetContext, option),
             );
           },
@@ -87,11 +95,7 @@ Future<void> showDownloadDialog(BuildContext context, VideoItem video) async {
     if (option == null || !context.mounted) return;
     final duplicate = await scope
         .read(downloaderServiceProvider)
-        .findCompletedDuplicate(
-          videoId: video.id,
-          quality: option.quality,
-          isAudioOnly: option.isAudioOnly,
-        );
+        .findCompletedDuplicate(videoId: video.id, option: option);
     if (!context.mounted) return;
     String? replaceId;
     if (duplicate != null) {
@@ -145,9 +149,9 @@ Future<_DuplicateChoice?> _showDuplicateChoice(
     subtitle: '${task.title} · ${task.quality}',
     children: [
       for (final (choice, icon, label) in const [
-        (_DuplicateChoice.play, Icons.play_arrow_rounded, 'Phát bản đã tải'),
-        (_DuplicateChoice.replace, Icons.refresh_rounded, 'Tải lại / Ghi đè'),
-        (_DuplicateChoice.keepBoth, Icons.copy_rounded, 'Tải thêm bản mới'),
+        (_DuplicateChoice.play, KtuberIcons.play, 'Phát bản đã tải'),
+        (_DuplicateChoice.replace, KtuberIcons.refresh, 'Tải lại / Ghi đè'),
+        (_DuplicateChoice.keepBoth, KtuberIcons.copy, 'Tải thêm bản mới'),
       ])
         PlayerOption(
           icon: icon,
@@ -165,6 +169,7 @@ class DownloadQualityDialog extends StatelessWidget {
   final bool preferVietnamese;
   final String? preferredAudioTrackId;
   final int androidSdk;
+  final Set<DownloadStreamIdentity> downloadedKeys;
 
   const DownloadQualityDialog({
     super.key,
@@ -174,9 +179,13 @@ class DownloadQualityDialog extends StatelessWidget {
     this.preferVietnamese = true,
     this.preferredAudioTrackId,
     this.androidSdk = 24,
+    this.downloadedKeys = const {},
   });
 
-  String _label(DownloadOption option) {
+  static DownloadStreamIdentity optionKey(DownloadOption option) =>
+      option.streamIdentity;
+
+  String _formatOptionLabel(DownloadOption option) {
     final format = option.format;
     if (!option.isAudioOnly) {
       return '${option.quality} ${option.extension.toUpperCase()} (Video + Audio)';
@@ -186,7 +195,7 @@ class DownloadQualityDialog extends StatelessWidget {
     return '$label (.${option.extension})';
   }
 
-  String? _detail(DownloadOption option) {
+  String? _formatOptionDetail(DownloadOption option) {
     final bitrate = option.format.bitrate ?? 0;
     final bytes = option.estimatedBytes(manifest.approxDurationMs ?? 0);
     final details = [
@@ -201,6 +210,7 @@ class DownloadQualityDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final options = DownloadOption.fromManifest(
       manifest,
       preferVietnamese: preferVietnamese,
@@ -213,40 +223,47 @@ class DownloadQualityDialog extends StatelessWidget {
       title: 'Tải xuống video',
       subtitle: videoTitle,
       children: [
-        _header('Video (có âm thanh)'),
+        _buildSectionHeader('Video (có âm thanh)', p),
         if (videos.isEmpty)
           const PlayerOption(
             label: 'Không có luồng video kèm âm thanh khả dụng',
           ),
-        for (final option in videos) _row(option),
-        const Divider(height: 1, color: Color(0x14ffffff)),
-        _header('Âm thanh (Audio-only)'),
+        for (final option in videos) _buildOptionRow(option),
+        Divider(height: 1, color: p.hairline),
+        _buildSectionHeader('Âm thanh (Audio-only)', p),
         if (audio.isEmpty) const PlayerOption(label: 'Không có luồng âm thanh'),
-        for (final option in audio) _row(option),
+        for (final option in audio) _buildOptionRow(option),
       ],
     );
   }
 
-  Widget _row(DownloadOption option) => PlayerOption(
-    icon: option.isAudioOnly
-        ? Icons.music_note_rounded
-        : Icons.download_rounded,
-    label: _label(option),
-    detail: _detail(option),
-    badge: option.isAudioOnly
-        ? null
-        : PlayerOption.qualityBadge(option.quality),
-    onTap: () => onSelectOption(option),
-  );
+  Widget _buildOptionRow(DownloadOption option) {
+    final downloaded = downloadedKeys.contains(optionKey(option));
+    return PlayerOption(
+      icon: downloaded
+          ? KtuberIcons.downloadDone
+          : option.isAudioOnly
+          ? KtuberIcons.music
+          : KtuberIcons.download,
+      label: _formatOptionLabel(option),
+      detail: _formatOptionDetail(option),
+      badge: downloaded
+          ? 'Đã tải'
+          : option.isAudioOnly
+          ? null
+          : PlayerOption.qualityBadge(option.quality),
+      onTap: () => onSelectOption(option),
+    );
+  }
 
-  Widget _header(String label) => Padding(
+  Widget _buildSectionHeader(String label, KtuberPalette p) => Padding(
     padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
     child: Semantics(
       header: true,
       child: Text(
         label,
-        style: const TextStyle(
-          color: Color(0xfff1f1f1),
+        style: TextStyle(
+          color: p.inkPrimary,
           fontWeight: FontWeight.bold,
           fontSize: 14,
         ),

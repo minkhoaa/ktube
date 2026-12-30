@@ -9,7 +9,7 @@ class ShortsEndpoint {
     continuationToken: DiscoveryEndpoint.parse(json).continuationToken,
   );
 
-  static String? _text(dynamic value) {
+  static String? _extractNonEmptyText(dynamic value) {
     final text = DiscoveryEndpoint.label(value).trim();
     return text.isEmpty ? null : text;
   }
@@ -58,32 +58,36 @@ class ShortsEndpoint {
           () => ShortsItem(
             videoId: id,
             title:
-                _text(meta?['primaryText']) ??
-                _text(renderer['headline']) ??
-                _text(renderer['title']) ??
-                _text(renderer['accessibilityText']) ??
+                _extractNonEmptyText(meta?['primaryText']) ??
+                _extractNonEmptyText(renderer['headline']) ??
+                _extractNonEmptyText(renderer['title']) ??
+                _extractNonEmptyText(renderer['accessibilityText']) ??
                 '',
             thumbnailUrl:
                 _extractShortsLockupThumbnail(renderer) ??
                 _extractThumbnailFromList(reel?['thumbnail']?['thumbnails']),
-            channelTitle: _text(owner) ?? _text(renderer['channelTitle']),
+            channelTitle:
+                _extractNonEmptyText(owner) ??
+                _extractNonEmptyText(renderer['channelTitle']),
             channelId: renderer['channelId'] ?? channel?['browseId'],
             channelAvatarUrl:
                 renderer['channelAvatarUrl'] ??
                 _extractThumbnailFromList(
                   avatar?['thumbnails'] ?? avatar?['sources'],
                 ),
-            viewCount: _text(
+            viewCount: _extractNonEmptyText(
               renderer['viewCountText'] ?? meta?['secondaryText'],
             ),
-            duration: _text(renderer['lengthText']),
-            likeCountText: _text(
+            duration: _extractNonEmptyText(renderer['lengthText']),
+            likeCountText: _extractNonEmptyText(
               renderer['likeCountText'] ?? meta?['likeCountText'],
             ),
-            commentCountText: _text(
+            commentCountText: _extractNonEmptyText(
               renderer['commentCountText'] ?? meta?['commentCountText'],
             ),
-            soundTitle: _text(renderer['soundTitle'] ?? meta?['soundTitle']),
+            soundTitle: _extractNonEmptyText(
+              renderer['soundTitle'] ?? meta?['soundTitle'],
+            ),
           ),
         );
       }
@@ -107,15 +111,15 @@ class ShortsEndpoint {
       } else if (node is Map) {
         final toggle = node['toggleButtonRenderer'];
         if (toggle?['defaultIcon']?['iconType'] == 'LIKE') {
-          likes ??= _text(toggle['defaultText']);
+          likes ??= _extractNonEmptyText(toggle['defaultText']);
         }
         if (node['likeButtonViewModel'] case Map like) {
-          likes ??= _text(
+          likes ??= _extractNonEmptyText(
             like['toggleButtonViewModel']?['toggleButtonViewModel']?['defaultButtonViewModel']?['buttonViewModel']?['title'],
           );
         }
-        likes ??= _text(node['likeCountText']);
-        sound ??= _text(
+        likes ??= _extractNonEmptyText(node['likeCountText']);
+        sound ??= _extractNonEmptyText(
           node['soundTitle'] ??
               node['reelSoundMetadataRenderer']?['soundTitle'] ??
               node['reelPlayerOverlayRenderer']?['soundMetadata']?['title'] ??
@@ -132,55 +136,34 @@ class ShortsEndpoint {
 
     visit(json);
     return item.copyWith(
-      title: _text(watch.title),
-      channelTitle: _text(watch.channelTitle),
-      channelId: _text(watch.channelId),
+      title: _extractNonEmptyText(watch.title),
+      channelTitle: _extractNonEmptyText(watch.channelTitle),
+      channelId: _extractNonEmptyText(watch.channelId),
       channelAvatarUrl: watch.channelAvatarUrl,
       commentCountText: watch.commentCount?.toString(),
+      commentContinuationToken: watch.commentContinuationToken,
+      commentsDisabled: watch.commentsDisabled,
       likeCountText: likes,
       soundTitle: sound,
       viewCount: watch.viewCount?.toString(),
     );
   }
 
-  /// Extracts thumbnail URL from YouTube's `shortsLockupViewModel`, prioritizing
-  /// `thumbnailViewModel` (nested or direct), `contentImage.thumbnailViewModel`,
-  /// `thumbnail.sources`, `thumbnail.thumbnails`, and `reelWatchEndpoint.thumbnail`.
-  static String? _extractShortsLockupThumbnail(Map<String, dynamic> vm) {
-    // 1. thumbnailViewModel.thumbnailViewModel.image.sources (YouTube 2025/2026)
-    final nestedVmSources =
-        vm['thumbnailViewModel']?['thumbnailViewModel']?['image']?['sources'];
-    final fromNestedVm = _extractThumbnailFromList(nestedVmSources);
-    if (fromNestedVm != null) return fromNestedVm;
-
-    // 2. thumbnailViewModel.image.sources
-    final directVmSources = vm['thumbnailViewModel']?['image']?['sources'];
-    final fromDirectVm = _extractThumbnailFromList(directVmSources);
-    if (fromDirectVm != null) return fromDirectVm;
-
-    // 3. contentImage.thumbnailViewModel.image.sources
-    final contentImgSources =
-        vm['contentImage']?['thumbnailViewModel']?['image']?['sources'];
-    final fromContentImg = _extractThumbnailFromList(contentImgSources);
-    if (fromContentImg != null) return fromContentImg;
-
-    // 4. thumbnail.sources (WEB 2025/2026 shortsLockupViewModel)
-    final fromThumbSources = _extractThumbnailFromList(
-      vm['thumbnail']?['sources'],
-    );
-    if (fromThumbSources != null) return fromThumbSources;
-
-    // 5. thumbnail.thumbnails (legacy)
-    final fromLegacyThumbs = _extractThumbnailFromList(
-      vm['thumbnail']?['thumbnails'],
-    );
-    if (fromLegacyThumbs != null) return fromLegacyThumbs;
-
-    // 6. onTap.innertubeCommand.reelWatchEndpoint.thumbnail.thumbnails
-    final reelThumb =
-        vm['onTap']?['innertubeCommand']?['reelWatchEndpoint']?['thumbnail']?['thumbnails'];
-    return _extractThumbnailFromList(reelThumb);
-  }
+  static String? _extractShortsLockupThumbnail(Map<String, dynamic> vm) =>
+      _extractThumbnailFromList(
+        vm['thumbnailViewModel']?['thumbnailViewModel']?['image']?['sources'],
+      ) ??
+      _extractThumbnailFromList(
+        vm['thumbnailViewModel']?['image']?['sources'],
+      ) ??
+      _extractThumbnailFromList(
+        vm['contentImage']?['thumbnailViewModel']?['image']?['sources'],
+      ) ??
+      _extractThumbnailFromList(vm['thumbnail']?['sources']) ??
+      _extractThumbnailFromList(vm['thumbnail']?['thumbnails']) ??
+      _extractThumbnailFromList(
+        vm['onTap']?['innertubeCommand']?['reelWatchEndpoint']?['thumbnail']?['thumbnails'],
+      );
 
   static String? _extractThumbnailFromList(dynamic list) {
     if (list is! List || list.isEmpty) return null;

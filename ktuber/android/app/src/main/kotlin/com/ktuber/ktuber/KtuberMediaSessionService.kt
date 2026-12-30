@@ -7,20 +7,16 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.annotation.OptIn
-import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.ktuber.mediaengine.player.EngineEventListener
+import com.ktuber.mediaengine.player.EngineSessionPlayer
 import com.ktuber.mediaengine.player.KtuberEngineHolder
 import com.ktuber.mediaengine.player.KtuberMedia3Engine
 
-/**
- * Android Foreground Media3 [MediaSessionService] backing real background playback,
- * lockscreen/notification controls, and headset/Bluetooth media keys for KTuber's `"main"` slot.
- */
 @OptIn(UnstableApi::class)
 class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
 
@@ -62,6 +58,18 @@ class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
 
     override fun onEngineEvent(event: Map<String, Any?>) = Unit
 
+    override fun onQueueCommandsEnabledChanged(enabled: Boolean) {
+        val update = Runnable {
+            (mediaSession?.player as? EngineSessionPlayer)?.notifyAvailableCommandsChanged()
+            refreshNotificationIfRunning()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            update.run()
+        } else {
+            Handler(Looper.getMainLooper()).post(update)
+        }
+    }
+
     override fun onSlotPlayerCreated(slot: String, player: ExoPlayer) {
         if (slot != KtuberMedia3Engine.SLOT_MAIN) return
         mediaSession?.player = queuePlayer(player)
@@ -69,8 +77,6 @@ class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
 
     override fun onSlotPlayerDisposed(slot: String) {
         if (slot != KtuberMedia3Engine.SLOT_MAIN) return
-        // Detach & release MediaSession BEFORE ExoPlayer is released so MediaSession never
-        // holds a dangling reference to a released ExoPlayer instance.
         mediaSession?.let { session ->
             runCatching { removeSession(session) }
             session.release()
@@ -80,6 +86,12 @@ class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
+        val currentEngine = engine
+        if (currentEngine != null && !currentEngine.isBackgroundPlaybackEnabled()) {
+            currentEngine.pause(KtuberMedia3Engine.SLOT_MAIN)
+            stopSelf()
+            return
+        }
         val player = mediaSession?.player
         if (player == null ||
             !player.playWhenReady ||
@@ -105,20 +117,7 @@ class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
         super.onDestroy()
     }
 
-    private fun queuePlayer(player: ExoPlayer) = object : ForwardingPlayer(player) {
-        override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
-            .add(Player.COMMAND_SEEK_TO_NEXT)
-            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
-            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
-            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-            .build()
-
-        override fun isCommandAvailable(command: Int) = availableCommands.contains(command)
-        override fun seekToNext() { engine?.sendMediaAction("next") }
-        override fun seekToNextMediaItem() = seekToNext()
-        override fun seekToPrevious() { engine?.sendMediaAction("previous") }
-        override fun seekToPreviousMediaItem() = seekToPrevious()
-    }
+    private fun queuePlayer(player: ExoPlayer) = EngineSessionPlayer(checkNotNull(engine), player)
 
     private fun buildMediaSession(player: ExoPlayer): MediaSession {
         val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -144,10 +143,8 @@ class KtuberMediaSessionService : MediaSessionService(), EngineEventListener {
         @Volatile
         private var activeInstance: KtuberMediaSessionService? = null
 
-        /**
-         * Nudges the active [KtuberMediaSessionService] (if running) to re-post its Media3
-         * notification immediately after the user grants `POST_NOTIFICATIONS` on Android 13–16.
-         */
+        fun hasActiveSession(): Boolean = activeInstance?.mediaSession != null
+
         fun refreshNotificationIfRunning() {
             val refresh = Runnable {
                 val service = activeInstance ?: return@Runnable

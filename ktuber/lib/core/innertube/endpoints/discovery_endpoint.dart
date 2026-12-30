@@ -22,6 +22,29 @@ class DiscoveryPage extends PagedResult<SearchResultItem> {
 }
 
 class DiscoveryEndpoint {
+  static Iterable<VideoItem> compactAutoplay(dynamic results) sync* {
+    if (results is! List) return;
+    for (final row in results) {
+      if (row case {'compactAutoplayRenderer': {'contents': List cards}}) {
+        for (final card in cards) {
+          try {
+            final video = switch (card) {
+              {'compactVideoRenderer': Map renderer} => VideoItem.fromRenderer(
+                Json.from(renderer),
+              ),
+              {'lockupViewModel': Map vm} => VideoItem.tryFromLockupViewModel(
+                Json.from(vm),
+              ),
+              _ => null,
+            };
+            if (video != null) yield video;
+          } catch (_) {
+          }
+        }
+      }
+    }
+  }
+
   static Iterable<Map> tabs(Json json) {
     final root = json['contents'];
     if (root is! Map) return const [];
@@ -45,10 +68,10 @@ class DiscoveryEndpoint {
             .join();
   }
 
-  static String _image(dynamic node) {
+  static String _extractThumbnailUrl(dynamic node) {
     if (node is List) {
       for (final part in node.reversed) {
-        final url = _image(part);
+        final url = _extractThumbnailUrl(part);
         if (url.isNotEmpty) return url;
       }
     } else if (node is Map) {
@@ -56,40 +79,44 @@ class DiscoveryEndpoint {
         return url.startsWith('//') ? 'https:$url' : url;
       }
       for (final part in node.values) {
-        final url = _image(part);
+        final url = _extractThumbnailUrl(part);
         if (url.isNotEmpty) return url;
       }
     }
     return '';
   }
 
-  static SearchResultItem? _collection(Map r, bool channel) {
-    final meta = r['metadata']?['lockupMetadataViewModel'];
+  static SearchResultItem? _parseCollectionItem(Map renderer, bool isChannel) {
+    final meta = renderer['metadata']?['lockupMetadataViewModel'];
     final id =
-        r['contentId'] ??
-        r[channel ? 'channelId' : 'playlistId'] ??
-        r['navigationEndpoint']?['browseEndpoint']?['browseId'];
+        renderer['contentId'] ??
+        renderer[isChannel ? 'channelId' : 'playlistId'] ??
+        renderer['navigationEndpoint']?['browseEndpoint']?['browseId'];
     if (id is! String || id.isEmpty) return null;
     final rows =
         meta?['metadata']?['contentMetadataViewModel']?['metadataRows']
             as List? ??
         [];
     final details = [
-      if (channel) ...[
-        label(r['subscriberCountText']),
-        label(r['videoCountText']),
+      if (isChannel) ...[
+        label(renderer['subscriberCountText']),
+        label(renderer['videoCountText']),
       ] else
-        label(r['shortBylineText'] ?? r['longBylineText'] ?? r['ownerText']),
+        label(
+          renderer['shortBylineText'] ??
+              renderer['longBylineText'] ??
+              renderer['ownerText'],
+        ),
       for (final row in rows)
         for (final part in row['metadataParts'] ?? []) label(part['text']),
     ].where((s) => s.isNotEmpty).toList();
     final thumb =
-        r['contentImage']?['collectionThumbnailViewModel']?['primaryThumbnail']?['thumbnailViewModel'] ??
-        r['contentImage']?['thumbnailViewModel'];
+        renderer['contentImage']?['collectionThumbnailViewModel']?['primaryThumbnail']?['thumbnailViewModel'] ??
+        renderer['contentImage']?['thumbnailViewModel'];
     String count = label(
-      r['videoCountText'] ??
-          r['videoCount']?.toString() ??
-          r['videoCountShortText'],
+      renderer['videoCountText'] ??
+          renderer['videoCount']?.toString() ??
+          renderer['videoCountShortText'],
     );
     for (final overlay in thumb?['overlays'] ?? []) {
       for (final badge
@@ -102,16 +129,16 @@ class DiscoveryEndpoint {
       }
     }
     return SearchResultItem(
-      type: channel ? SearchResultType.channel : SearchResultType.playlist,
+      type: isChannel ? SearchResultType.channel : SearchResultType.playlist,
       id: id,
-      title: label(meta?['title'] ?? r['title']),
-      thumbnailUrl: _image(
-        r['thumbnail'] ??
-            r['thumbnails'] ??
-            r['contentImage'] ??
+      title: label(meta?['title'] ?? renderer['title']),
+      thumbnailUrl: _extractThumbnailUrl(
+        renderer['thumbnail'] ??
+            renderer['thumbnails'] ??
+            renderer['contentImage'] ??
             meta?['image'],
       ),
-      subtitle: channel ? details.join(' · ') : details.firstOrNull ?? '',
+      subtitle: isChannel ? details.join(' · ') : details.firstOrNull ?? '',
       videoCount: count.isEmpty ? null : count,
     );
   }
@@ -185,7 +212,7 @@ class DiscoveryEndpoint {
       final playlist = node['playlistRenderer'] ?? node['gridPlaylistRenderer'];
       final lockup = node['lockupViewModel'];
       if (channel is Map || playlist is Map) {
-        add(_collection(channel ?? playlist, channel != null));
+        add(_parseCollectionItem(channel ?? playlist, channel != null));
         return;
       }
       if (node['reelItemRenderer'] != null ||
@@ -215,7 +242,12 @@ class DiscoveryEndpoint {
         final type = lockup?['contentType'];
         if (type == 'LOCKUP_CONTENT_TYPE_CHANNEL' ||
             type == 'LOCKUP_CONTENT_TYPE_PLAYLIST') {
-          add(_collection(lockup, type == 'LOCKUP_CONTENT_TYPE_CHANNEL'));
+          add(
+            _parseCollectionItem(
+              lockup,
+              type == 'LOCKUP_CONTENT_TYPE_CHANNEL',
+            ),
+          );
           return;
         }
         final video = renderer is Map
@@ -231,8 +263,6 @@ class DiscoveryEndpoint {
         return;
       }
 
-      // Follow result containers only: menu commands, ads and shelf cursors
-      // are not the enclosing feed's results or continuation.
       for (final entry in node.entries) {
         final key = entry.key;
         final child = entry.value;

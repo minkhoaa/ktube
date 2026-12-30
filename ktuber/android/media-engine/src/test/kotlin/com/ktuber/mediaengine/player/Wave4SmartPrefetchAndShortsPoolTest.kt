@@ -8,11 +8,15 @@ import android.os.Looper
 import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.BaseDataSource
@@ -29,6 +33,7 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.TrackGroupArray
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -72,6 +77,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -123,7 +129,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         private val resolveUri: (Uri) -> Uri = { it },
         private val beforeRead: (Uri, Int) -> Unit = { _, _ -> },
         private val maxReadBytes: Int = Int.MAX_VALUE,
-    ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
+    ) : BaseDataSource( true), HttpDataSource {
         private var openedUri: Uri? = null
         private var activeBytes: ByteArray = ByteArray(0)
         private var readPos: Int = 0
@@ -175,10 +181,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         override fun getResponseHeaders(): Map<String, List<String>> = emptyMap()
     }
 
-    // =========================================================================
-    // 1. Watch Viewport-Idle Smart Prefetch (Wi-Fi vs Metered, Cap 2, Cache Key, Generation Cancel)
-    // =========================================================================
-
     @Test
     fun `WatchPreloadController isUnmeteredWifi strictly requires TRANSPORT_WIFI and NET_CAPABILITY_NOT_METERED`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -186,33 +188,28 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         val shadowCm = Shadows.shadowOf(cm)
         val activeNetwork = cm.activeNetwork!!
 
-        // 1. Unmetered Wi-Fi -> true
         val unmeteredWifiCaps = ShadowNetworkCapabilities.newInstance()
         Shadows.shadowOf(unmeteredWifiCaps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
         Shadows.shadowOf(unmeteredWifiCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         shadowCm.setNetworkCapabilities(activeNetwork, unmeteredWifiCaps)
         assertTrue(WatchPreloadController.isUnmeteredWifi(context))
 
-        // 2. Metered Wi-Fi hotspot (Wi-Fi without NET_CAPABILITY_NOT_METERED) -> false
         val meteredWifiCaps = ShadowNetworkCapabilities.newInstance()
         Shadows.shadowOf(meteredWifiCaps).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
         shadowCm.setNetworkCapabilities(activeNetwork, meteredWifiCaps)
         assertFalse(WatchPreloadController.isUnmeteredWifi(context))
 
-        // 3. Cellular with NOT_METERED (e.g., unmetered 5G flag) -> false (Wi-Fi only!)
         val unmeteredCellCaps = ShadowNetworkCapabilities.newInstance()
         Shadows.shadowOf(unmeteredCellCaps).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
         Shadows.shadowOf(unmeteredCellCaps).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
         shadowCm.setNetworkCapabilities(activeNetwork, unmeteredCellCaps)
         assertFalse(WatchPreloadController.isUnmeteredWifi(context))
 
-        // 4. Metered Cellular -> false
         val meteredCellCaps = ShadowNetworkCapabilities.newInstance()
         Shadows.shadowOf(meteredCellCaps).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
         shadowCm.setNetworkCapabilities(activeNetwork, meteredCellCaps)
         assertFalse(WatchPreloadController.isUnmeteredWifi(context))
 
-        // 5. Missing network capabilities -> false
         shadowCm.setNetworkCapabilities(activeNetwork, null)
         assertFalse(WatchPreloadController.isUnmeteredWifi(context))
     }
@@ -276,12 +273,14 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             videos = listOf(hdr720, sdr720p60, sdr720p30, sdr1080),
             audios = listOf(enAudio, viAudio),
             visitorDataUsed = "CgtWatchVisitorData==",
+            supportsWebPoToken = true,
         )
         val manifest2 = makeManifest(
             videoId = "watchVid002",
             videos = listOf(sdr720p30),
             audios = listOf(enAudio),
             visitorDataUsed = "CgtWatchVisitorData==",
+            supportsWebPoToken = false,
         )
         val fetchedManifestIds = CopyOnWriteArrayList<String>()
         val mockExtractor = mock<InnerTubeExtractor>()
@@ -319,7 +318,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             val videoCacheKey = InMemoryDashBuilder.buildCacheKey("watchVid001", sdr720p30)
             val audioCacheKey = InMemoryDashBuilder.buildCacheKey("watchVid001", viAudio)
 
-            // 1. Metered network with precacheFirst = true -> prefetches manifests for max 2 videos, ZERO media bytes!
             isUnmeteredWifi.set(false)
             assertTrue(
                 controller.prefetchWatch(
@@ -337,7 +335,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue("Metered network MUST NOT download media bytes, saw=$recordedUris", recordedUris.isEmpty())
             assertEquals(0L, simpleCache.getCachedBytes(videoCacheKey, 0L, WatchPreloadController.DEFAULT_WATCH_VIDEO_PRECACHE_BYTES))
 
-            // Metered pointer-down warms only the 480p video and preferred audio, with tiny budgets.
             assertTrue(engine.prefetchPointerDown(meteredManifest.videoId))
             val meteredVideoKey = InMemoryDashBuilder.buildCacheKey(meteredManifest.videoId, sdr480)
             val meteredAudioKey = InMemoryDashBuilder.buildCacheKey(meteredManifest.videoId, viAudio)
@@ -352,7 +349,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue(recordedUris.any { it.contains("itag=244") && it.contains("range=0-131071") })
             recordedUris.clear()
 
-            // 2. Unmetered Wi-Fi with precacheFirst = false -> manifests only, ZERO media bytes!
             isUnmeteredWifi.set(true)
             fetchedManifestIds.clear()
             assertTrue(controller.prefetchWatch(listOf("watchVid001", "watchVid002"), precacheFirst = false))
@@ -360,11 +356,22 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             Thread.sleep(150L)
             assertTrue("precacheFirst=false MUST NOT download media bytes, saw=$recordedUris", recordedUris.isEmpty())
 
-            // 3. A tap on the in-flight primary leaves its writer and secondary work intact.
+            for (position in listOf(0L, 17_000L)) {
+                val direct = CompletableDeferred<EngineStreamManifest>()
+                assertTrue(controller.prefetchWatch(listOf("watchVid001"), primaryStartPositionMs = position) {
+                    direct.complete(it)
+                })
+                assertSame(manifest1, withTimeout(3_000L) { direct.await() })
+                assertTrue(recordedUris.isEmpty())
+            }
+
             fetchedManifestIds.clear()
-            assertTrue(controller.prefetchWatch(listOf("watchVid001", "watchVid002", "watchVid003"), precacheFirst = true))
+            val callbacks = CopyOnWriteArrayList<String>()
+            assertTrue(controller.prefetchWatch(listOf("watchVid001", "watchVid002", "watchVid003")))
             assertTrue(primaryOpenStarted.await(5, TimeUnit.SECONDS))
+            assertTrue(controller.prefetchWatch(listOf("watchVid001")) { callbacks += "stale" })
             val generation = controller.currentGeneration()
+            assertTrue(controller.prefetchWatch(listOf("watchVid001")) { callbacks += it.videoId })
             assertTrue(engine.prefetchPointerDown("watchVid001"))
             assertEquals(generation, controller.currentGeneration())
             releasePrimaryOpen.countDown()
@@ -396,12 +403,15 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 ContentMetadata.getRedirectedUri(simpleCache.getContentMetadata(videoCacheKey)),
             )
             assertTrue(
-                "Matching visitorDataUsed must allow &pot= injection on precache requests, saw=$recordedUris",
-                recordedUris.any { it.contains("itag=247") && it.contains("pot=") },
+                "Matching visitorDataUsed with supportsWebPoToken=true must allow &pot= injection on precache requests, saw=$recordedUris",
+                recordedUris.any { it.contains("itag=247") && it.contains("range=0-751499") && it.contains("pot=") },
+            )
+            assertTrue(
+                "Manifest with supportsWebPoToken=false must suppress &pot= even when visitorDataUsed matches, saw=$recordedUris",
+                recordedUris.any { it.contains("itag=140") && it.contains("xtags=en.4") && !it.contains("pot=") },
             )
             assertEquals(247, controller.findPrecachedVideoStream(manifest1)?.itag)
 
-            // Foreground playback on a new range factory starts at the edge learned by precache.
             val playbackSource = engine.buildMediaDataSourceFactory(
                 KtuberMedia3Engine.SLOT_MAIN, manifest1.videoId, manifest1.userAgent,
                 expectedVisitorData = manifest1.visitorDataUsed,
@@ -415,11 +425,32 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             }
             assertEquals("rr5-edge.googlevideo.com", Uri.parse(recordedUris.last()).host)
             assertNull(ContentMetadata.getRedirectedUri(simpleCache.getContentMetadata(videoCacheKey)))
-            // Verify watchVid003 was never touched (strict max 2 cap).
+            assertEquals(listOf("watchVid001"), callbacks.toList())
+            val alternate = CompletableDeferred<EngineStreamManifest>()
+            val requestsBeforeReplay = recordedUris.size
+            assertTrue(controller.prefetchWatch(
+                videoIds = listOf("watchVid001", "watchVid002"),
+                onSecondaryHeadReady = { alternate.complete(it) },
+            ))
+            assertSame(manifest2, withTimeout(3_000) { alternate.await() })
+            assertEquals(requestsBeforeReplay, recordedUris.size)
+
+            simpleCache.removeResource(secondVideoKey)
+            simpleCache.removeResource(secondAudioKey)
+            fetchedManifestIds.clear()
+            val queueReady = CompletableDeferred<EngineStreamManifest>()
+            assertTrue(controller.prefetchWatch(
+                videoIds = listOf("watchVid001", "watchVid002", "watchVid003"),
+                primaryPrepared = true,
+                onSecondaryHeadReady = { queueReady.complete(it) },
+            ))
+            assertSame(manifest2, withTimeout(3_000) { queueReady.await() })
+            assertEquals(listOf("watchVid002"), fetchedManifestIds.toList())
+            assertEquals(requestsBeforeReplay + 2, recordedUris.size)
+            assertEquals(384L * 1024L, simpleCache.getCachedBytes(secondVideoKey, 0L, fullWindow))
+            assertEquals(96L * 1024L, simpleCache.getCachedBytes(secondAudioKey, 0L, fullWindow))
             verify(mockExtractor, never()).getManifest("watchVid003", PlaybackRole.WATCH, false)
 
-            // An explicit default warms its representation and original audio, while the
-            // second (live) candidate uses the same manifest key as live playback.
             assertTrue(controller.prefetchWatch(
                 videoIds = listOf("watchVid001", "liveVid001"),
                 roles = mapOf("liveVid001" to PlaybackRole.LIVE),
@@ -494,7 +525,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
 
         try {
-            // Start playVideo on "main" and pause mid-manifest extraction (isPreparingNewSource == true).
             val playDone = AtomicBoolean(false)
             scope.launch {
                 engine.playVideo(
@@ -510,12 +540,10 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue(fetchStarted.await(3, TimeUnit.SECONDS))
             assertTrue("main must report loading while preparing", engine.isMainSlotLoading())
 
-            // prefetchWatch MUST skip immediately (return false) and never call extractor for feed videos!
             assertFalse(engine.prefetchWatch(listOf("feedVid001", "feedVid002"), precacheFirst = true))
             verify(mockExtractor, never()).getManifest("feedVid001", PlaybackRole.WATCH, false)
             verify(mockExtractor, never()).getManifest("feedVid002", PlaybackRole.WATCH, false)
 
-            // Also verify generation cancellation on WatchPreloadController.precacheStreamHead aborts cleanly with 0 network IO.
             val openCalls = AtomicInteger(0)
             val countingFactory = CacheDataSource.Factory()
                 .setCache(engine.simpleCache)
@@ -594,12 +622,13 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             isUnmeteredWifiOverride = { true },
         )
 
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
         try {
+            engine.setVideoSurface("main", surface)
             assertEquals(manifest.videoStreams, engine.getCachedManifestFormats("recentClip")?.videoStreams)
             assertNull(engine.getCachedManifestFormats("cacheMiss"))
             verify(mockExtractor, never()).getManifest("recentClip", PlaybackRole.WATCH, false)
             verify(mockExtractor, never()).getManifest("cacheMiss", PlaybackRole.WATCH, false)
-            // Populate SimpleCache for itag 247 (720p30) using InMemoryDashBuilder.buildCacheKey.
             val headBytes = ByteArray(386 * 1024) { it.toByte() }
             val cacheKey = InMemoryDashBuilder.buildCacheKey("watchSteer1", v720p30)
             val cacheDs = CacheDataSource.Factory()
@@ -620,7 +649,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
 
             val cachedVideo = engine.watchPreloadController.findPrecachedVideoStream(manifest)
             assertEquals(247, cachedVideo?.itag)
-            // Open in Auto mode without locking resolution or frame rate in the selector.
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -649,7 +677,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(Int.MAX_VALUE, beforeFrame.maxVideoFrameRate)
             verify(poTokenProvider, never()).refreshIfNeededAsync()
 
-            // Verify real Media3 DefaultTrackSelector actually picks itag 247 (30fps), NOT itag 302 (60fps)!
             val bandwidthMeter = DefaultBandwidthMeter.Builder(context).build()
             val startupFactory = StartupAdaptiveTrackSelection.Factory().apply {
                 hint = StartupAdaptiveTrackSelection.Hint(
@@ -699,9 +726,12 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(48_000, selectedAudio.sampleRate)
             trackSelector.release()
 
-            // The first frame must not invalidate the selector or recreate the sample stream.
-            player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            player.analyticsCollector.onRenderedFirstFrame(surface, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            verify(poTokenProvider, never()).refreshIfNeededAsync()
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(
+                java.time.Duration.ofMillis(KtuberMedia3Engine.PO_TOKEN_POST_FRAME_DELAY_MS),
+            )
             verify(poTokenProvider).refreshIfNeededAsync()
             assertSame(beforeFrame, player.trackSelectionParameters)
 
@@ -711,18 +741,15 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             val coldParameters = player.trackSelectionParameters
             assertEquals(Int.MAX_VALUE, coldParameters.maxVideoHeight)
             assertEquals(Int.MAX_VALUE, coldParameters.maxVideoFrameRate)
-            player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            player.analyticsCollector.onRenderedFirstFrame(surface, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertSame(coldParameters, player.trackSelectionParameters)
         } finally {
             engine.releaseAll()
+            surface.release()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }
-
-    // =========================================================================
-    // 2. Shorts Full Segment-0 Disk Precache (30fps preference + 512–768 KiB video + 192 KiB audio)
-    // =========================================================================
 
     @Test
     fun `ShortsPreloadController prefers 30fps over 60fps, computes 512-768KiB dynamic video and 192KiB audio budgets, and precaches full Seg0`() = runBlocking {
@@ -740,16 +767,10 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         val video303 = makeVideoFormat(303, 1080, 1920, "video/webm", "vp9", bitrate = 4_000_000, fps = 60, qualityLabel = "1080p60")
         val audio140 = makeAudioFormat(140, "vi.4", "vi", isDefault = true)
 
-        // Verify dynamic video precache byte budget formula: initEnd + indexEnd + (bitrate * 5 / 8) clamped to [512 KiB, 768 KiB].
-        // Low bitrate (400 kbps): 739 + 1499 + 250_000 = 252_238 -> clamped to 512 KiB.
         assertEquals(ShortsPreloadController.MIN_VIDEO_PRECACHE_BYTES, ShortsPreloadController.computeVideoPrecacheBytes(video244))
-        // Mid bitrate (1_000_000 bps): 739 + 1499 + 625_000 = 627_238 (strictly inside [512 KiB, 768 KiB]).
         assertEquals(739L + 1499L + (1_000_000L * 5L / 8L), ShortsPreloadController.computeVideoPrecacheBytes(video247))
-        // High bitrate (2_400_000 bps): 739 + 1499 + 1_500_000 = 1_502_238 -> clamped to 768 KiB.
         assertEquals(ShortsPreloadController.MAX_VIDEO_PRECACHE_BYTES, ShortsPreloadController.computeVideoPrecacheBytes(video302))
-        // Bounded by smaller contentLength.
         assertEquals(300_000L, ShortsPreloadController.computeVideoPrecacheBytes(video247.copy(contentLength = 300_000L)))
-        // Audio budget = 192 KiB.
         assertEquals(ShortsPreloadController.AUDIO_PRECACHE_BYTES, ShortsPreloadController.computeAudioPrecacheBytes(audio140))
 
         val payloadVideo = ByteArray(1024 * 1024) { it.toByte() }
@@ -790,18 +811,14 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         )
 
         try {
-            // 1. Both 720p60 (302) and 720p30 (247) -> MUST pick 720p30 (247)!
             assertEquals(247, controller.selectPreferredShortsVideo(manifestBoth)?.itag)
 
-            // 2. Only 720p60 (302) and 480p30 (244) -> MUST prefer 480p30 (244) over 60fps!
             val manifestNo720p30 = manifestBoth.copy(videoStreams = listOf(video302, video244, video303))
             assertEquals(244, controller.selectPreferredShortsVideo(manifestNo720p30)?.itag)
 
-            // 3. Only 60fps streams (720p60 + 1080p60) -> falls back cleanly to 720p60 (302)!
             val manifest60Only = manifestBoth.copy(videoStreams = listOf(video302, video303))
             assertEquals(302, controller.selectPreferredShortsVideo(manifest60Only)?.itag)
 
-            // 4. End-to-end preloadShorts downloads full computed Seg-0 budget (627_238 B video + 192 KiB audio)!
             val expectedVideoBytes = ShortsPreloadController.computeVideoPrecacheBytes(video247)
             val expectedAudioBytes = ShortsPreloadController.AUDIO_PRECACHE_BYTES
             val videoKey = InMemoryDashBuilder.buildCacheKey("shortSeg0_1", video247)
@@ -827,9 +844,595 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         }
     }
 
-    // =========================================================================
-    // 3. Shorts 2-Player Pre-Decoded Pool + Atomic Swap + Telemetry + Cleanup
-    // =========================================================================
+    @Test
+    fun `fast metered standby reads the cached head but opens the exact tail only after promotion`() = runBlocking {
+        val video = makeVideoFormat(244, 854, 480, "video/webm", "vp9", 600_000)
+        val audio = makeAudioFormat(140, "vi.4", "vi", isDefault = true)
+        val manifest = makeManifest("fastMobile1", listOf(video), audios = listOf(audio))
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest(manifest.videoId, PlaybackRole.WATCH, false)).thenReturn(manifest)
+        val requests = CopyOnWriteArrayList<String>()
+        val head = 256 * 1024
+        val bytes = ByteArray(head * 2) { (it % 251).toByte() }
+        val http = object : HttpDataSource.Factory {
+            override fun createDataSource() = FakeRangeHttpDataSource(mapOf(244 to bytes, 140 to bytes), requests)
+            override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>) = this
+        }
+        val fast = AtomicBoolean(true)
+        val engine = KtuberMedia3Engine(
+            context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
+            httpEngineOverride = mock { on { getMedia3DataSourceFactory(any()) } doReturn http },
+            poTokenProviderOverride = mock(), extractorOverride = extractor, codecSelectorOverride = flagshipSelector,
+            isUnmeteredWifiOverride = { false }, isFastMeteredOverride = { fast.get() },
+        )
+        try {
+            val ready = CompletableDeferred<EngineStreamManifest>()
+            assertTrue(engine.prefetchWatch(listOf(manifest.videoId), preferredQualityHeight = 480) { ready.complete(it) })
+            assertSame(manifest, withTimeout(5_000) { ready.await() })
+            assertEquals(2, requests.size)
+            assertTrue(requests.any { it.contains("itag=244") && it.contains("range=0-262143") })
+            assertTrue(requests.any { it.contains("itag=140") && it.contains("range=0-65535") })
+            fast.set(false)
+            assertFalse(engine.prepareWatchStandby(PlayVideoRequest("main", manifest.videoId), manifest))
+            for (promote in listOf(false, true)) {
+                val gate = WatchStandbyUpstream()
+                val source = engine.buildMediaDataSourceFactory(
+                    KtuberMedia3Engine.SLOT_WATCH_NEXT, manifest.videoId, manifest.userAgent, standbyUpstream = gate,
+                ).createDataSource()
+                val key = InMemoryDashBuilder.buildCacheKey(manifest.videoId, video)
+                val spec = DataSpec.Builder().setUri(video.url).setKey(key).setPosition(head - 1L).setLength(2L).build()
+                val atTail = CompletableDeferred<Unit>()
+                val read = async(Dispatchers.IO) {
+                    try {
+                        source.open(spec)
+                        val buffer = ByteArray(1)
+                        assertEquals(1, source.read(buffer, 0, 1))
+                        assertEquals(bytes[head - 1], buffer[0])
+                        atTail.complete(Unit)
+                        assertEquals(1, source.read(buffer, 0, 1))
+                        buffer[0]
+                    } catch (_: java.io.InterruptedIOException) {
+                        null
+                    } finally {
+                        source.close()
+                    }
+                }
+                try {
+                    withTimeout(3_000) { atTail.await() }
+                    delay(30)
+                    assertFalse(read.isCompleted)
+                    assertEquals(2, requests.size)
+                    if (promote) gate.promote() else gate.discard()
+                    val tail = withTimeout(3_000) { read.await() }
+                    if (promote) {
+                        assertEquals(bytes[head], tail)
+                        assertEquals(3, requests.size)
+                        assertTrue(requests.last().contains("range=262144-262144"))
+                    } else {
+                        assertNull(tail)
+                        assertEquals(2, requests.size)
+                    }
+                } finally {
+                    gate.discard()
+                }
+            }
+        } finally {
+            engine.releaseAll()
+        }
+    }
+
+    @Test
+    fun `parking an open upstream suspends further reads until promotion or disposal`(): Unit = runBlocking {
+        val gate = WatchStandbyUpstream(cacheOnly = false)
+        val source = gate.wrap(FakeRangeHttpDataSource(mapOf(244 to byteArrayOf(1, 2, 3, 4)), mutableListOf()))
+        val buffer = ByteArray(1)
+        try {
+            source.open(DataSpec(Uri.parse("https://example.com/video?itag=244")))
+            assertEquals(1, source.read(buffer, 0, 1))
+            for (i in 2..4) {
+                gate.park()
+                gate.park()
+                val started = CompletableDeferred<Unit>()
+                val read = async(Dispatchers.IO) {
+                    started.complete(Unit)
+                    try {
+                        source.read(buffer, 0, 1)
+                        buffer[0].toInt()
+                    } catch (_: java.io.InterruptedIOException) {
+                        -1
+                    }
+                }
+                started.await()
+                delay(30)
+                assertFalse(read.isCompleted)
+                if (i == 4) gate.discard() else gate.promote()
+                assertEquals(if (i == 4) -1 else i, withTimeout(2_000) { read.await() })
+            }
+        } finally {
+            gate.discard()
+            source.close()
+        }
+    }
+
+    @Test
+    fun `a parked Watch redirect failure cannot open the origin until promotion`(): Unit = runBlocking {
+        for (promote in listOf(true, false)) {
+            val gate = WatchStandbyUpstream(cacheOnly = false)
+            val edge = CompletableDeferred<Unit>()
+            val fail = CountDownLatch(1)
+            val requests = CopyOnWriteArrayList<String>()
+            val http = object : HttpDataSource.Factory {
+                override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>) = this
+                override fun createDataSource() = FakeRangeHttpDataSource(
+                    mapOf(244 to ByteArray(1024)), requests,
+                    resolveUri = { it.buildUpon().authority("edge.googlevideo.com").build() },
+                    onOpen = { url ->
+                        if (url.startsWith("https://edge.")) {
+                            edge.complete(Unit)
+                            check(fail.await(3, TimeUnit.SECONDS))
+                            throw IOException("stale edge")
+                        }
+                    },
+                )
+            }
+            val engine = KtuberMedia3Engine(
+                context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
+                httpEngineOverride = mock { on { getMedia3DataSourceFactory(any()) } doReturn http },
+                poTokenProviderOverride = mock(), extractorOverride = mock(), codecSelectorOverride = flagshipSelector,
+            )
+            try {
+                val factory = engine.buildMediaDataSourceFactory("watch_next", "redirect", "UA", standbyUpstream = gate)
+                fun load(position: Long): Long {
+                    val source = factory.createDataSource()
+                    try {
+                        val opened = source.open(DataSpec.Builder()
+                            .setUri("https://origin.googlevideo.com/videoplayback?itag=244&clen=1024")
+                            .setPosition(position).setLength(1).build())
+                        if (opened == 1L) {
+                            assertEquals(1, source.read(ByteArray(1), 0, 1))
+                        }
+                        return opened
+                    } catch (_: java.io.InterruptedIOException) {
+                        return -1L
+                    } finally {
+                        source.close()
+                    }
+                }
+                assertEquals(1L, load(0))
+                val read = async(Dispatchers.IO) { load(16) }
+                withTimeout(2_000) { edge.await() }
+                gate.park()
+                fail.countDown()
+                delay(40)
+                assertFalse(read.isCompleted)
+                assertEquals(2, requests.size)
+                if (promote) gate.promote() else gate.discard()
+                assertEquals(if (promote) 1L else -1L, withTimeout(2_000) { read.await() })
+                assertEquals(if (promote) 3 else 2, requests.size)
+                if (promote) assertTrue(requests.last().startsWith("https://origin."))
+            } finally {
+                fail.countDown()
+                gate.discard()
+                engine.releaseAll()
+            }
+        }
+    }
+
+    @Test
+    fun `touch during manifest extraction preserves the viewport request until playback joins`(): Unit = runBlocking {
+        val manifest = makeManifest("pending0001", listOf(makeVideoFormat(244, 854, 480, "video/webm", "vp9", 600_000)))
+        val started = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest(manifest.videoId, PlaybackRole.WATCH, false)).thenAnswer {
+            started.countDown()
+            check(unblock.await(5, TimeUnit.SECONDS))
+            manifest
+        }
+        val engine = KtuberMedia3Engine(
+            context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
+            httpEngineOverride = mock(), poTokenProviderOverride = mock(), extractorOverride = extractor,
+            codecSelectorOverride = flagshipSelector, isUnmeteredWifiOverride = { false }, isFastMeteredOverride = { false },
+        )
+        try {
+            assertTrue(engine.prefetchWatch(listOf(manifest.videoId)))
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            val generation = engine.watchPreloadController.currentGeneration()
+            assertTrue(engine.prefetchPointerDown(manifest.videoId))
+            assertEquals(generation, engine.watchPreloadController.currentGeneration())
+            unblock.countDown()
+            verify(extractor).getManifest(manifest.videoId, PlaybackRole.WATCH, false)
+        } finally {
+            unblock.countDown()
+            engine.releaseAll()
+        }
+    }
+
+    @Test
+    fun `Watch standby stops loading after a chunk and resumes normal buffering on promotion`() {
+        var standby = true
+        val control = KtuberMedia3Engine.buildLoadControlForSlot(KtuberMedia3Engine.SLOT_WATCH_NEXT) { standby }
+        val id = androidx.media3.exoplayer.analytics.PlayerId.UNSET
+        control.onPrepared(id)
+        fun buffered(us: Long) = LoadControl.Parameters(
+            id, Timeline.EMPTY, MediaSource.MediaPeriodId(0), 0L, us, 1f, !standby, false, C.TIME_UNSET,
+        )
+        assertTrue(control.shouldContinueLoading(buffered(0L)))
+        assertFalse(control.shouldContinueLoading(buffered(5_000_000L)))
+        standby = false
+        assertTrue(control.shouldContinueLoading(buffered(5_000_000L)))
+        control.onReleased(id)
+    }
+
+    @Test
+    fun `Watch promotes only matching fresh online starts and rebinds the active player without a second prepare`() = runBlocking {
+        val manifest = makeManifest(
+            "watchWarm01", listOf(makeVideoFormat(247, 1280, 720, "video/webm", "vp9", 800_000)),
+            audios = listOf(makeAudioFormat(140, "vi.4", "vi", isDefault = true)),
+        ).copy(expiresAtMs = System.currentTimeMillis() + 60_000)
+        val engine = KtuberMedia3Engine(
+            context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
+            httpEngineOverride = mock {
+                on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
+                on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+            },
+            poTokenProviderOverride = mock(), extractorOverride = mock(),
+            codecSelectorOverride = flagshipSelector, isUnmeteredWifiOverride = { true },
+        )
+        whenever(engine.extractor.getCachedManifest(manifest.videoId, PlaybackRole.WATCH)).thenReturn(manifest)
+        val request = PlayVideoRequest("main", manifest.videoId, title = "Test")
+        val next = KtuberMedia3Engine.SLOT_WATCH_NEXT
+        val events = mutableListOf<Map<String, Any?>>()
+        val active = mutableListOf<ExoPlayer>()
+        engine.addListener(object : EngineEventListener {
+            override fun onEngineEvent(event: Map<String, Any?>) { events += event }
+            override fun onSlotPlayerCreated(slot: String, player: ExoPlayer) {
+                if (slot == "main") active += player
+            }
+        })
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val replacement = android.view.Surface(android.graphics.SurfaceTexture(1))
+        try {
+            val main = engine.getOrCreatePlayer("main")
+            engine.setSlotTextureId("main", 77L)
+            engine.setVideoSurface(next, surface, 88L)
+            assertFalse(engine.prepareWatchStandby(request, manifest.copy(isLive = true)))
+            assertFalse(engine.prepareWatchStandby(request, manifest.copy(expiresAtMs = 0L)))
+            assertTrue(engine.prepareWatchStandby(request, manifest))
+            val standby = engine.getPlayerOrNull(next)!!
+            assertFalse(standby.playWhenReady)
+            assertEquals(0f, standby.volume, 0f)
+            assertNull(engine.getSlotSnapshot("main"))
+            standby.analyticsCollector.onRenderedFirstFrame(surface, SystemClock.elapsedRealtime())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(events.none { it["type"] == "firstFrame" })
+            val hint = events.single { it["type"] == "standbyTexture" }
+            assertEquals(next, hint["slot"])
+            assertEquals(88L, hint["textureId"])
+            assertNull(engine.telemetry.getSnapshot("main"))
+            assertEquals(true, engine.getSlotSnapshot(next)?.get("isFirstFrameRendered"))
+            engine.clearVideoSurface(next, surface)
+            assertNull(engine.tryActivateWatch(request) { error("detached surface") })
+            engine.setVideoSurface(next, replacement, 88L)
+            standby.analyticsCollector.onRenderedFirstFrame(surface, SystemClock.elapsedRealtime())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(false, engine.getSlotSnapshot(next)?.get("isFirstFrameRendered"))
+            standby.analyticsCollector.onRenderedFirstFrame(replacement, SystemClock.elapsedRealtime())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(true, engine.getSlotSnapshot(next)?.get("isFirstFrameRendered"))
+            for (miss in listOf(
+                request.copy(videoId = "other"), request.copy(startPositionMs = 10_000L),
+                request.copy(forceRefresh = true), request.copy(role = PlaybackRole.LIVE),
+                request.copy(preferVietnameseAudio = false), request.copy(preferredQualityHeight = 480),
+                request.copy(localUri = "file:///sdcard/video.mp4"), request.copy(isAudioOnly = true),
+            )) {
+                assertNull(engine.tryActivateWatch(miss) { error("must not swap") })
+                assertSame(main, engine.getPlayerOrNull("main"))
+            }
+            whenever(engine.extractor.getCachedManifest(manifest.videoId, PlaybackRole.WATCH)).thenReturn(null)
+            assertNull(engine.tryActivateWatch(request) { error("network invalidated the manifest") })
+            whenever(engine.extractor.getCachedManifest(manifest.videoId, PlaybackRole.WATCH)).thenReturn(manifest)
+            var swaps = 0
+            val corrected = request.copy(title = "Corrected", author = "Author", thumbnailUrl = "https://example.com/art")
+            val hit = engine.tryActivateWatch(corrected) { swaps++ }!!
+            assertEquals(1, swaps)
+            val item = standby.currentMediaItem!!
+            assertEquals(manifest.videoId, item.mediaId)
+            assertEquals(corrected.title, item.mediaMetadata.title)
+            assertEquals(corrected.author, item.mediaMetadata.artist)
+            assertEquals(corrected.thumbnailUrl, item.mediaMetadata.artworkUri.toString())
+            assertEquals(true, hit["preDecodedHit"])
+            assertEquals(88L, hit["textureId"])
+            assertEquals(standby.isPlaying, hit["isPlaying"])
+            assertEquals(true, (hit["telemetry"] as Map<*, *>)["preDecodedHit"])
+            assertSame(standby, active.last())
+            assertSame(standby, engine.getPlayerOrNull("main"))
+            assertSame(main, engine.getPlayerOrNull(next))
+            assertTrue(standby.playWhenReady)
+            assertEquals(1f, standby.volume, 0f)
+            val frame = events.single { it["type"] == "firstFrame" }
+            assertEquals(hit["playGeneration"], frame["playGeneration"])
+            assertEquals("main", frame["slot"])
+            assertEquals(88L, frame["textureId"])
+            engine.disposeSlot(next)
+            assertTrue(standby.playWhenReady)
+        } finally {
+            engine.releaseAll()
+            replacement.release()
+            surface.release()
+        }
+    }
+
+    @Test
+    fun `alternate waits for primary frame and promotes its own cached texture only on a matching tap`() =
+        checkAlternatePromotion(quickReturn = false)
+
+    @Test
+    fun `quick return keeps a paused alternate under the original policy after primary promotion`() =
+        checkAlternatePromotion(quickReturn = true)
+
+    private fun checkAlternatePromotion(quickReturn: Boolean): Unit = runBlocking {
+        val first = makeManifest(
+            "primary0001", listOf(makeVideoFormat(247, 1280, 720, "video/webm", "vp9", 800_000)),
+        ).copy(expiresAtMs = System.currentTimeMillis() + 60_000)
+        val second = first.copy(videoId = "second00001")
+        val wifi = AtomicBoolean(true)
+        val fast = AtomicBoolean(true)
+        val engine = KtuberMedia3Engine(
+            context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
+            httpEngineOverride = mock {
+                on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
+                on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+            },
+            poTokenProviderOverride = mock(), extractorOverride = mock(), codecSelectorOverride = flagshipSelector,
+            isUnmeteredWifiOverride = { wifi.get() }, isFastMeteredOverride = { fast.get() },
+        )
+        val next = KtuberMedia3Engine.SLOT_WATCH_NEXT
+        val alternate = KtuberMedia3Engine.SLOT_WATCH_ALTERNATE
+        val primarySurface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val secondSurface = android.view.Surface(android.graphics.SurfaceTexture(1))
+        val request = PlayVideoRequest("main", second.videoId)
+        try {
+            engine.setVideoSurface(next, primarySurface, 11L)
+            engine.setVideoSurface(alternate, secondSurface, 22L)
+            assertTrue(engine.prepareWatchStandby(request.copy(videoId = first.videoId), first))
+            assertFalse(engine.prepareWatchStandby(request, second, alternate = true))
+            val primary = engine.getPlayerOrNull(next)!!
+            primary.analyticsCollector.onRenderedFirstFrame(primarySurface, SystemClock.elapsedRealtime())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            wifi.set(false)
+            assertFalse(engine.prepareWatchStandby(request, second, alternate = true))
+            wifi.set(true)
+            assertTrue(engine.prepareWatchStandby(request, second, alternate = true))
+            val standby = engine.getPlayerOrNull(alternate)!!
+            standby.analyticsCollector.onRenderedFirstFrame(secondSurface, SystemClock.elapsedRealtime())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(next, engine.watchStandbySlot(first.videoId))
+            assertEquals(alternate, engine.watchStandbySlot(second.videoId))
+            assertNull(engine.getSlotSnapshot("main"))
+            whenever(engine.extractor.getCachedManifest(second.videoId, PlaybackRole.WATCH)).thenReturn(second)
+            assertNull(engine.retainedWatch(true, 0))
+            whenever(engine.extractor.getCachedManifest(first.videoId, PlaybackRole.WATCH)).thenReturn(first)
+            if (quickReturn) {
+                assertNotNull(engine.tryActivateWatch(request.copy(videoId = first.videoId)) {})
+                engine.disposeSlot(next)
+                assertTrue(primary.playWhenReady)
+                assertFalse(standby.playWhenReady)
+                assertSame(primary, engine.getPlayerOrNull("main"))
+                assertEquals(KtuberMedia3Engine.RetainedWatch(alternate, second.videoId, false), engine.retainedWatch(true, 0))
+                assertNull(engine.retainedWatch(false, 0))
+                assertNull(engine.retainedWatch(true, 480))
+                wifi.set(false)
+                assertEquals(KtuberMedia3Engine.RetainedWatch(alternate, second.videoId, false), engine.retainedWatch(true, 0))
+                fast.set(false)
+                assertNull(engine.retainedWatch(true, 0))
+                fast.set(true)
+                wifi.set(true)
+                whenever(engine.extractor.getCachedManifest(second.videoId, PlaybackRole.WATCH)).thenReturn(null)
+                assertNull(engine.retainedWatch(true, 0))
+                whenever(engine.extractor.getCachedManifest(second.videoId, PlaybackRole.WATCH)).thenReturn(second)
+            }
+            assertNull(engine.tryActivateWatch(request.copy(startPositionMs = 10_000)) { error("changed history") })
+            val hit = engine.tryActivateWatch(request) {}!!
+            assertEquals(true, hit["preDecodedHit"])
+            assertEquals(22L, hit["textureId"])
+            assertSame(standby, engine.getPlayerOrNull("main"))
+            assertFalse(primary.playWhenReady)
+            if (!quickReturn) {
+                assertEquals(KtuberMedia3Engine.RetainedWatch(next, first.videoId, false), engine.retainedWatch(true, 0))
+            }
+            assertFalse(engine.canPrepareAlternateWatch())
+            engine.disposeSlot(next)
+            engine.disposeSlot(alternate)
+            assertTrue(standby.playWhenReady)
+        } finally {
+            engine.releaseAll()
+            primarySurface.release()
+            secondSurface.release()
+        }
+    }
+
+    @Test
+    fun `rapid returns restart the existing decoder but await a fresh frame for each generation`() =
+        checkRapidReturn(rewindBeforeTap = false)
+
+    @Test
+    fun `a parked player can predecode a new zero frame only while the other player is playing`() =
+        checkRapidReturn(rewindBeforeTap = true)
+
+    @Test
+    fun `promotion during a parked rewind needs one seek and waits for the new callback`() =
+        checkRapidReturn(rewindBeforeTap = true, stillBuffering = true)
+
+    private fun checkRapidReturn(rewindBeforeTap: Boolean, stillBuffering: Boolean = false): Unit = runBlocking {
+        val a = makeManifest(
+            "returnA0001", listOf(makeVideoFormat(247, 1280, 720, "video/webm", "vp9", 800_000)),
+        ).copy(expiresAtMs = System.currentTimeMillis() + 60_000)
+        val b = a.copy(videoId = "returnB0001")
+        fun playerFor(id: String): ExoPlayer {
+            val item = MediaItem.Builder().setMediaId(id).build()
+            return mock {
+                on { playbackLooper } doReturn Looper.getMainLooper()
+                on { currentMediaItem } doReturn item
+                on { currentTimeline } doReturn sourceTimeline(item)
+                on { currentTracks } doReturn Tracks.EMPTY
+                on { videoSize } doReturn VideoSize.UNKNOWN
+                on { trackSelectionParameters } doReturn TrackSelectionParameters.DEFAULT_WITHOUT_CONTEXT
+                on { playbackParameters } doReturn PlaybackParameters.DEFAULT
+                on { playbackState } doReturn Player.STATE_READY
+                on { isCurrentMediaItemSeekable } doReturn true
+                on { currentPosition } doReturn 350L
+            }
+        }
+        val primary = playerFor(a.videoId)
+        val alternate = playerFor(b.videoId)
+        val players = ArrayDeque(listOf(primary, alternate))
+        val wifi = AtomicBoolean(true)
+        val engine = KtuberMedia3Engine(
+            context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
+            httpEngineOverride = mock {
+                on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
+                on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+            },
+            poTokenProviderOverride = mock(), extractorOverride = mock(), codecSelectorOverride = flagshipSelector,
+            playerFactoryOverride = { players.removeFirst() }, isUnmeteredWifiOverride = { wifi.get() },
+        )
+        val surfaceA = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val surfaceB = android.view.Surface(android.graphics.SurfaceTexture(1))
+        val events = mutableListOf<Map<String, Any?>>()
+        val bound = mutableListOf<ExoPlayer>()
+        engine.addListener(object : EngineEventListener {
+            override fun onEngineEvent(event: Map<String, Any?>) { events += event }
+            override fun onSlotPlayerCreated(slot: String, player: ExoPlayer) {
+                if (slot == "main") bound += player
+            }
+        })
+        val request = PlayVideoRequest("main", a.videoId)
+        val next = KtuberMedia3Engine.SLOT_WATCH_NEXT
+        val other = KtuberMedia3Engine.SLOT_WATCH_ALTERNATE
+        fun analytics(player: ExoPlayer): AnalyticsListener {
+            val listener = argumentCaptor<AnalyticsListener>()
+            verify(player).addAnalyticsListener(listener.capture())
+            return listener.firstValue
+        }
+        try {
+            for (manifest in listOf(a, b)) {
+                whenever(engine.extractor.getCachedManifest(manifest.videoId, PlaybackRole.WATCH)).thenReturn(manifest)
+            }
+            engine.setVideoSurface(next, surfaceA, 11L)
+            engine.setVideoSurface(other, surfaceB, 22L)
+            assertTrue(engine.prepareWatchStandby(request, a))
+            val callback = analytics(primary)
+            val event = primary.frameEvent()
+            callback.onRenderedFirstFrame(event, surfaceA, SystemClock.elapsedRealtime())
+            val requestB = request.copy(videoId = b.videoId)
+            assertTrue(engine.prepareWatchStandby(requestB, b, alternate = true))
+            analytics(alternate).onRenderedFirstFrame(alternate.frameEvent(), surfaceB, SystemClock.elapsedRealtime())
+            val first = engine.tryActivateWatch(request) {}!!
+            engine.disposeSlot(next)
+            val second = engine.tryActivateWatch(requestB) {}!!
+            assertEquals(KtuberMedia3Engine.RetainedWatch(other, a.videoId, true), engine.retainedWatch(true, 0))
+            verify(primary, never()).stop()
+            verify(primary, never()).seekTo(0L)
+            assertNull(engine.tryActivateWatch(request.copy(startPositionMs = 15000)) { error("resume") })
+            wifi.set(false)
+            assertNull(engine.tryActivateWatch(request) { error("metered") })
+            wifi.set(true)
+            whenever(alternate.isPlaying).thenReturn(rewindBeforeTap)
+            val oldFrame = SystemClock.elapsedRealtime() - 1
+            Shadows.shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(110))
+            if (rewindBeforeTap) {
+                verify(primary).seekTo(0L)
+                whenever(primary.currentPosition).thenReturn(0L)
+                callback.onRenderedFirstFrame(event, surfaceA, oldFrame)
+                assertEquals(false, engine.getSlotSnapshot(other)?.get("isFirstFrameRendered"))
+                if (stillBuffering) whenever(primary.playbackState).thenReturn(Player.STATE_BUFFERING)
+                else callback.onRenderedFirstFrame(event, surfaceA, SystemClock.elapsedRealtime())
+                assertEquals(2, events.count { it["type"] == "firstFrame" })
+                whenever(alternate.isPlaying).thenReturn(false)
+            } else verify(primary, never()).seekTo(0L)
+            val returned = engine.tryActivateWatch(request) {}!!
+            verify(primary).seekTo(0L)
+            assertEquals(listOf(primary, alternate, primary), bound)
+            val prepared = rewindBeforeTap && !stillBuffering
+            assertEquals(prepared, returned["preDecodedHit"])
+            assertEquals(prepared, returned["firstFrameRendered"])
+            if (!prepared) {
+                assertNull(returned["telemetry"])
+                callback.onRenderedFirstFrame(event, surfaceA, oldFrame)
+                callback.onRenderedFirstFrame(event, surfaceB, SystemClock.elapsedRealtime())
+                assertEquals(2, events.count { it["type"] == "firstFrame" })
+            }
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            callback.onRenderedFirstFrame(event, surfaceA, SystemClock.elapsedRealtime())
+            whenever(primary.playbackState).thenReturn(Player.STATE_READY)
+            whenever(primary.currentPosition).thenReturn(350L)
+            val corrected = request.copy(title = "New A", author = "New artist", thumbnailUrl = "https://example.com/a")
+            val replay = engine.tryActivateWatch(corrected) { error("same ID must not swap surfaces") }!!
+            assertEquals(false, replay["firstFrameRendered"])
+            val sameTick = SystemClock.elapsedRealtime()
+            callback.onRenderedFirstFrame(event, surfaceA, sameTick)
+            assertEquals(3, events.count { it["type"] == "firstFrame" })
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            callback.onRenderedFirstFrame(event, surfaceA, sameTick)
+            val updated = argumentCaptor<MediaItem>()
+            verify(primary, org.mockito.kotlin.atLeastOnce()).replaceMediaItem(org.mockito.kotlin.eq(0), updated.capture())
+            assertEquals(a.videoId, updated.lastValue.mediaId)
+            assertEquals(corrected.title, updated.lastValue.mediaMetadata.title)
+            assertEquals(corrected.author, updated.lastValue.mediaMetadata.artist)
+            assertEquals(corrected.thumbnailUrl, updated.lastValue.mediaMetadata.artworkUri.toString())
+            val generations = listOf(first, second, returned, replay).map { it["playGeneration"] as Long }
+            assertTrue(generations.zipWithNext().all { (from, to) -> to > from })
+            assertEquals(generations, events.filter { it["type"] == "firstFrame" }.map { it["playGeneration"] })
+            verify(primary).prepare()
+            verify(alternate).prepare()
+            SystemClock.sleep(KtuberMedia3Engine.QUICK_RETURN_MS + 1L)
+            assertNull(engine.tryActivateWatch(requestB) { error("expired") })
+            engine.seekTo("main", 90_000L)
+            assertNull(engine.tryActivateWatch(request) { error("manual seek") })
+        } finally {
+            engine.releaseAll()
+            surfaceA.release()
+            surfaceB.release()
+        }
+    }
+
+    @Test
+    fun `resume standby requires an unchanged in-range history position and unmetered wifi`(): Unit = runBlocking {
+        val manifest = makeManifest(
+            "resumeWarm1", listOf(makeVideoFormat(247, 1280, 720, "video/webm", "vp9", 800_000)),
+        ).copy(expiresAtMs = System.currentTimeMillis() + 60_000)
+        val wifi = AtomicBoolean(false)
+        val engine = KtuberMedia3Engine(
+            context = ApplicationProvider.getApplicationContext<Context>(), cacheDir = tempFolder.newFolder(),
+            httpEngineOverride = mock {
+                on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
+                on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+            },
+            poTokenProviderOverride = mock(), extractorOverride = mock(), codecSelectorOverride = flagshipSelector,
+            isUnmeteredWifiOverride = { wifi.get() }, isFastMeteredOverride = { true },
+        )
+        whenever(engine.extractor.getCachedManifest(manifest.videoId, PlaybackRole.WATCH)).thenReturn(manifest)
+        val request = PlayVideoRequest("main", manifest.videoId, startPositionMs = 17_000L)
+        val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+        val next = KtuberMedia3Engine.SLOT_WATCH_NEXT
+        try {
+            engine.setVideoSurface(next, surface, 44L)
+            assertFalse(engine.prepareWatchStandby(request, manifest))
+            wifi.set(true)
+            assertFalse(engine.prepareWatchStandby(request.copy(startPositionMs = manifest.durationMs), manifest))
+            assertTrue(engine.prepareWatchStandby(request, manifest))
+            val standby = engine.getPlayerOrNull(next)!!
+            assertEquals(17_000L, standby.currentPosition)
+            assertNull(engine.tryActivateWatch(request.copy(startPositionMs = 0L)) { error("history cleared") })
+            assertNull(engine.tryActivateWatch(request.copy(startPositionMs = 21_000L)) { error("history advanced") })
+            assertNotNull(engine.tryActivateWatch(request) {})
+            assertSame(standby, engine.getPlayerOrNull("main"))
+        } finally {
+            engine.releaseAll()
+            surface.release()
+        }
+    }
 
     @Test
     fun `buildLoadControlForSlot uses 4s-12s-350ms-800ms profile for BOTH shorts and shorts_next`() {
@@ -926,12 +1529,12 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         )
 
         try {
-            // Assign distinct Flutter textureIds for active ("shorts" -> 101L) and standby ("shorts_next" -> 102L).
-            engine.setSlotTextureId(KtuberMedia3Engine.SLOT_SHORTS, 101L)
-            engine.setSlotTextureId(KtuberMedia3Engine.SLOT_SHORTS_NEXT, 102L)
+            val surfaceA = android.view.Surface(android.graphics.SurfaceTexture(0))
+            val surfaceB = android.view.Surface(android.graphics.SurfaceTexture(1))
+            engine.setVideoSurface(KtuberMedia3Engine.SLOT_SHORTS, surfaceA, 101L)
+            engine.setVideoSurface(KtuberMedia3Engine.SLOT_SHORTS_NEXT, surfaceB, 102L)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // 1. Play Short A on active slot.
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_SHORTS,
@@ -945,7 +1548,17 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             val player1 = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS)!!
             assertTrue(player1.playWhenReady)
 
-            // 2. Prepare Short B on standby slot ("shorts_next"): must be paused & muted!
+            engine.setPlaybackRate("shorts", 1.5)
+            val speedsOnStart = mutableListOf<Float>()
+            fun observeStarts(player: ExoPlayer) {
+                player.addListener(object : Player.Listener {
+                    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                        if (playWhenReady) speedsOnStart += player.playbackParameters.speed
+                    }
+                })
+            }
+            observeStarts(player1)
+
             val prepB = engine.prepareNextShort(
                 PrepareNextShortRequest(
                     videoId = "shortPool_B",
@@ -963,16 +1576,15 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals("Standby player MUST stay muted (volume == 0f)", 0f, player2.volume, 0.001f)
             assertEquals(2, createdShortsPlayers.size)
 
-            // Simulate Frame 0 pre-decoded on standby player!
+            observeStarts(player2)
             player2.analyticsCollector.onVideoDecoderInitialized(
                 "c2.qti.vp9.decoder",
                 10L,
                 5L,
             )
-            player2.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            player2.analyticsCollector.onRenderedFirstFrame(surfaceB, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // Standby MUST emit "firstFrame" on "shorts_next" with textureId=102L, and NOT emit premature KTUBER_TTFF!
             val standbyFirstFrame = events.lastOrNull {
                 it["type"] == "firstFrame" && it["slot"] == KtuberMedia3Engine.SLOT_SHORTS_NEXT
             }
@@ -982,21 +1594,17 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(prepB["playGeneration"], standbyFirstFrame["playGeneration"])
             assertTrue(
                 "Standby pre-decode must NOT emit premature KTUBER_TTFF log before user swipes",
-                loggedTtff.none { it.second.contains("shortPool_B") },
+                loggedTtff.none { it.first == PlaybackTelemetry.LOG_TAG && it.second.contains("shortPool_B") },
             )
 
-            // Re-calling prepareNextShort for the already-ready videoId returns alreadyReady=true immediately!
             val prepBAgain = engine.prepareNextShort(PrepareNextShortRequest(videoId = "shortPool_B"))
             assertEquals(true, prepBAgain["alreadyReady"])
             assertEquals(102L, prepBAgain["textureId"])
 
-            // Calling preloadShorts([B, C]) while standby already holds B skips competing CacheWriter on B
-            // while still prefetching manifest for N+2 (shortPool_C).
             assertTrue(engine.isStandbyShortsHoldingOrPreparing("shortPool_B"))
             engine.preloadShorts(listOf("shortPool_B", "shortPool_C"))
             verify(mockExtractor).prefetchManifest("shortPool_C", PlaybackRole.SHORTS)
 
-            // 3. Activate Short B -> ATOMIC SWAP!
             val swapHookCalls = AtomicInteger(0)
             awaitMainCondition(3_000) { !player2.currentTracks.isEmpty }
             assertFalse(player2.currentTracks.isEmpty)
@@ -1019,8 +1627,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals("shortPool_B", activateB["videoId"])
             assertEquals(28_000L, activateB["durationMs"])
             assertEquals("Auto", activateB["selectedQuality"])
-            // This JVM has no VP9/AAC decoder. After discovery the unsupported groups
-            // must disappear, even if the initial manifest had both representations.
             assertNull(activateB["selectedAudioTrackId"])
             assertEquals(listOf("Auto"), activateB["availableQualities"])
             assertTrue((activateB["availableAudioTracks"] as List<*>).isEmpty())
@@ -1035,20 +1641,17 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue(activateB.containsKey("width"))
             assertTrue(activateB.containsKey("height"))
 
-            // Verify players & textureIds swapped atomically!
             assertSame("Player 2 must now be active 'shorts'", player2, engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS))
             assertSame("Player 1 must now be standby 'shorts_next'", player1, engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT))
             assertEquals(102L, engine.getSlotTextureId(KtuberMedia3Engine.SLOT_SHORTS))
             assertEquals(101L, engine.getSlotTextureId(KtuberMedia3Engine.SLOT_SHORTS_NEXT))
 
-            // Old active player MUST be paused & muted; new active MUST be playing with volume = 1f!
             assertFalse("Old active Short must be paused after swap", player1.playWhenReady)
             assertEquals("Old active Short must be muted after swap", 0f, player1.volume, 0.001f)
             assertTrue("Newly activated Short must play immediately", player2.playWhenReady)
             assertEquals("Newly activated Short must restore volume=1f", 1f, player2.volume, 0.001f)
             assertEquals(Player.REPEAT_MODE_ONE, player2.repeatMode)
 
-            // Verify KTUBER_TTFF logcat JSON has preDecodedHit = true!
             val ttffBEntry = loggedTtff.lastOrNull { it.second.contains("shortPool_B") }
             assertNotNull("Expected KTUBER_TTFF log for pre-decoded Short B activation", ttffBEntry)
             assertEquals(PlaybackTelemetry.LOG_TAG, ttffBEntry!!.first)
@@ -1058,7 +1661,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue("KTUBER_TTFF MUST record preDecodedHit = true", parsedB.getBoolean("preDecodedHit"))
             assertEquals(5L, parsedB.getLong("decoderInitDurationMs"))
 
-            // Verify "firstFrame" AND "state" events emitted on "shorts" carry textureId = 102L!
             val activeFirstFrameB = events.lastOrNull {
                 it["type"] == "firstFrame" && it["slot"] == KtuberMedia3Engine.SLOT_SHORTS && it["videoId"] == "shortPool_B"
             }
@@ -1070,12 +1672,14 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertNotNull("Expected state event on active shorts after swap", activeStateB)
             assertEquals(102L, activeStateB!!["textureId"])
 
-            // 4. Next swipe (Short C): prepare on standby (reuses Player 1!) -> activate -> strictly <= 2 Shorts players total!
+            assertEquals(listOf(1.5f), speedsOnStart)
+            assertEquals(1f, player1.playbackParameters.speed, 0f)
+            engine.setPlaybackRate("shorts", 1.0)
+
             val prepC = engine.prepareNextShort(PrepareNextShortRequest(videoId = "shortPool_C"))
             assertEquals(101L, prepC["textureId"])
             assertEquals("Pool MUST NEVER exceed 2 Shorts ExoPlayers", 2, createdShortsPlayers.size)
 
-            // Activate Short C while STILL BUFFERING (before standby onRenderedFirstFrame fired)!
             val activateC = engine.activatePreparedShort(
                 ActivatePreparedShortRequest(videoId = "shortPool_C", loop = false),
             )
@@ -1090,8 +1694,10 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(Player.REPEAT_MODE_OFF, player1.repeatMode)
             assertEquals(1f, player1.volume, 0.001f)
 
-            // Frame 0 arrives on Player 1 and emits TTFF for the buffering hit.
-            player1.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            awaitMainCondition(3_000) {
+                player1.currentMediaItem?.mediaId == "shortPool_C" && !player1.currentTracks.isEmpty
+            }
+            player1.analyticsCollector.onRenderedFirstFrame(surfaceA, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             val ttffC = loggedTtff.lastOrNull { it.second.contains("shortPool_C") }
             assertNotNull("Buffering hit must emit KTUBER_TTFF when first frame arrives", ttffC)
@@ -1104,7 +1710,16 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertNotNull(firstFrameC)
             assertEquals(101L, firstFrameC!!["textureId"])
 
-            // 5. Fallback MISS: standby currently holds Short B, user requests Short Miss -> preDecodedHit = false!
+            assertEquals(listOf(1.5f, 1f), speedsOnStart)
+            engine.setPlaybackRate("shorts", 1.25)
+            engine.setPlaybackRate("shorts", 2.0)
+            engine.setPlaybackRate("shorts", 1.25)
+            for (next in listOf("shortPool_D", "shortPool_B")) {
+                engine.prepareNextShort(PrepareNextShortRequest(videoId = next))
+                engine.activatePreparedShort(ActivatePreparedShortRequest(videoId = next))
+            }
+            assertEquals(listOf(1.5f, 1f, 1.25f, 1.25f), speedsOnStart)
+
             val activateMiss = engine.activatePreparedShort(
                 ActivatePreparedShortRequest(videoId = "shortPool_M", loop = true),
             )
@@ -1113,6 +1728,7 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals("shortPool_M", activateMiss["videoId"])
             assertEquals(101L, activateMiss["textureId"])
             assertSame(player1, engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS))
+            assertEquals(1.25f, player1.playbackParameters.speed, 0f)
             assertEquals("Pool MUST STILL have strictly <= 2 Shorts ExoPlayers", 2, createdShortsPlayers.size)
         } finally {
             engine.releaseAll()
@@ -1166,7 +1782,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         )
 
         try {
-            // Create BOTH active ("shorts") and standby ("shorts_next") players.
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_SHORTS,
@@ -1183,7 +1798,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue(activeShort.playWhenReady)
             assertFalse(standbyShort.playWhenReady)
 
-            // 1. Opening Watch video on "main" (pauseOtherSlotsOnMain("main")) pauses BOTH Shorts slots!
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -1197,7 +1811,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertFalse("Standby short MUST stay paused when main plays", standbyShort.playWhenReady)
             assertEquals("Standby short MUST stay muted when main plays", 0f, standbyShort.volume, 0.001f)
 
-            // 2. Resume shorts, then pause("shorts") -> BOTH paused!
             engine.resume(KtuberMedia3Engine.SLOT_SHORTS)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertTrue(activeShort.playWhenReady)
@@ -1214,7 +1827,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertNull(engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT))
             engine.prepareNextShort(PrepareNextShortRequest(videoId = "shortClean2"))
 
-            // 3. stop("shorts") MUST stop active AND release standby player so ZERO idle MediaCodec leaks!
             disposedSlots.clear()
             engine.stop(KtuberMedia3Engine.SLOT_SHORTS)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -1228,7 +1840,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 disposedSlots.contains(KtuberMedia3Engine.SLOT_SHORTS_NEXT),
             )
 
-            // 4. Re-prepare standby, then disposeSlot("shorts") -> BOTH active AND standby released!
             engine.prepareNextShort(PrepareNextShortRequest(videoId = "shortClean2"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             assertNotNull(engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT))
@@ -1246,10 +1857,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         }
     }
 
-    // =========================================================================
-    // 4. Red-Team Regression Tests (Wave 4A Review Fixes)
-    // =========================================================================
-
     @Test
     fun `WatchPreloadController isolates audio IO error so video 512KiB precache and video 2 manifest still complete`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -1262,7 +1869,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
 
         val video247Bytes = ByteArray(1024 * 1024) { (it * 7).toByte() }
         val recordedUris = CopyOnWriteArrayList<String>()
-        // Register ONLY itag 247 (omit audio itag 140 so audio precache throws IOException!).
         val httpFactory = object : HttpDataSource.Factory {
             override fun createDataSource(): HttpDataSource = FakeRangeHttpDataSource(
                 mediaBytesByItag = mapOf(247 to video247Bytes),
@@ -1337,6 +1943,219 @@ class Wave4SmartPrefetchAndShortsPoolTest {
     @Test
     fun `Watch handoff cancels a different video without waiting on its hole`() = runBlocking {
         checkWatchHandoff(secondary = false, sameVideo = false, timeout = false)
+    }
+
+    @Test
+    fun `Watch handoff returns past both deadlines when blocked writer outlives them and tracks writer cleanup`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = SimpleCache(tempFolder.newFolder(), LeastRecentlyUsedCacheEvictor(8L shl 20), StandaloneDatabaseProvider(context))
+        val video = makeVideoFormat(247, 1280, 720, "video/webm", "vp9", 500_000)
+        val payload = ByteArray(1024 * 1024)
+        val writerEntered = CountDownLatch(1)
+        val releaseWriter = CountDownLatch(1)
+        val httpFactory = object : HttpDataSource.Factory {
+            override fun createDataSource(): HttpDataSource = FakeRangeHttpDataSource(
+                mediaBytesByItag = mapOf(video.itag to payload),
+                recordedUris = CopyOnWriteArrayList(),
+                beforeRead = { _, position ->
+                    if (position >= 64 * 1024) {
+                        writerEntered.countDown()
+                        try {
+                            releaseWriter.await(5, TimeUnit.SECONDS)
+                        } catch (_: InterruptedException) {
+                            while (releaseWriter.count > 0) {
+                                try {
+                                    releaseWriter.await(5, TimeUnit.SECONDS)
+                                } catch (_: InterruptedException) {
+                                }
+                            }
+                        }
+                    }
+                },
+                maxReadBytes = 64 * 1024,
+            )
+            override fun setDefaultRequestProperties(defaultRequestProperties: MutableMap<String, String>): HttpDataSource.Factory = this
+        }
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("stuckVid", PlaybackRole.WATCH, false)).thenReturn(makeManifest("stuckVid", listOf(video)))
+        val controller = WatchPreloadController(
+            context, extractor, mock { on { getMedia3DataSourceFactory(any()) } doReturn httpFactory },
+            mock(), cache, flagshipSelector, isUnmeteredWifiProvider = { true },
+        )
+        try {
+            assertTrue(controller.prefetchWatch(listOf("stuckVid")))
+            assertTrue(writerEntered.await(5, TimeUnit.SECONDS))
+            assertTrue("Writer must be tracked while blocked", controller.outstandingWriterCount() >= 1)
+            assertTrue("stuckVid" in controller.getOutstandingWriterVideoIds())
+
+            val startNs = System.nanoTime()
+            controller.handoffOrCancelForPlayback("stuckVid", maxWaitMs = 20L)
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+            assertTrue("Handoff must NOT block on stuck writer (took ${elapsedMs}ms)", elapsedMs < 1_000L)
+
+            assertTrue("Blocked writer must remain tracked after handoff timeout", controller.outstandingWriterCount() >= 1)
+            assertTrue("stuckVid" in controller.getOutstandingWriterVideoIds())
+
+            releaseWriter.countDown()
+            awaitCondition(3_000L) { controller.outstandingWriterCount() == 0 }
+            assertEquals(0, controller.outstandingWriterCount())
+            assertTrue(controller.getOutstandingWriterVideoIds().isEmpty())
+        } finally {
+            releaseWriter.countDown()
+            controller.release()
+            cache.release()
+        }
+    }
+
+    @Test
+    fun prefetchHistoryIsBoundedAndPinsActiveIdsUntilRelease() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = SimpleCache(tempFolder.newFolder(), LeastRecentlyUsedCacheEvictor(8L shl 20), StandaloneDatabaseProvider(context))
+        val extractor = mock<InnerTubeExtractor>()
+        val http = mock<UnifiedHttpEngine>()
+        val started = CountDownLatch(2)
+        val unblock = CountDownLatch(1)
+        whenever(extractor.getManifest(any(), any(), any(), any())).thenAnswer {
+            started.countDown()
+            unblock.await(10, TimeUnit.SECONDS)
+            throw kotlinx.coroutines.CancellationException("cancelled")
+        }
+        val watch = WatchPreloadController(context, extractor, http, mock(), cache, flagshipSelector)
+        val shorts = ShortsPreloadController(extractor, http, mock(), cache, flagshipSelector)
+        try {
+            watch.prefetchWatch(listOf("watch"), precacheFirst = false)
+            shorts.preloadShorts(listOf("short"))
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            repeat(10_000) {
+                watch.markPrepared("id$it")
+                shorts.markFrameReady("id$it")
+            }
+            assertEquals(256, watch.getPrefetchStages().size)
+            assertEquals(256, shorts.getPrefetchStages().size)
+            assertNull(watch.getPrefetchStage("id0"))
+            assertNull(shorts.getPrefetchStage("id0"))
+            assertEquals(PrefetchStage.PREPARED, watch.getPrefetchStage("id9999"))
+            assertEquals(PrefetchStage.FRAME_READY, shorts.getPrefetchStage("id9999"))
+            assertEquals(PrefetchStage.EXTRACTING, watch.getPrefetchStage("watch"))
+            assertEquals(PrefetchStage.EXTRACTING, shorts.getPrefetchStage("short"))
+            watch.cancelActivePreloads()
+            shorts.cancelActivePreloads()
+            assertEquals(PrefetchStage.CANCELLED, watch.getPrefetchStage("watch"))
+            assertEquals(PrefetchStage.CANCELLED, shorts.getPrefetchStage("short"))
+        } finally {
+            unblock.countDown()
+            watch.release()
+            shorts.release()
+            cache.release()
+        }
+        watch.markPrepared("late")
+        shorts.markFrameReady("late")
+        assertTrue(watch.getPrefetchStages().isEmpty())
+        assertTrue(shorts.getPrefetchStages().isEmpty())
+    }
+
+    @Test
+    fun lateCancellationCannotOverwriteNewExtractionForSameId() {
+        val generation = java.util.concurrent.atomic.AtomicLong(1)
+        val stages = PrefetchStageHistory(Any(), generation)
+        stages.pin(listOf("same"), 1)
+        stages.set("same", PrefetchStage.EXTRACTING, 1)
+        stages.cancelActive()
+        generation.incrementAndGet()
+        stages.pin(listOf("same"), 2)
+        stages.set("same", PrefetchStage.EXTRACTING, 2)
+        stages.set("same", PrefetchStage.CANCELLED, 1)
+        assertEquals(PrefetchStage.EXTRACTING, stages.get("same"))
+    }
+
+    @Test
+    fun `WatchPreloadController exposes ACCEPTED EXTRACTING CACHED and FAILED stages distinctly`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = SimpleCache(tempFolder.newFolder(), LeastRecentlyUsedCacheEvictor(8L shl 20), StandaloneDatabaseProvider(context))
+        val gate = CompletableDeferred<EngineStreamManifest>()
+        val extractingStarted = CountDownLatch(1)
+        val extractor = mock<InnerTubeExtractor>()
+        whenever(extractor.getManifest("stageOk", PlaybackRole.WATCH, false)).thenAnswer {
+            extractingStarted.countDown()
+            runBlocking { gate.await() }
+        }
+        whenever(extractor.getManifest("stageFail", PlaybackRole.WATCH, false)).thenThrow(RuntimeException("boom"))
+        val controller = WatchPreloadController(
+            context, extractor, mock { on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory() },
+            mock(), cache, flagshipSelector, isUnmeteredWifiProvider = { false }, isFastMeteredProvider = { false },
+        )
+        try {
+            assertTrue(controller.prefetchWatch(listOf("stageOk"), precacheFirst = false))
+            assertTrue(extractingStarted.await(3, TimeUnit.SECONDS))
+            assertEquals(PrefetchStage.EXTRACTING, controller.getPrefetchStage("stageOk"))
+
+            gate.complete(makeManifest("stageOk", listOf(makeVideoFormat(247, 1280, 720, "video/webm", "vp9", 500_000))))
+            awaitCondition(3_000L) { controller.getPrefetchStage("stageOk") == PrefetchStage.CACHED }
+            assertEquals(PrefetchStage.CACHED, controller.getPrefetchStage("stageOk"))
+
+            assertTrue(controller.prefetchWatch(listOf("stageFail"), precacheFirst = false))
+            awaitCondition(3_000L) { controller.getPrefetchStage("stageFail") == PrefetchStage.FAILED }
+            assertEquals(PrefetchStage.FAILED, controller.getPrefetchStage("stageFail"))
+        } finally {
+            gate.cancel()
+            controller.release()
+            cache.release()
+        }
+    }
+
+    @Test
+    fun `activatePreparedShort with forceRefresh rejects standby reuse and forces fresh extraction`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = tempFolder.newFolder("cache_shorts_force_refresh")
+        val mockHttpEngine = mock<UnifiedHttpEngine> {
+            on { activeTransport } doReturn UnifiedHttpEngine.TRANSPORT_HTTP_ENGINE_H3
+            on { getMedia3DataSourceFactory(any()) } doReturn DefaultHttpDataSource.Factory()
+        }
+        val standbyManifest = makeManifest(
+            videoId = "shortForceR",
+            videos = listOf(makeVideoFormat(247, 720, 1280, "video/webm", "vp9", 1_200_000)),
+            audios = listOf(makeAudioFormat(140, "vi.4", "vi", isDefault = true)),
+        )
+        val refreshedManifest = standbyManifest.copy(title = "Refreshed Short")
+        val mockExtractor = mock<InnerTubeExtractor>()
+        whenever(mockExtractor.getCachedManifest("shortForceR", PlaybackRole.SHORTS)).thenReturn(standbyManifest)
+        whenever(mockExtractor.getManifest("shortForceR", PlaybackRole.SHORTS, false)).thenReturn(standbyManifest)
+        whenever(mockExtractor.getManifest("shortForceR", PlaybackRole.SHORTS, true)).thenReturn(refreshedManifest)
+
+        val engine = KtuberMedia3Engine(
+            context = context,
+            cacheDir = cacheDir,
+            httpEngineOverride = mockHttpEngine,
+            poTokenProviderOverride = mock(),
+            extractorOverride = mockExtractor,
+            codecSelectorOverride = flagshipSelector,
+        )
+        try {
+            val surfaceA = android.view.Surface(android.graphics.SurfaceTexture(0))
+            val surfaceB = android.view.Surface(android.graphics.SurfaceTexture(1))
+            engine.setVideoSurface(KtuberMedia3Engine.SLOT_SHORTS, surfaceA, 201L)
+            engine.setVideoSurface(KtuberMedia3Engine.SLOT_SHORTS_NEXT, surfaceB, 202L)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            engine.prepareNextShort(PrepareNextShortRequest(videoId = "shortForceR"))
+            val standbyPlayer = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT)!!
+            standbyPlayer.analyticsCollector.onRenderedFirstFrame(surfaceB, SystemClock.elapsedRealtime())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(engine.isStandbyShortsHoldingOrPreparing("shortForceR"))
+
+            val result = engine.activatePreparedShort(
+                ActivatePreparedShortRequest(videoId = "shortForceR", loop = true, forceRefresh = true),
+            )
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals("forceRefresh must reject standby reuse", false, result["preDecodedHit"])
+            assertEquals("forceRefresh must not report standbyBufferingHit", false, result["standbyBufferingHit"])
+            verify(mockExtractor).getManifest("shortForceR", PlaybackRole.SHORTS, true)
+            assertFalse(engine.isStandbyShortsHoldingOrPreparing("shortForceR"))
+        } finally {
+            engine.releaseAll()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 
     private suspend fun checkWatchHandoff(secondary: Boolean, sameVideo: Boolean, timeout: Boolean) {
@@ -1437,7 +2256,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
 
         val video480Bytes = ByteArray(1024 * 1024) { (it * 11).toByte() }
         val recordedUris = CopyOnWriteArrayList<String>()
-        // Omit audio 140 from fake HTTP map so audio precache throws IOException!
         val httpFactory = object : HttpDataSource.Factory {
             override fun createDataSource(): HttpDataSource = FakeRangeHttpDataSource(
                 mediaBytesByItag = mapOf(244 to video480Bytes),
@@ -1467,12 +2285,10 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         )
 
         try {
-            // 1. 720p60 with null fps must NOT masquerade as <=30fps; 480p30 (244) must win!
             assertFalse(ShortsPreloadController.isLowFpsStream(video720p60NullFps))
             assertTrue(ShortsPreloadController.isLowFpsStream(video480p30))
             assertEquals(244, controller.selectPreferredShortsVideo(manifest)?.itag)
 
-            // 2. Non-DASH stream cached in SimpleCache must NOT be returned by findPrecachedVideoStream!
             val nonDashKey = InMemoryDashBuilder.buildCacheKey("shortEdge01", nonDashStream)
             val cacheDs = CacheDataSource.Factory()
                 .setCache(simpleCache)
@@ -1494,7 +2310,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 controller.findPrecachedVideoStream(manifest),
             )
 
-            // 3. Even if audio precache fails with IOException, video 480p30 full Seg-0 still caches!
             val expectedVideoBytes = ShortsPreloadController.computeVideoPrecacheBytes(video480p30)
             val videoKey = InMemoryDashBuilder.buildCacheKey("shortEdge01", video480p30)
             controller.preloadShorts(listOf("shortEdge01"))
@@ -1504,6 +2319,46 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertEquals(expectedVideoBytes, simpleCache.getCachedBytes(videoKey, 0L, expectedVideoBytes))
             assertEquals(244, controller.findPrecachedVideoStream(manifest)?.itag)
 
+        } finally {
+            controller.release()
+            simpleCache.release()
+        }
+    }
+
+    @Test
+    fun `selectPreferredWatchVideo falls back to lowest available tier when no 360p stream exists`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheDir = tempFolder.newFolder("cache_watch_fallback_360")
+        val simpleCache = SimpleCache(
+            cacheDir,
+            LeastRecentlyUsedCacheEvictor(1024L * 1024L),
+            StandaloneDatabaseProvider(context),
+        )
+        val controller = WatchPreloadController(
+            context = context,
+            extractor = mock(),
+            httpEngine = mock(),
+            poTokenProvider = mock(),
+            simpleCache = simpleCache,
+            codecSelector = flagshipSelector,
+        )
+        try {
+            val v480 = makeVideoFormat(244, 854, 480, "video/webm", "vp9", 600_000, fps = 30, qualityLabel = "480p")
+            val v720 = makeVideoFormat(247, 1280, 720, "video/webm", "vp9", 1_200_000, fps = 30, qualityLabel = "720p")
+            val manifest = makeManifest("onlyHighTier", listOf(v720, v480))
+            assertNull(controller.selectPreferredWatchVideo(manifest, preferredQualityHeight = 360, fallbackToLowest = false))
+            assertEquals(
+                244,
+                controller.selectPreferredWatchVideo(
+                    manifest,
+                    preferredQualityHeight = 360,
+                    capStartupFps = true,
+                    fallbackToLowest = true,
+                )?.itag,
+            )
+            assertEquals(360, KtuberMedia3Engine.COLD_FAST_START_WIFI_MAX_HEIGHT)
+            assertEquals(360, KtuberMedia3Engine.COLD_FAST_START_METERED_MAX_HEIGHT)
+            assertEquals(360, KtuberMedia3Engine.COLD_FAST_START_LIVE_MAX_HEIGHT)
         } finally {
             controller.release()
             simpleCache.release()
@@ -1565,11 +2420,12 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         )
 
         try {
-            engine.setSlotTextureId(KtuberMedia3Engine.SLOT_SHORTS, 101L)
-            engine.setSlotTextureId(KtuberMedia3Engine.SLOT_SHORTS_NEXT, 102L)
+            val surfaceA = android.view.Surface(android.graphics.SurfaceTexture(0))
+            val surfaceB = android.view.Surface(android.graphics.SurfaceTexture(1))
+            engine.setVideoSurface(KtuberMedia3Engine.SLOT_SHORTS, surfaceA, 101L)
+            engine.setVideoSurface(KtuberMedia3Engine.SLOT_SHORTS_NEXT, surfaceB, 102L)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // 1. Play Short A on active slot (101L) and render Frame 1 + decoder init.
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_SHORTS,
@@ -1582,10 +2438,9 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             val player1 = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS)!!
             player1.analyticsCollector.onVideoDecoderInitialized("c2.qti.vp9.activeA", 5L, 2L)
-            player1.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            player1.analyticsCollector.onRenderedFirstFrame(surfaceA, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // 2. Prepare Short B on standby (102L): before onRenderedFirstFrame, alreadyReady MUST be false!
             val prepB1 = engine.prepareNextShort(PrepareNextShortRequest(videoId = "swapInt_B"))
             assertEquals("alreadyReady must be false before Frame 0 renders", false, prepB1["alreadyReady"])
             val prepB2 = engine.prepareNextShort(PrepareNextShortRequest(videoId = "swapInt_B"))
@@ -1593,13 +2448,12 @@ class Wave4SmartPrefetchAndShortsPoolTest {
 
             val player2 = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT)!!
             player2.analyticsCollector.onVideoDecoderInitialized("c2.qti.vp9.standbyB", 8L, 3L)
-            player2.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            player2.analyticsCollector.onRenderedFirstFrame(surfaceB, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             val prepB3 = engine.prepareNextShort(PrepareNextShortRequest(videoId = "swapInt_B"))
             assertEquals("alreadyReady must be true ONLY after Frame 0 rendered", true, prepB3["alreadyReady"])
 
-            // 3. Clear events & activate Short B -> verify ZERO bogus paused/old-textureId events on "shorts"!
             events.clear()
             val actB = engine.activatePreparedShort(ActivatePreparedShortRequest(videoId = "swapInt_B", loop = true))
             val immediateStateEventsB = events.filter {
@@ -1633,7 +2487,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 )
             }
 
-            // 4. Swipe BACK to Short A (currently demoted in standby) -> KTUBER_TTFF MUST retain A's codec & provider!
             loggedTtff.clear()
             events.clear()
             val actBackA = engine.activatePreparedShort(ActivatePreparedShortRequest(videoId = "swapInt_A", loop = true))
@@ -1649,7 +2502,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue(parsedBackA.getBoolean("manifestCacheHit"))
             assertTrue(parsedBackA.getBoolean("poTokenPresent"))
 
-            // 5. Fallback MISS (request swapInt_M while standby holds swapInt_B) -> stale standby MUST be stopped & cleared!
             assertTrue(engine.isStandbyShortsHoldingOrPreparing("swapInt_B"))
             val actMiss = engine.activatePreparedShort(ActivatePreparedShortRequest(videoId = "swapInt_M", loop = true))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -1697,9 +2549,11 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         )
         val scope = CoroutineScope(Dispatchers.Main.immediate)
         try {
+            val surface = android.view.Surface(android.graphics.SurfaceTexture(0))
+            engine.setVideoSurface("shorts", surface, 101L)
             engine.playVideo(PlayVideoRequest("shorts", active.videoId, role = PlaybackRole.SHORTS, autoPlay = false))
             val player = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS)!!
-            player.analyticsCollector.onRenderedFirstFrame(Any(), SystemClock.elapsedRealtime())
+            player.analyticsCollector.onRenderedFirstFrame(surface, SystemClock.elapsedRealtime())
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
             val prepared = CompletableDeferred<Result<Map<String, Any?>>>()
@@ -1768,7 +2622,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         val scope = CoroutineScope(Dispatchers.Main.immediate)
 
         try {
-            // 1. Start prepareNextShort suspended on IO, then start Watch video on "main" -> standby MUST abort!
             val standbyCancelled = AtomicBoolean(false)
             scope.launch {
                 try {
@@ -1780,7 +2633,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertTrue(standbyFetchStarted.await(3, TimeUnit.SECONDS))
             assertTrue(engine.isStandbyShortsHoldingOrPreparing("standbyAbort1"))
 
-            // Opening Watch video on "main" pauses other slots (setting pausedWhilePreparing on standby).
             engine.playVideo(
                 PlayVideoRequest(
                     slot = KtuberMedia3Engine.SLOT_MAIN,
@@ -1791,7 +2643,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             )
             Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-            // Release standby manifest gate -> prepareNextShort MUST abort cleanly without creating standby ExoPlayer!
             standbyManifestGate.complete(standbyManifest)
             awaitMainCondition(timeoutMs = 3_000L) { standbyCancelled.get() }
             assertTrue("In-flight prepareNextShort MUST abort when main Watch starts", standbyCancelled.get())
@@ -1801,7 +2652,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 engine.isStandbyShortsHoldingOrPreparing("standbyAbort1"),
             )
 
-            // 2. releaseStandbyShorts() releases standby player while keeping "main" intact.
             whenever(mockExtractor.getManifest("standbyAbort1", PlaybackRole.SHORTS, false)).thenReturn(standbyManifest)
             engine.prepareNextShort(PrepareNextShortRequest(videoId = "standbyAbort1"))
             Shadows.shadowOf(Looper.getMainLooper()).idle()
@@ -1813,11 +2663,8 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             assertNull(engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_SHORTS_NEXT))
             assertNotNull("releaseStandbyShorts MUST NOT dispose main Watch player", engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN))
 
-            // 3. External cancellation of playVideo("main") (simulating onDetachedFromEngine) MUST clear
-            // isPreparingNewSource / isMainSlotLoading so prefetchWatch is NOT permanently wedged!
-            engine.stop(KtuberMedia3Engine.SLOT_MAIN)
-            Shadows.shadowOf(Looper.getMainLooper()).idle()
-
+            val oldMain = engine.getPlayerOrNull(KtuberMedia3Engine.SLOT_MAIN)!!
+            assertEquals("mainAbort1", oldMain.currentMediaItem?.mediaId)
             val mainJob = scope.launch {
                 engine.playVideo(
                     PlayVideoRequest(
@@ -1835,6 +2682,11 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             mainCancelManifestGate.complete(mainManifest1)
             awaitMainCondition(timeoutMs = 3_000L) { !engine.isMainSlotLoading() }
             assertFalse("External cancellation must reset isMainSlotLoading() to false", engine.isMainSlotLoading())
+            assertNull(engine.getSlotSnapshot(KtuberMedia3Engine.SLOT_MAIN))
+            engine.resume(KtuberMedia3Engine.SLOT_MAIN)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertNull(oldMain.currentMediaItem)
+            assertFalse(oldMain.playWhenReady)
             assertTrue(
                 "prefetchWatch MUST succeed after externally cancelled playVideo(main)",
                 engine.prefetchWatch(listOf("feedAfterCancel"), precacheFirst = false),
@@ -1906,7 +2758,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
                 customTelemetry.getSnapshot(KtuberMedia3Engine.SLOT_SHORTS)?.t4FirstByteMs,
             )
 
-            // After swap to active slot, reading subsequent bytes records T4_FirstByte on "shorts"!
             customTelemetry.startSession(KtuberMedia3Engine.SLOT_SHORTS, "standbyVid1", preDecodedHit = true)
             currentSlot = KtuberMedia3Engine.SLOT_SHORTS
             val ds2 = dsFactory.createDataSource()
@@ -1922,10 +2773,6 @@ class Wave4SmartPrefetchAndShortsPoolTest {
             Shadows.shadowOf(Looper.getMainLooper()).idle()
         }
     }
-
-    // =========================================================================
-    // Helpers
-    // =========================================================================
 
     private fun awaitCondition(timeoutMs: Long, condition: () -> Boolean) {
         val deadline = System.nanoTime() + timeoutMs * 1_000_000L
@@ -2011,8 +2858,9 @@ class Wave4SmartPrefetchAndShortsPoolTest {
     private fun makeManifest(
         videoId: String,
         videos: List<EngineStreamFormat>,
-        audios: List<EngineStreamFormat> = emptyList(),
+        audios: List<EngineStreamFormat> = listOf(makeAudioFormat(140, "en.4", "en", isDefault = true)),
         visitorDataUsed: String? = null,
+        supportsWebPoToken: Boolean = false,
     ) = EngineStreamManifest(
         videoId = videoId,
         title = "Title $videoId",
@@ -2027,10 +2875,11 @@ class Wave4SmartPrefetchAndShortsPoolTest {
         audioStreams = audios,
         progressiveStreams = emptyList(),
         captionTracks = emptyList(),
-        fetchedAtMs = 1_000L,
-        expiresAtMs = 21_600_000L,
+        fetchedAtMs = System.currentTimeMillis(),
+        expiresAtMs = System.currentTimeMillis() + 21_600_000L,
         extractLatencyMs = 50L,
         protocol = "h3",
         visitorDataUsed = visitorDataUsed,
+        supportsWebPoToken = supportsWebPoToken,
     )
 }

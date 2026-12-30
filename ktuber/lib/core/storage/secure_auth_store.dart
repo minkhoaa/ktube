@@ -8,10 +8,15 @@ class SecureAuthStore {
   static const String _keyCookieString = 'auth_cookie_string';
   static const String _keyUserName = 'auth_user_name';
   static const String _keyUserAvatar = 'auth_user_avatar';
+  static const String _keyChannelHandle = 'auth_channel_handle';
   static const String _keyPageId = 'auth_page_id';
 
   SecureAuthStore({FlutterSecureStorage? storage})
-    : _storage = storage ?? const FlutterSecureStorage();
+    : _storage =
+          storage ??
+          const FlutterSecureStorage(
+            aOptions: AndroidOptions(resetOnError: true),
+          );
 
   Future<void> saveAuthSession({
     required String sapisid,
@@ -20,6 +25,7 @@ class SecureAuthStore {
     String? userAvatar,
     String? pageId,
   }) async {
+    await saveChannelHandle(null);
     await _storage.write(key: _keySapisid, value: sapisid);
     await _storage.write(key: _keyCookieString, value: cookieString);
     await _storage.write(key: _keyUserName, value: userName);
@@ -27,7 +33,13 @@ class SecureAuthStore {
     await _storage.write(key: _keyPageId, value: pageId);
   }
 
+  Future<String?> getChannelHandle() => _storage.read(key: _keyChannelHandle);
+
+  Future<void> saveChannelHandle(String? handle) =>
+      _storage.write(key: _keyChannelHandle, value: handle);
+
   Future<void> savePageId(String? pageId) async {
+    await saveChannelHandle(null);
     if (pageId == null || pageId.isEmpty) {
       await _storage.delete(key: _keyPageId);
     } else {
@@ -60,6 +72,7 @@ class SecureAuthStore {
         _keyUserName,
         _keyUserAvatar,
         _keyPageId,
+        _keyChannelHandle,
       ])
         _storage.delete(key: key),
     ]);

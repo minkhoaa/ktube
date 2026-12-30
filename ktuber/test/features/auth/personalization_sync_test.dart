@@ -628,7 +628,6 @@ void main() {
       reporter.onPlaybackStarted('vid_track', positionMs: 5000, durationMs: 300000);
       await pumpEventQueue(times: 20);
 
-      // Should have called /player, /api/stats/playback, and initial /api/stats/watchtime
       expect(requests.map((r) => r.path), [
         '/youtubei/v1/player',
         '/api/stats/playback',
@@ -638,7 +637,6 @@ void main() {
       expect(requests[1].url.queryParameters['cpn']?.length, 16);
       expect(requests[1].headers['Cookie'], 'SID=1');
 
-      // Progress below 20s threshold is throttled
       reporter.onProgress(
         'vid_track',
         positionMs: 15000,
@@ -647,7 +645,6 @@ void main() {
       await pumpEventQueue(times: 10);
       expect(requests, hasLength(3));
 
-      // Progress >= 20s sends a watchtime heartbeat
       reporter.onProgress(
         'vid_track',
         positionMs: 30000,
@@ -659,7 +656,6 @@ void main() {
       expect(requests.last.url.queryParameters['st'], '5.000');
       expect(requests.last.url.queryParameters['et'], '30.000');
 
-      // Pause/complete flushes final state
       reporter.onPausedOrCompleted(
         'vid_track',
         positionMs: 42000,
@@ -671,7 +667,6 @@ void main() {
       expect(requests.last.url.queryParameters['et'], '42.000');
       expect(requests.last.url.queryParameters['final'], '1');
 
-      // History paused blocks reporting for next video
       paused = true;
       reporter.onPlaybackStarted('vid_paused');
       await pumpEventQueue(times: 10);
@@ -799,7 +794,6 @@ void main() {
       );
       addTearDown(container.dispose);
 
-      // Seed guest-local data BEFORE login
       final historyNotifier = container.read(historyProvider.notifier);
       await historyNotifier.ready;
       historyNotifier.recordHistory(
@@ -819,12 +813,10 @@ void main() {
         const SubscribedChannel(channelId: 'UC_local_only', title: 'Local Ch'),
       );
 
-      // Activate auth & personalization sync coordinator
       container.read(authProvider);
       container.read(personalizationSyncProvider);
       await pumpEventQueue(times: 30);
 
-      // Perform login!
       await container
           .read(authProvider.notifier)
           .saveLoginSession(sapisid: 'KEY', cookieString: 'SID=1');
@@ -834,7 +826,6 @@ void main() {
         if (!sync.isSyncing && sync.lastSyncedAt != null) break;
       }
 
-      // 1. History synced & merged (remote + local)
       final historyState = container.read(historyProvider);
       expect(
         historyState.items.map((i) => i.video.id),
@@ -842,14 +833,12 @@ void main() {
       );
       expect(historyState.continuationToken, 'HIST_CONT_2');
 
-      // Paginate older history
       await historyNotifier.loadMoreRemote();
       expect(
         container.read(historyProvider).items.map((i) => i.video.id),
         contains('hist_vid_2'),
       );
 
-      // Remove remote history video sends /feedback token
       historyNotifier.removeVideo('hist_vid_1');
       await pumpEventQueue(times: 20);
       expect(
@@ -862,7 +851,6 @@ void main() {
         isTrue,
       );
 
-      // 2. Watch Later, Liked Videos, AND custom YouTube playlists synced!
       final lists = container.read(userPlaylistsProvider);
       final wl = lists.firstWhere((p) => p.id == 'watch_later');
       final ll = lists.firstWhere((p) => p.id == 'liked_videos');
@@ -872,14 +860,12 @@ void main() {
       expect(ytCustom.title, 'Nhạc Chill 2026');
       expect(ytCustom.videoCount, 2);
 
-      // Lazy load custom YouTube playlist videos
       await playlistsNotifier.syncPlaylistVideos('yt_PL_custom_1');
       final loadedCustom = container
           .read(userPlaylistsProvider)
           .firstWhere((p) => p.id == 'yt_PL_custom_1');
       expect(loadedCustom.videoIds, ['chill_1', 'chill_2']);
 
-      // 2-way playlist edit: remove video uses setVideoId
       await playlistsNotifier.removeVideoFromPlaylist('yt_PL_custom_1', 'chill_1');
       await pumpEventQueue(times: 20);
       expect(
@@ -893,7 +879,6 @@ void main() {
         isTrue,
       );
 
-      // 2-way playlist create pushes to playlist/create
       final created = await playlistsNotifier.createPlaylist(
         'Workout Mix',
         withVideoId: 'vid_new',
@@ -907,13 +892,11 @@ void main() {
         isTrue,
       );
 
-      // 3. Full subscribed channels synced immediately to localSubscribedIdsProvider
       expect(
         container.read(localSubscribedIdsProvider),
         containsAll(['UC_local_only', 'UC_sub_remote_1']),
       );
 
-      // 4. Home Feed "Không quan tâm" sends feedback token to YouTube
       final feed = FeedNotifier(
         ({continuation}) async => const HomePage(
           items: [
@@ -928,6 +911,7 @@ void main() {
           ],
         ),
         onNotInterested: (token) => client.sendFeedback([token]),
+        undoWindow: Duration.zero,
       );
       addTearDown(feed.dispose);
       await pumpEventQueue(times: 10);
@@ -943,14 +927,27 @@ void main() {
         isTrue,
       );
 
-      // 5. VideoRatingNotifier reconciles remote LIKE / DISLIKE from /next
       container.read(videoRatingProvider.notifier).syncFromWatchNext(
         'vid_disliked_remote',
         RemoteLikeStatus.dislike,
       );
       expect(container.read(videoRatingProvider), contains('vid_disliked_remote'));
 
-      // 6. Personalized search suggestions include Cookie when authenticated
+      final ratings = container.read(videoRatingProvider.notifier);
+      const localLike = VideoItem(
+        id: 'tapped',
+        title: 'Local',
+        author: '',
+        duration: '',
+        thumbnailUrl: '',
+      );
+      await ratings.rate(localLike, dislike: false);
+      ratings.syncFromWatchNext('learned', RemoteLikeStatus.like);
+      final persistedLikes = (await playlistsStore.getAllPlaylists())
+          .firstWhere((p) => p.id == 'liked_videos');
+      expect(persistedLikes.remoteVideoIds, contains('learned'));
+      expect(persistedLikes.remoteVideoIds, isNot(contains('tapped')));
+
       final suggestions = await client.getSearchSuggestions('test');
       expect(suggestions, ['personalized query']);
       expect(
@@ -958,7 +955,6 @@ void main() {
         'SID=1',
       );
 
-      // 7. Logout cleanly clears account-synced data while preserving guest-local data!
       await container.read(authProvider.notifier).logout();
       for (var i = 0; i < 60; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -976,12 +972,10 @@ void main() {
         }
       }
 
-      // Local watch history preserved, remote history purged
       expect(
         container.read(historyProvider).items.map((i) => i.video.id),
         ['local_hist_1'],
       );
-      // Local playlists & local saves preserved, remote playlists & remote-only items purged
       final afterLogoutLists = container.read(userPlaylistsProvider);
       expect(
         afterLogoutLists.firstWhere((p) => p.id == 'watch_later').videoIds,
@@ -989,7 +983,7 @@ void main() {
       );
       expect(
         afterLogoutLists.firstWhere((p) => p.id == 'liked_videos').videoIds,
-        isEmpty,
+        ['tapped'],
       );
       expect(
         afterLogoutLists.any((p) => p.id == 'yt_PL_custom_1'),
@@ -999,7 +993,6 @@ void main() {
         afterLogoutLists.any((p) => p.id == localCustom.id),
         isTrue,
       );
-      // Local subscription preserved, remote-only subscription purged
       expect(
         container.read(localSubscribedIdsProvider),
         {'UC_local_only'},
@@ -1055,7 +1048,6 @@ void main() {
       expect(find.text('Remote Watched Video 1'), findsOneWidget);
       expect(find.text('Nhạc Chill 2026'), findsOneWidget);
 
-      // Open HistoryScreen and verify synced item + progress bar
       await tester.pumpWidget(
         UncontrolledProviderScope(
           container: container,
@@ -1066,7 +1058,6 @@ void main() {
       expect(find.text('Remote Watched Video 1'), findsOneWidget);
       expect(find.byType(LinearProgressIndicator), findsWidgets);
 
-      // Open synced custom YouTube playlist in PlaylistScreen and verify videos load
       await tester.runAsync(() async {
         await container
             .read(userPlaylistsProvider.notifier)

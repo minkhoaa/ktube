@@ -7,6 +7,7 @@ import '../../../core/storage/watch_history_store.dart';
 import '../../../core/innertube/models/history_item.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../player/providers/player_provider.dart';
+import '../../auth/providers/incognito_mode_provider.dart';
 
 class HistoryState {
   final List<HistoryItem> items;
@@ -16,12 +17,14 @@ class HistoryState {
   final bool isLoadingMore;
   final String? continuationToken;
   final String? syncError;
+  final Object? syncFailure;
   final DateTime? lastSyncedAt;
   final String? pauseFeedbackToken;
   final String? clearAllFeedbackToken;
   final List<HistoryItem>? remoteSearchItems;
   final String? remoteSearchContinuation;
   final bool isSearchingRemote;
+  final int searchResetRevision;
 
   const HistoryState({
     this.items = const [],
@@ -31,12 +34,14 @@ class HistoryState {
     this.isLoadingMore = false,
     this.continuationToken,
     this.syncError,
+    this.syncFailure,
     this.lastSyncedAt,
     this.pauseFeedbackToken,
     this.clearAllFeedbackToken,
     this.remoteSearchItems,
     this.remoteSearchContinuation,
     this.isSearchingRemote = false,
+    this.searchResetRevision = 0,
   });
 
   HistoryState copyWith({
@@ -48,6 +53,7 @@ class HistoryState {
     String? continuationToken,
     bool clearContinuationToken = false,
     String? syncError,
+    Object? syncFailure,
     bool clearSyncError = false,
     DateTime? lastSyncedAt,
     bool clearLastSyncedAt = false,
@@ -60,6 +66,7 @@ class HistoryState {
     String? remoteSearchContinuation,
     bool clearRemoteSearchContinuation = false,
     bool? isSearchingRemote,
+    int? searchResetRevision,
   }) {
     return HistoryState(
       items: items ?? this.items,
@@ -71,6 +78,9 @@ class HistoryState {
           ? null
           : (continuationToken ?? this.continuationToken),
       syncError: clearSyncError ? null : (syncError ?? this.syncError),
+      syncFailure: clearSyncError
+          ? null
+          : (syncError != null ? syncFailure : this.syncFailure),
       lastSyncedAt: clearLastSyncedAt
           ? null
           : (lastSyncedAt ?? this.lastSyncedAt),
@@ -87,6 +97,7 @@ class HistoryState {
           ? null
           : (remoteSearchContinuation ?? this.remoteSearchContinuation),
       isSearchingRemote: isSearchingRemote ?? this.isSearchingRemote,
+      searchResetRevision: searchResetRevision ?? this.searchResetRevision,
     );
   }
 
@@ -105,19 +116,36 @@ class HistoryState {
 }
 
 class HistoryNotifier extends StateNotifier<HistoryState> {
-  HistoryNotifier([WatchHistoryStore? store, InnertubeClient? client])
-    : _store = store ?? WatchHistoryStore(),
-      _client = client,
-      super(const HistoryState()) {
-    ready = _sync(_store.load());
+  HistoryNotifier([
+    WatchHistoryStore? store,
+    InnertubeClient? client,
+    bool Function()? isIncognito,
+  ]) : _store = store ?? WatchHistoryStore(),
+       _client = client,
+       _isIncognito = isIncognito,
+       super(const HistoryState()) {
+    ready = _syncWithHistoryStore(
+      _store.load(),
+    ).whenComplete(() => _isReady = true);
   }
 
   final WatchHistoryStore _store;
   final InnertubeClient? _client;
+  final bool Function()? _isIncognito;
+  final _removedVideos = <String, Object>{};
+  int _deletionEpoch = 0;
+
+  List<HistoryItem> _excludeRemovedHistoryItems(List<HistoryItem> items) =>
+      items
+          .where((item) => !_removedVideos.containsKey(item.video.id))
+          .toList();
   late final Future<void> ready;
+  bool _isReady = false;
+  bool get isReady => _isReady;
   int _revision = 0;
   int _remoteSyncGeneration = 0;
   int _searchGeneration = 0;
+  int _pageGeneration = 0;
   Timer? _searchDebounce;
 
   @override
@@ -126,7 +154,7 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
     super.dispose();
   }
 
-  Future<void> _sync(Future<WatchHistory> operation) async {
+  Future<void> _syncWithHistoryStore(Future<WatchHistory> operation) async {
     final revision = ++_revision;
     try {
       final saved = await operation;
@@ -138,10 +166,10 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
     }
   }
 
-  void _change(WatchHistory Function(WatchHistory) change) {
+  void _mutateWatchHistory(WatchHistory Function(WatchHistory) change) {
     final next = change((items: state.items, isPaused: state.isPaused));
     state = state.copyWith(items: next.items, isPaused: next.isPaused);
-    _sync(_store.update(change));
+    _syncWithHistoryStore(_store.update(change));
   }
 
   static VideoItem _mergeVideoMetadata(VideoItem primary, VideoItem fallback) =>
@@ -203,7 +231,6 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
             ? remote.isCompleted
             : (local.isCompleted || remote.isCompleted),
         feedbackToken: remote.feedbackToken ?? local.feedbackToken,
-        // Preserve local ownership if the item was originally watched locally.
         isRemote: local.isRemote,
       );
     }
@@ -213,8 +240,6 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
     return merged.take(500).toList();
   }
 
-  /// Syncs the signed-in user's YouTube Watch History (`FEhistory`) into local
-  /// state, including watched progress bars, pause state, and feedback tokens.
   Future<void> syncFromYouTube() async {
     final client = _client;
     if (client == null || !client.isAuthenticated) return;
@@ -223,14 +248,21 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
     if (!mounted || gen != _remoteSyncGeneration || !client.isAuthenticated) {
       return;
     }
-    state = state.copyWith(isSyncing: true, clearSyncError: true);
+    final refreshingHistory = state.searchQuery.trim().isEmpty;
+    if (refreshingHistory) _pageGeneration++;
+    state = state.copyWith(
+      isSyncing: true,
+      clearSyncError: true,
+      isLoadingMore: refreshingHistory ? false : state.isLoadingMore,
+    );
     try {
       final page = await client.getWatchHistoryPage();
       if (!mounted || gen != _remoteSyncGeneration || !client.isAuthenticated) {
         return;
       }
       final nextPaused = page.isHistoryPaused ?? state.isPaused;
-      final merged = _mergeHistoryLists(state.items, page.items);
+      final incoming = _excludeRemovedHistoryItems(page.items);
+      final merged = _mergeHistoryLists(state.items, incoming);
       state = state.copyWith(
         items: merged,
         isPaused: nextPaused,
@@ -244,28 +276,31 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
         lastSyncedAt: DateTime.now(),
         clearSyncError: true,
       );
-      await _sync(
+      await _syncWithHistoryStore(
         _store.update(
           (old) => (
-            items: _mergeHistoryLists(old.items, page.items),
+            items: _mergeHistoryLists(old.items, incoming),
             isPaused: nextPaused,
           ),
         ),
       );
     } catch (e) {
       if (mounted && gen == _remoteSyncGeneration) {
-        state = state.copyWith(isSyncing: false, syncError: e.toString());
+        state = state.copyWith(
+          isSyncing: false,
+          syncError: e.toString(),
+          syncFailure: e,
+        );
       }
     }
   }
 
-  /// Loads the next page of remote YouTube Watch History (or remote search
-  /// results when searching).
   Future<void> loadMoreRemote() async {
     final client = _client;
     final searching = state.searchQuery.trim().isNotEmpty;
-    final token =
-        searching ? state.remoteSearchContinuation : state.continuationToken;
+    final token = searching
+        ? state.remoteSearchContinuation
+        : state.continuationToken;
     if (client == null ||
         !client.isAuthenticated ||
         token == null ||
@@ -275,81 +310,98 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
         state.isLoadingMore) {
       return;
     }
-    if (searching) {
-      final searchGen = _searchGeneration;
-      final currentItems = state.remoteSearchItems ?? const <HistoryItem>[];
-      state = state.copyWith(isLoadingMore: true, clearSyncError: true);
-      try {
-        final page = await client.getWatchHistoryPage(
-          continuation: token,
-          initialOffsetIndex: currentItems.length,
-        );
-        if (!mounted ||
-            searchGen != _searchGeneration ||
-            !client.isAuthenticated) {
-          return;
-        }
-        final existingIds = currentItems.map((e) => e.video.id).toSet();
-        final combined = [
-          ...currentItems,
-          ...page.items.where((e) => existingIds.add(e.video.id)),
-        ];
+    final owner = ++_pageGeneration;
+    final offset = searching
+        ? state.remoteSearchItems?.length ?? 0
+        : state.items.length;
+    state = state.copyWith(isLoadingMore: true, clearSyncError: true);
+    try {
+      final page = await client.getWatchHistoryPage(
+        continuation: token,
+        initialOffsetIndex: offset,
+      );
+      if (!mounted || owner != _pageGeneration || !client.isAuthenticated) {
+        return;
+      }
+      final incoming = _excludeRemovedHistoryItems(page.items);
+      if (searching) {
+        final latest = state.remoteSearchItems ?? const <HistoryItem>[];
+        final ids = latest.map((e) => e.video.id).toSet();
         state = state.copyWith(
-          remoteSearchItems: combined,
+          remoteSearchItems: [
+            ...latest,
+            ...incoming.where((e) => ids.add(e.video.id)),
+          ],
           remoteSearchContinuation: page.continuationToken,
           clearRemoteSearchContinuation: page.continuationToken == null,
           isLoadingMore: false,
           clearSyncError: true,
         );
-      } catch (e) {
-        if (mounted && searchGen == _searchGeneration) {
-          state = state.copyWith(isLoadingMore: false, syncError: e.toString());
-        }
-      }
-      return;
-    }
-    final gen = _remoteSyncGeneration;
-    state = state.copyWith(isLoadingMore: true, clearSyncError: true);
-    try {
-      final page = await client.getWatchHistoryPage(
-        continuation: token,
-        initialOffsetIndex: state.items.length,
-      );
-      if (!mounted || gen != _remoteSyncGeneration || !client.isAuthenticated) {
-        return;
-      }
-      final merged = _mergeHistoryLists(state.items, page.items);
-      state = state.copyWith(
-        items: merged,
-        isLoadingMore: false,
-        continuationToken: page.continuationToken,
-        clearContinuationToken: page.continuationToken == null,
-        clearSyncError: true,
-      );
-      await _sync(
-        _store.update(
-          (old) => (
-            items: _mergeHistoryLists(old.items, page.items),
-            isPaused: old.isPaused,
+      } else {
+        state = state.copyWith(
+          items: _mergeHistoryLists(state.items, incoming),
+          isLoadingMore: false,
+          continuationToken: page.continuationToken,
+          clearContinuationToken: page.continuationToken == null,
+          clearSyncError: true,
+        );
+        await _syncWithHistoryStore(
+          _store.update(
+            (old) => (
+              items: _mergeHistoryLists(old.items, incoming),
+              isPaused: old.isPaused,
+            ),
           ),
-        ),
-      );
+        );
+      }
     } catch (e) {
-      if (mounted && gen == _remoteSyncGeneration) {
+      if (mounted && owner == _pageGeneration) {
         state = state.copyWith(isLoadingMore: false, syncError: e.toString());
+      }
+    } finally {
+      if (mounted && owner == _pageGeneration && state.isLoadingMore) {
+        state = state.copyWith(isLoadingMore: false);
       }
     }
   }
 
-  /// Clears account-synced remote watch history entries on logout or account
-  /// switch while preserving device-local watch history.
-  Future<void> clearRemoteHistory() async {
+  void _onCountryChanged() {
     _remoteSyncGeneration++;
+    state = state.copyWith(
+      isSyncing: false,
+      clearContinuationToken: true,
+      clearLastSyncedAt: true,
+      clearPauseFeedbackToken: true,
+      clearClearAllFeedbackToken: true,
+    );
+    setSearchQuery(state.searchQuery);
+  }
+
+  Future<void> clearRemoteHistory() async {
+    _deletionEpoch++;
+    _removedVideos.clear();
+    _pageGeneration++;
+    _remoteSyncGeneration++;
+    _searchGeneration++;
+    _searchDebounce?.cancel();
+    state = state.copyWith(
+      searchQuery: '',
+      isLoadingMore: false,
+      clearContinuationToken: true,
+      searchResetRevision: state.searchResetRevision + 1,
+      isSearchingRemote: false,
+      clearRemoteSearchItems: true,
+      clearRemoteSearchContinuation: true,
+      clearSyncError: true,
+    );
     await ready;
     if (!mounted) return;
-    final localOnly = state.items.where((i) => !i.isRemote).toList();
+    List<HistoryItem> localOnly(List<HistoryItem> items) => items
+        .where((item) => !item.isRemote)
+        .map((item) => item.copyWith(clearFeedbackToken: true))
+        .toList();
     state = state.copyWith(
-      items: localOnly,
+      items: localOnly(state.items),
       isSyncing: false,
       isLoadingMore: false,
       clearContinuationToken: true,
@@ -358,12 +410,9 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
       clearPauseFeedbackToken: true,
       clearClearAllFeedbackToken: true,
     );
-    await _sync(
+    await _syncWithHistoryStore(
       _store.update(
-        (old) => (
-          items: old.items.where((i) => !i.isRemote).toList(),
-          isPaused: old.isPaused,
-        ),
+        (old) => (items: localOnly(old.items), isPaused: old.isPaused),
       ),
     );
   }
@@ -371,9 +420,10 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
   void addVideo(VideoItem video) => recordHistory(video);
 
   void recordHistory(VideoItem video) {
-    if (state.isPaused) return;
+    if (state.isPaused || _isIncognito?.call() == true) return;
+    _removedVideos.remove(video.id);
     final now = DateTime.now();
-    _change((old) {
+    _mutateWatchHistory((old) {
       if (old.isPaused) return old;
       final previous = old.items
           .where((i) => i.video.id == video.id)
@@ -409,12 +459,13 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
 
   void updateProgress(String videoId, Duration position, Duration duration) {
     if (state.isPaused ||
+        _isIncognito?.call() == true ||
         duration.inMilliseconds <= 0 ||
         !state.items.any((i) => i.video.id == videoId)) {
       return;
     }
     final ms = position.inMilliseconds.clamp(0, duration.inMilliseconds);
-    _change((old) {
+    _mutateWatchHistory((old) {
       if (old.isPaused) return old;
       return (
         items: [
@@ -433,41 +484,118 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
     });
   }
 
-  void removeVideo(String videoId) {
-    final token = state.items
-        .where((i) => i.video.id == videoId)
-        .firstOrNull
-        ?.feedbackToken;
-    _change(
+  void Function() removeVideo(String videoId, {Future<void>? undoUntil}) {
+    final local = state.items.where((i) => i.video.id == videoId).firstOrNull;
+    final search = state.remoteSearchItems;
+    final searchIndex = search?.indexWhere((i) => i.video.id == videoId) ?? -1;
+    final remote = searchIndex < 0 ? null : search![searchIndex];
+    if (local == null && remote == null) return () {};
+    final searchGeneration = _searchGeneration;
+    final epoch = _deletionEpoch;
+    final profile = _profileRevision();
+    final marker = Object();
+    _removedVideos[videoId] = marker;
+
+    _mutateWatchHistory(
       (old) => (
         items: old.items.where((i) => i.video.id != videoId).toList(),
         isPaused: old.isPaused,
       ),
     );
-    final client = _client;
-    if (client != null &&
-        client.isAuthenticated &&
-        token != null &&
-        token.isNotEmpty) {
-      unawaited(client.sendFeedback([token]).catchError((_) {}));
+    if (search != null) {
+      state = state.copyWith(
+        remoteSearchItems: _excludeRemovedHistoryItems(search),
+      );
     }
+
+    var open = undoUntil != null;
+    bool stillCurrent() =>
+        mounted &&
+        epoch == _deletionEpoch &&
+        _removedVideos[videoId] == marker &&
+        _profileRevision() == profile;
+    void commit() {
+      open = false;
+      if (stillCurrent()) {
+        _sendHistoryFeedback(local?.feedbackToken ?? remote?.feedbackToken);
+      }
+    }
+
+    if (undoUntil == null) {
+      commit();
+    } else {
+      unawaited(
+        undoUntil.then((_) => commit(), onError: (Object _) => commit()),
+      );
+    }
+    return () {
+      if (!open || !stillCurrent()) return;
+      open = false;
+      _removedVideos.remove(videoId);
+      if (local != null) {
+        _mutateWatchHistory(
+          (old) => (
+            items: _mergeHistoryLists(old.items, [local]),
+            isPaused: old.isPaused,
+          ),
+        );
+      }
+      final latest = state.remoteSearchItems;
+      if (remote != null &&
+          latest != null &&
+          searchGeneration == _searchGeneration &&
+          !latest.any((i) => i.video.id == videoId)) {
+        state = state.copyWith(
+          remoteSearchItems: [...latest]
+            ..insert(searchIndex.clamp(0, latest.length), remote),
+        );
+      }
+    };
+  }
+
+  int? _profileRevision() {
+    try {
+      return _client?.profileRevision;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _sendHistoryFeedback(String? token) {
+    final client = _client;
+    if (client == null || token == null || token.isEmpty) return;
+    unawaited(
+      Future<void>.sync(() async {
+        if (client.isAuthenticated) await client.sendFeedback([token]);
+      }).catchError((_) {}),
+    );
   }
 
   void clearAll() {
     final clearToken = state.clearAllFeedbackToken;
-    _change((old) => (items: const [], isPaused: old.isPaused));
-    final client = _client;
-    if (client != null &&
-        client.isAuthenticated &&
-        clearToken != null &&
-        clearToken.isNotEmpty) {
-      unawaited(client.sendFeedback([clearToken]).catchError((_) {}));
+    _pageGeneration++;
+    _deletionEpoch++;
+    _remoteSyncGeneration++;
+    _searchGeneration++;
+    _searchDebounce?.cancel();
+    for (final item in [...state.items, ...?state.remoteSearchItems]) {
+      _removedVideos[item.video.id] = Object();
     }
+    _mutateWatchHistory((old) => (items: const [], isPaused: old.isPaused));
+    state = state.copyWith(
+      remoteSearchItems: const [],
+      clearRemoteSearchContinuation: true,
+      clearContinuationToken: true,
+      isSearchingRemote: false,
+      isLoadingMore: false,
+      isSyncing: false,
+    );
+    _sendHistoryFeedback(clearToken);
   }
 
   void togglePauseHistory() {
     final pauseToken = state.pauseFeedbackToken;
-    _change((old) => (items: old.items, isPaused: !old.isPaused));
+    _mutateWatchHistory((old) => (items: old.items, isPaused: !old.isPaused));
     final client = _client;
     if (client != null &&
         client.isAuthenticated &&
@@ -486,22 +614,16 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
     _searchDebounce?.cancel();
     final trimmed = query.trim();
     final searchGen = ++_searchGeneration;
-    if (trimmed.isEmpty) {
-      state = state.copyWith(
-        searchQuery: query,
-        isSearchingRemote: false,
-        clearRemoteSearchItems: true,
-        clearRemoteSearchContinuation: true,
-        clearSyncError: true,
-      );
-      return;
-    }
+    _pageGeneration++;
     state = state.copyWith(
       searchQuery: query,
+      isLoadingMore: false,
+      isSearchingRemote: false,
       clearRemoteSearchItems: true,
       clearRemoteSearchContinuation: true,
       clearSyncError: true,
     );
+    if (trimmed.isEmpty) return;
     final client = _client;
     if (client == null || !client.isAuthenticated) return;
     _searchDebounce = Timer(const Duration(milliseconds: 350), () {
@@ -526,7 +648,7 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
         return;
       }
       state = state.copyWith(
-        remoteSearchItems: page.items,
+        remoteSearchItems: _excludeRemovedHistoryItems(page.items),
         remoteSearchContinuation: page.continuationToken,
         clearRemoteSearchContinuation: page.continuationToken == null,
         isSearchingRemote: false,
@@ -546,8 +668,11 @@ class HistoryNotifier extends StateNotifier<HistoryState> {
 final historyProvider = StateNotifierProvider<HistoryNotifier, HistoryState>((
   ref,
 ) {
-  return HistoryNotifier(
+  final notifier = HistoryNotifier(
     ref.watch(watchHistoryStoreProvider),
     ref.watch(innertubeClientProvider),
+    () => ref.read(incognitoModeProvider),
   );
+  ref.listen(requestCountryProvider, (_, _) => notifier._onCountryChanged());
+  return notifier;
 });

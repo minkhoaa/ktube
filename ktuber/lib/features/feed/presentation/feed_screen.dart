@@ -1,4 +1,6 @@
 import 'dart:async';
+import '../../../core/theme/dock_snackbar.dart';
+import '../../settings/providers/settings_provider.dart';
 import 'widgets/shorts_shelf.dart';
 import '../../../core/innertube/models/paged_result.dart';
 import '../../library/presentation/downloads_screen.dart';
@@ -11,6 +13,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/navigation/tab_reselect.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../../core/player/pip_controller.dart';
+import '../../../core/theme/ktuber_icons.dart';
+import '../../../core/theme/ktuber_surfaces.dart';
+import '../../../core/theme/yt_theme.dart';
 import '../providers/feed_provider.dart';
 import '../../player/presentation/watch_navigation.dart';
 import '../../player/providers/player_provider.dart';
@@ -22,23 +27,18 @@ const _all = (label: 'Tất cả', token: '');
 const _live = (label: 'Trực tiếp', token: 'local:live');
 const _recent = (label: 'Mới tải lên', token: 'local:recent');
 
-// Home has localized publication text, not a timestamp. Match recent, explicit
-// relative ages only, never infer the age from the title or the feed order.
 final _recentAge = RegExp(
   r'^(?:vừa xong|just now|(?:[0-9]+ (?:giây|phút)|(?:[0-9]|1[0-9]|2[0-3]) giờ) trước|(?:[0-9]+ (?:seconds?|minutes?)|(?:[0-9]|1[0-9]|2[0-3]) hours?) ago)$',
   caseSensitive: false,
 );
 
 class FeedScreen extends ConsumerStatefulWidget {
-  // The initial viewport has just been laid out, not flung through a list.
   static const initialPrefetchDelay = Duration(milliseconds: 48);
   static const idlePrefetchDelay = Duration(milliseconds: 450);
   static const double estimatedCardHeight = 300.0;
 
   const FeedScreen({super.key});
 
-  /// Computes 1-2 video IDs centered in the current vertical viewport based on
-  /// [offset], [viewportHeight], and [estimatedCardHeight] (~300px per card).
   @visibleForTesting
   static List<String> computeViewportCandidateIds(
     List<VideoItem> videos, {
@@ -76,7 +76,8 @@ class FeedScreen extends ConsumerStatefulWidget {
 class _FeedScreenState extends ConsumerState<FeedScreen> {
   late final ScrollController _scrollController;
   Timer? _idlePrefetchTimer;
-  double? _initialViewportHeight;
+  double? _lastViewportHeight;
+  double? _lastPixels;
   RenderSliverMultiBoxAdaptor? _feedSliver;
   List<VideoItem> _currentVideos = const <VideoItem>[];
   String? _lastFeedSignature;
@@ -92,7 +93,6 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
 
   void _selectTopic(BrowseChip topic) {
     if (_selectedTopic(ref.read(feedProvider)) == topic) return;
-    if (_scrollController.hasClients) _scrollController.jumpTo(0);
     _cancelIdlePrefetch();
     _lastFeedSignature = null;
     setState(() => _topic = topic);
@@ -105,7 +105,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         );
   }
 
-  Future<void> _reload() {
+  Future<void> _reloadFeed() {
     _cancelIdlePrefetch();
     _lastFeedSignature = null;
     return ref.read(feedProvider.notifier).reload();
@@ -127,7 +127,6 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
   void _cancelIdlePrefetch() {
     _idlePrefetchTimer?.cancel();
     _idlePrefetchTimer = null;
-    _initialViewportHeight = null;
   }
 
   bool get _canInteractWithFeed =>
@@ -149,15 +148,18 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         ref.read(isInPipModeProvider)) {
       return;
     }
-    if (initial && _scrollController.hasClients && _scrollController.position.hasViewportDimension) {
-      _initialViewportHeight = _scrollController.position.viewportDimension;
+    if (_scrollController.hasClients) {
+      final position = _scrollController.position;
+      if (position.hasViewportDimension) {
+        _lastViewportHeight = position.viewportDimension;
+      }
+      if (position.hasPixels) _lastPixels = position.pixels;
     }
     final delay = initial
         ? FeedScreen.initialPrefetchDelay
         : FeedScreen.idlePrefetchDelay;
     _idlePrefetchTimer = Timer(delay, () {
       _idlePrefetchTimer = null;
-      _initialViewportHeight = null;
       _triggerViewportPrefetch();
     });
   }
@@ -190,8 +192,6 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     final height = position.viewportDimension;
     if (!height.isFinite || height <= 0) return;
 
-    // Read only already-laid-out children at idle, not the entire feed or
-    // every scroll tick. Cache-extent rows are mounted but not visible.
     final center = height / 2;
     final rows = <({VideoItem video, double distance})>[];
     for (
@@ -217,8 +217,6 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         ));
       }
     }
-    // At the very top keep the first card first (Wave 4B). Once scrolled,
-    // precache the nearest card to the viewport center first.
     if (position.extentBefore > 0) {
       rows.sort((a, b) => a.distance.compareTo(b.distance));
     }
@@ -229,9 +227,9 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     }
     if (candidates.isEmpty) return;
     unawaited(
-      ref.read(playerProvider.notifier).prefetchWatchCandidates(
-        candidates.values.toList(),
-      ),
+      ref
+          .read(playerProvider.notifier)
+          .prefetchWatchCandidates(candidates.values.toList()),
     );
   }
 
@@ -283,6 +281,25 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       }
     });
 
+    final p = context.palette;
+    final hideShorts = ref.watch(settingsProvider.select((s) => s.hideShorts));
+    ref.listen(feedProvider.select((s) => s.refreshError), (_, error) {
+      if (error == null ||
+          _isSearchOpen ||
+          ModalRoute.of(context)?.isCurrent == false ||
+          ref.read(activeTabIndexProvider) != 0 ||
+          ref.read(playerExpandedProvider) ||
+          ref.read(isInPipModeProvider)) {
+        return;
+      }
+      unawaited(
+        showDockAwareSnackBar(
+          context,
+          const Text('Không thể làm mới Trang chủ.'),
+          action: SnackBarAction(label: 'Thử lại', onPressed: _reloadFeed),
+        ),
+      );
+    });
     final feed = ref.watch(feedProvider);
     final notifier = ref.read(feedProvider.notifier);
     final selectedTopic = _selectedTopic(feed);
@@ -298,6 +315,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
     };
     _currentVideos = videos;
     final shelf =
+        !hideShorts &&
         feed.shortsShelf.isNotEmpty &&
         selectedTopic != _live &&
         selectedTopic != _recent;
@@ -310,7 +328,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
       _cancelIdlePrefetch();
       content = feed.isLoading
           ? const FeedSkeleton()
-          : _FeedRetry(error: feed.errorMessage != null, onRetry: _reload);
+          : _FeedRetry(feed: feed, onRetry: _reloadFeed);
     } else {
       final signature =
           '${videos.length}:${Object.hashAll(videos.map((v) => v.id))}';
@@ -318,26 +336,39 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         final initial = _lastFeedSignature == null;
         _lastFeedSignature = signature;
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && signature == _lastFeedSignature && _currentVideos.isNotEmpty) {
+          if (mounted &&
+              signature == _lastFeedSignature &&
+              _currentVideos.isNotEmpty) {
             _scheduleIdlePrefetch(_currentVideos, initial: initial);
           }
         });
       }
       content = RefreshIndicator(
         key: ValueKey(feed.selectedChipToken),
-        color: const Color(0xFFFF0033),
-        backgroundColor: const Color(0xFF212121),
-        onRefresh: _reload,
+        color: p.actionBg,
+        backgroundColor: p.surface,
+        onRefresh: _reloadFeed,
         child: NotificationListener<Notification>(
           onNotification: (notification) {
             if (notification is ScrollNotification) {
               return _handleScrollNotification(notification);
             }
             if (notification is ScrollMetricsNotification &&
-                notification.metrics.viewportDimension != _initialViewportHeight &&
                 notification.depth == 0 &&
                 notification.metrics.axis == Axis.vertical) {
-              _scheduleIdlePrefetch(_currentVideos);
+              final metrics = notification.metrics;
+              final unchanged =
+                  (metrics.pixels - (_lastPixels ?? double.infinity)).abs() <
+                      1.0 &&
+                  (metrics.viewportDimension -
+                              (_lastViewportHeight ?? double.infinity))
+                          .abs() <
+                      1.0;
+              _lastPixels = metrics.pixels;
+              _lastViewportHeight = metrics.viewportDimension;
+              if (_idlePrefetchTimer == null || !unchanged) {
+                _scheduleIdlePrefetch(_currentVideos);
+              }
             }
             return false;
           },
@@ -349,6 +380,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                 ? notifier.loadMore
                 : null,
             child: ListView.builder(
+              key: PageStorageKey(('home-feed', selectedTopic.token)),
               physics: const AlwaysScrollableScrollPhysics(),
               controller: _scrollController,
               padding: const EdgeInsets.only(bottom: 80),
@@ -365,8 +397,6 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                   return ShortsShelf(videos: feed.shortsShelf);
                 }
                 if (shelf && index > _shelfIndex!) index--;
-                // The ListView builder's context belongs to its lazy sliver.
-                // Keep a single render handle, never a per-video GlobalKey.
                 _feedSliver = context is SliverMultiBoxAdaptorElement
                     ? context.renderObject
                     : context
@@ -375,19 +405,18 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
                           >();
                 final video = videos[index];
                 return VideoCard(
-                  // Cancel a pointer held across replacement of this slot.
                   key: ValueKey((index, video.id)),
                   video: video,
                   onMore: () {
                     if (!_canInteractWithFeed) return;
-                    // The menu may outlive a card removed during refresh.
                     unawaited(
                       VideoCard.showActions(
                         this.context,
                         video,
-                        onHide: () => notifier.hide(video),
-                        onDontRecommend: () =>
-                            notifier.dontRecommendChannel(video),
+                        onHide: (undoUntil) =>
+                            notifier.hide(video, undoUntil: undoUntil),
+                        onDontRecommend: (undoUntil) => notifier
+                            .dontRecommendChannel(video, undoUntil: undoUntil),
                       ),
                     );
                   },
@@ -416,33 +445,28 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         scrolledUnderElevation: 0,
         centerTitle: false,
         titleSpacing: 12,
-        title: const FittedBox(
+        title: FittedBox(
           fit: BoxFit.scaleDown,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Color(0xFFFF0033),
-                  borderRadius: BorderRadius.all(Radius.circular(6)),
-                ),
-                child: SizedBox(
-                  width: 30,
-                  height: 21,
-                  child: Icon(
-                    Icons.play_arrow_rounded,
-                    color: Colors.white,
-                    size: 20,
-                  ),
-                ),
+              Image.asset(
+                Theme.of(context).brightness == Brightness.dark
+                    ? 'assets/icon/ktuber_logo_dark.png'
+                    : 'assets/icon/ktuber_logo_light.png',
+                width: 24,
+                height: 24,
+                filterQuality: FilterQuality.high,
+                excludeFromSemantics: true,
               ),
-              SizedBox(width: 5),
+              const SizedBox(width: 8),
               Text(
                 'KTuber',
                 style: TextStyle(
-                  fontWeight: FontWeight.w800,
+                  color: p.inkPrimary,
+                  fontWeight: FontWeight.w700,
                   fontSize: 20,
-                  letterSpacing: -0.8,
+                  letterSpacing: -0.45,
                 ),
               ),
             ],
@@ -450,7 +474,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(Icons.local_fire_department_outlined),
+            icon: const Icon(KtuberIcons.trending, size: 22),
             tooltip: 'Thịnh hành',
             onPressed: () => Navigator.push(
               context,
@@ -458,7 +482,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
             ),
           ),
           IconButton(
-            icon: const Icon(Icons.settings_outlined),
+            icon: const Icon(KtuberIcons.settings, size: 22),
             tooltip: 'Cài đặt',
             onPressed: () => Navigator.push(
               context,
@@ -466,7 +490,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
             ),
           ),
           IconButton(
-            icon: const Icon(Icons.search),
+            icon: const Icon(KtuberIcons.search, size: 22),
             tooltip: 'Tìm kiếm',
             onPressed: _openSearch,
           ),
@@ -513,17 +537,27 @@ class _FeedScreenState extends ConsumerState<FeedScreen> {
 }
 
 class _FeedRetry extends StatelessWidget {
-  const _FeedRetry({required this.error, required this.onRetry, this.topics});
+  const _FeedRetry({required this.feed, required this.onRetry, this.topics});
 
-  final bool error;
+  final FeedState feed;
   final VoidCallback onRetry;
   final Widget? topics;
 
   _FeedRetry withTopics(Widget header) =>
-      _FeedRetry(error: error, onRetry: onRetry, topics: header);
+      _FeedRetry(feed: feed, onRetry: onRetry, topics: header);
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
+    final error = feed.errorMessage != null || feed.refreshError != null;
+    final message = switch (feed) {
+      FeedState(verificationPending: true) =>
+        'Đang chờ xác minh tài khoản. Ứng dụng sẽ thử lại khi có mạng.',
+      _ when error => 'Không thể tải video. Hãy kiểm tra kết nối.',
+      FeedState(hasHistoryNudge: true) =>
+        'Lịch sử xem đang tắt hoặc trống nên chưa có gợi ý cá nhân hóa.',
+      _ => 'Không có video nào',
+    };
     return SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -535,29 +569,23 @@ class _FeedRetry extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (error) ...[
-                  const Icon(
-                    Icons.error_outline,
-                    color: Color(0xFFAAAAAA),
-                    size: 36,
-                  ),
+                  Icon(KtuberIcons.error, color: p.inkSecondary, size: 36),
                   const SizedBox(height: 12),
                 ],
                 Text(
-                  error
-                      ? 'Không thể tải video. Hãy kiểm tra kết nối.'
-                      : 'Không có video nào',
+                  message,
                   textAlign: TextAlign.center,
                   style: TextStyle(
-                    color: error
-                        ? Theme.of(context).colorScheme.onSurface
-                        : Theme.of(context).colorScheme.onSurfaceVariant,
+                    color: error ? p.inkPrimary : p.inkSecondary,
                   ),
                 ),
                 const SizedBox(height: 12),
                 FilledButton(
                   style: FilledButton.styleFrom(
-                    foregroundColor: Theme.of(context).scaffoldBackgroundColor,
-                    backgroundColor: Theme.of(context).colorScheme.onSurface,
+                    foregroundColor: p.actionFg,
+                    backgroundColor: p.actionBg,
+                    side: BorderSide.none,
+                    shape: const StadiumBorder(),
                   ),
                   onPressed: onRetry,
                   child: const Text('Thử lại'),
@@ -567,6 +595,9 @@ class _FeedRetry extends StatelessWidget {
                     onPressed: () => Navigator.push(
                       context,
                       MaterialPageRoute<void>(
+                        settings: const RouteSettings(
+                          name: DownloadsScreen.routeName,
+                        ),
                         builder: (_) => const DownloadsScreen(),
                       ),
                     ),
@@ -604,43 +635,10 @@ class _TopicStrip extends StatelessWidget {
           for (final topic in topics)
             Padding(
               padding: const EdgeInsetsDirectional.only(end: 8),
-              child: Semantics(
+              child: KtuberChoicePill(
+                label: topic.label,
                 selected: selected == topic,
-                button: true,
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => onSelected(topic),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(minHeight: 48),
-                    child: Center(
-                      child: AnimatedContainer(
-                        duration: MediaQuery.disableAnimationsOf(context)
-                            ? Duration.zero
-                            : const Duration(milliseconds: 150),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: selected == topic
-                              ? Theme.of(context).colorScheme.onSurface
-                              : Theme.of(context).colorScheme.surfaceContainer,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          topic.label,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w500,
-                            fontSize: 14,
-                            color: selected == topic
-                                ? Theme.of(context).scaffoldBackgroundColor
-                                : Theme.of(context).colorScheme.onSurface,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
+                onSelected: () => onSelected(topic),
               ),
             ),
         ],

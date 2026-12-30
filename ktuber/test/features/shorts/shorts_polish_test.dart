@@ -16,6 +16,7 @@ import 'package:ktuber/features/shorts/presentation/shorts_screen.dart';
 import 'package:ktuber/features/shorts/presentation/widgets/shorts_video_card.dart';
 import 'package:ktuber/features/shorts/presentation/widgets/shorts_action_bar.dart';
 import 'package:ktuber/features/shorts/providers/shorts_provider.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 const _item = ShortsItem(
   videoId: 'short-a',
@@ -233,7 +234,7 @@ void main() {
         expect(t.getSize(search), const Size.square(44));
         expect(t.getTopLeft(search).dy, greaterThanOrEqualTo(28));
         expect(find.text('Shorts'), findsOneWidget);
-        final menu = find.byIcon(Icons.more_vert);
+        final menu = find.byIcon(KtuberIcons.moreVert);
         expect(menu, findsOneWidget);
         final rail = t.getRect(find.byType(ShortsActionBar));
         expect(rail.top, greaterThanOrEqualTo(t.getBottomLeft(search).dy));
@@ -266,7 +267,7 @@ void main() {
         await t.pump(const Duration(milliseconds: 80));
         await t.tapAt(p);
         await t.pump();
-        expect(find.byIcon(Icons.favorite_rounded), findsOneWidget);
+        expect(find.byIcon(KtuberIcons.heart), findsOneWidget);
         await t.pump(const Duration(milliseconds: 800));
       }
 
@@ -324,7 +325,7 @@ void main() {
         child: const ShortsScreen(),
       ),
     );
-    await t.tap(find.byIcon(Icons.share_rounded));
+    await t.tap(find.byIcon(KtuberIcons.share));
     await t.pumpAndSettle();
     expect(copied, 'https://www.youtube.com/shorts/short-a');
     expect(find.textContaining('Đã sao chép'), findsOneWidget);
@@ -403,7 +404,7 @@ void main() {
           child: const ShortsScreen(),
         ),
       );
-      await t.tap(find.byIcon(Icons.more_vert));
+      await t.tap(find.byIcon(KtuberIcons.moreVert));
       await t.pumpAndSettle();
       await t.tap(find.text('Sao chép liên kết'));
       await t.pumpAndSettle();

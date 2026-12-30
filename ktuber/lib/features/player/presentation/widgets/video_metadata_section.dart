@@ -3,6 +3,8 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/watch_next_response.dart';
 import '../../../../core/player/system_player.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/yt_theme.dart';
 import 'action_buttons_bar.dart';
 import 'player_more_options_sheet.dart';
 
@@ -18,13 +20,17 @@ class VideoMetadataSection extends StatelessWidget {
   final bool isLiked;
   final bool isOffline;
   final bool isDisliked;
+  final bool isSavedWatchLater;
+  final bool isDownloaded;
   final int? likeCount;
   final VoidCallback onLike;
   final VoidCallback? onDislike;
   final VoidCallback onShare;
+  final VoidCallback? onWatchLater;
   final VoidCallback onSavePlaylist;
   final VoidCallback? onSubscribe;
-  final VoidCallback onBackgroundPlay;
+  final VoidCallback? onBackgroundPlay;
+  final bool audioOnly;
   final VoidCallback onPiP;
   final VoidCallback? onDownload;
   final VoidCallback? onChannelTap;
@@ -32,6 +38,7 @@ class VideoMetadataSection extends StatelessWidget {
   final ValueChanged<Duration>? onTimestampTap;
   final ValueChanged<String>? onHashtagTap;
   final VoidCallback? onSetSleepTimer;
+  final VoidCallback? onTranscript;
 
   const VideoMetadataSection({
     super.key,
@@ -46,13 +53,17 @@ class VideoMetadataSection extends StatelessWidget {
     required this.isLiked,
     this.isOffline = false,
     this.isDisliked = false,
+    this.isSavedWatchLater = false,
+    this.isDownloaded = false,
     this.likeCount,
     required this.onLike,
     this.onDislike,
     required this.onShare,
+    this.onWatchLater,
     required this.onSavePlaylist,
     required this.onSubscribe,
     required this.onBackgroundPlay,
+    this.audioOnly = false,
     required this.onPiP,
     this.onDownload,
     this.onChannelTap,
@@ -60,19 +71,20 @@ class VideoMetadataSection extends StatelessWidget {
     this.onTimestampTap,
     this.onHashtagTap,
     this.onSetSleepTimer,
+    this.onTranscript,
   });
 
-  static const _primary = Color(0xfff1f1f1);
-  static const _titleStyle = TextStyle(
-    color: _primary,
+  static TextStyle _titleStyle(KtuberPalette p) => TextStyle(
+    color: p.inkPrimary,
     fontSize: 18,
-    fontWeight: FontWeight.bold,
+    fontWeight: FontWeight.w700,
+    letterSpacing: -0.3,
     height: 1.25,
   );
-  static const _metadata = TextStyle(
-    color: Color(0xffaaaaaa),
+  static TextStyle _metadataStyle(KtuberPalette p) => TextStyle(
+    color: p.inkSecondary,
     fontSize: 12,
-    fontFeatures: [FontFeature.tabularFigures()],
+    fontFeatures: const [FontFeature.tabularFigures()],
   );
 
   void _openDescription(BuildContext context, String details) {
@@ -81,53 +93,68 @@ class VideoMetadataSection extends StatelessWidget {
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
       useSafeArea: true,
-      builder: (sheet) => PlayerSheet(
-        title: 'Nội dung mô tả',
-        children: [
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              spacing: 12,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: _titleStyle),
-                if (details.isNotEmpty) Text(details, style: _metadata),
-                if (description.isNotEmpty)
-                  _Description(
-                    text: description,
-                    onTap: (link) async {
-                      if (link.startsWith('http')) {
-                        final opened = await systemPlayer<bool>(
-                          'openUrl',
-                          link,
-                        );
-                        if (opened != true && sheet.mounted) {
-                          ScaffoldMessenger.of(sheet).showSnackBar(
-                            const SnackBar(
-                              content: Text('Không thể mở liên kết'),
-                            ),
+      builder: (sheet) {
+        final p = sheet.palette;
+        return PlayerSheet(
+          title: 'Nội dung mô tả',
+          children: [
+            if (onTranscript != null)
+              PlayerOption(
+                label: 'Bản chép lời',
+                icon: KtuberIcons.captions,
+                showArrow: true,
+                onTap: () {
+                  Navigator.pop(sheet);
+                  onTranscript!();
+                },
+              ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                spacing: 12,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: _titleStyle(p)),
+                  if (details.isNotEmpty)
+                    Text(details, style: _metadataStyle(p)),
+                  if (description.isNotEmpty)
+                    _Description(
+                      text: description,
+                      onTap: (link) async {
+                        if (link.startsWith('http')) {
+                          final opened = await systemPlayer<bool>(
+                            'openUrl',
+                            link,
                           );
-                        }
-                      } else {
-                        Navigator.pop(sheet);
-                        if (link.startsWith('#')) {
-                          onHashtagTap?.call(link);
+                          if (opened != true && sheet.mounted) {
+                            ScaffoldMessenger.of(sheet).showSnackBar(
+                              const SnackBar(
+                                content: Text('Không thể mở liên kết'),
+                              ),
+                            );
+                          }
                         } else {
-                          onTimestampTap?.call(VideoChapter.parseTime(link));
+                          Navigator.pop(sheet);
+                          if (link.startsWith('#')) {
+                            onHashtagTap?.call(link);
+                          } else {
+                            onTimestampTap?.call(VideoChapter.parseTime(link));
+                          }
                         }
-                      }
-                    },
-                  ),
-              ],
+                      },
+                    ),
+                ],
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        );
+      },
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final details = [
       viewCountText,
       publishDateText,
@@ -149,7 +176,7 @@ class VideoMetadataSection extends StatelessWidget {
                     Expanded(
                       child: Text(
                         title,
-                        style: _titleStyle,
+                        style: _titleStyle(p),
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                       ),
@@ -158,14 +185,23 @@ class VideoMetadataSection extends StatelessWidget {
                       IconButton(
                         tooltip: 'Tìm kiếm',
                         onPressed: onSearch,
-                        icon: const Icon(Icons.search, color: _primary),
+                        icon: Icon(KtuberIcons.search, color: p.inkPrimary),
                       ),
                   ],
                 ),
                 if (isOffline)
-                  const Chip(
-                    avatar: Icon(Icons.offline_pin_outlined, size: 16),
-                    label: Text('Đang phát ngoại tuyến'),
+                  Chip(
+                    avatar: Icon(
+                      KtuberIcons.offlinePin,
+                      size: 16,
+                      color: p.actionTonalFg,
+                    ),
+                    backgroundColor: p.actionTonalBg,
+                    side: BorderSide.none,
+                    label: Text(
+                      'Đang phát ngoại tuyến',
+                      style: TextStyle(color: p.actionTonalFg),
+                    ),
                     visualDensity: VisualDensity.compact,
                   )
                 else
@@ -177,17 +213,17 @@ class VideoMetadataSection extends StatelessWidget {
                             details,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: _metadata,
+                            style: _metadataStyle(p),
                           ),
                         ),
                         const SizedBox(width: 8),
                       ],
-                      const Text(
+                      Text(
                         '...thêm',
                         style: TextStyle(
                           fontSize: 12,
-                          color: _primary,
-                          fontWeight: FontWeight.bold,
+                          color: p.inkPrimary,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
                     ],
@@ -213,16 +249,16 @@ class VideoMetadataSection extends StatelessWidget {
                         children: [
                           CircleAvatar(
                             radius: 17,
-                            backgroundColor: const Color(0xff272727),
+                            backgroundColor: p.surfaceTonal,
                             foregroundImage: avatarUrl.isNotEmpty
                                 ? CachedNetworkImageProvider(avatarUrl)
                                 : null,
                             onForegroundImageError: avatarUrl.isEmpty
                                 ? null
                                 : (_, _) {},
-                            child: const Icon(
-                              Icons.person_outline,
-                              color: _primary,
+                            child: Icon(
+                              KtuberIcons.person,
+                              color: p.inkPrimary,
                               size: 20,
                             ),
                           ),
@@ -234,8 +270,8 @@ class VideoMetadataSection extends StatelessWidget {
                                   channelTitle,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    color: _primary,
+                                  style: TextStyle(
+                                    color: p.inkPrimary,
                                     fontSize: 14.5,
                                     fontWeight: FontWeight.bold,
                                   ),
@@ -245,7 +281,7 @@ class VideoMetadataSection extends StatelessWidget {
                                     subscriberCountText!,
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
-                                    style: _metadata,
+                                    style: _metadataStyle(p),
                                   ),
                               ],
                             ),
@@ -264,16 +300,17 @@ class VideoMetadataSection extends StatelessWidget {
                       onPressed: onSubscribe,
                       style: FilledButton.styleFrom(
                         backgroundColor: isSubscribed
-                            ? const Color(0xff272727)
-                            : _primary,
+                            ? p.surfaceTonal
+                            : p.actionBg,
                         foregroundColor: isSubscribed
-                            ? _primary
-                            : const Color(0xff0f0f0f),
+                            ? p.inkPrimary
+                            : p.actionFg,
+                        side: BorderSide.none,
                         shape: const StadiumBorder(),
-                        minimumSize: const Size(44, 36),
+                        minimumSize: const Size(48, 38),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 6,
+                          horizontal: 16,
+                          vertical: 8,
                         ),
                         tapTargetSize: MaterialTapTargetSize.padded,
                       ),
@@ -282,10 +319,7 @@ class VideoMetadataSection extends StatelessWidget {
                         spacing: 5,
                         children: [
                           if (isSubscribed)
-                            const Icon(
-                              Icons.notifications_none_rounded,
-                              size: 18,
-                            ),
+                            const Icon(KtuberIcons.bell, size: 17),
                           Flexible(
                             child: Text(
                               isSubscribed ? 'Đã đăng ký' : 'Đăng ký',
@@ -308,12 +342,16 @@ class VideoMetadataSection extends StatelessWidget {
           isLiked: isLiked,
           isOffline: isOffline,
           isDisliked: isDisliked,
+          isSavedWatchLater: isSavedWatchLater,
+          isDownloaded: isDownloaded,
           likeCount: likeCount,
           onLike: onLike,
           onDislike: onDislike,
           onShare: onShare,
+          onWatchLater: onWatchLater,
           onSavePlaylist: onSavePlaylist,
           onBackgroundPlay: onBackgroundPlay,
+          audioOnly: audioOnly,
           onPiP: onPiP,
           onDownload: onDownload,
           onSetSleepTimer: onSetSleepTimer,
@@ -340,31 +378,25 @@ class _DescriptionState extends State<_Description> {
     unicode: true,
   );
   final _taps = <TapGestureRecognizer>[];
-  late final _spans = _parse();
+  late final _segments = _parseDescriptionSegments();
 
-  List<TextSpan> _parse() {
-    final spans = <TextSpan>[];
+  List<({String text, TapGestureRecognizer? tap})> _parseDescriptionSegments() {
+    final segments = <({String text, TapGestureRecognizer? tap})>[];
     widget.text.splitMapJoin(
       _links,
       onMatch: (match) {
         final link = match[0]!;
         final tap = TapGestureRecognizer()..onTap = () => widget.onTap(link);
         _taps.add(tap);
-        spans.add(
-          TextSpan(
-            text: link,
-            style: const TextStyle(color: Colors.lightBlueAccent),
-            recognizer: tap,
-          ),
-        );
+        segments.add((text: link, tap: tap));
         return '';
       },
       onNonMatch: (text) {
-        spans.add(TextSpan(text: text));
+        segments.add((text: text, tap: null));
         return '';
       },
     );
-    return spans;
+    return segments;
   }
 
   @override
@@ -376,14 +408,22 @@ class _DescriptionState extends State<_Description> {
   }
 
   @override
-  Widget build(BuildContext context) => SelectionArea(
-    child: Text.rich(
-      TextSpan(children: _spans),
-      style: const TextStyle(
-        color: Color(0xfff1f1f1),
-        height: 1.45,
-        fontSize: 14,
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final linkStyle = TextStyle(color: p.link);
+    return SelectionArea(
+      child: Text.rich(
+        TextSpan(
+          children: [
+            for (final seg in _segments)
+              if (seg.tap != null)
+                TextSpan(text: seg.text, style: linkStyle, recognizer: seg.tap)
+              else
+                TextSpan(text: seg.text),
+          ],
+        ),
+        style: TextStyle(color: p.inkPrimary, height: 1.45, fontSize: 14),
       ),
-    ),
-  );
+    );
+  }
 }

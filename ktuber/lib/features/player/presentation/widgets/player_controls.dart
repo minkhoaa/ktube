@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'player_seek_bar.dart';
 import '../../../../core/player/player_state.dart';
+import '../../../../core/theme/ktuber_icons.dart';
 
 class PlayerControls extends StatelessWidget {
   final KtuberPlayerState playerState;
@@ -29,9 +30,9 @@ class PlayerControls extends StatelessWidget {
             children: [
               IconButton(
                 icon: const Icon(
-                  Icons.keyboard_arrow_down,
+                  KtuberIcons.chevronDown,
                   color: Colors.white,
-                  size: 30,
+                  size: 26,
                 ),
                 onPressed: onCollapse,
               ),
@@ -53,38 +54,42 @@ class PlayerControls extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               IconButton(
-                iconSize: 28,
-                icon: const Icon(Icons.replay_10, color: Colors.white),
-                onPressed: () {
+                iconSize: 26,
+                icon: const Icon(KtuberIcons.seekBack10, color: Colors.white),
+                onPressed: playerState.isSeekable && playerState.durationKnown
+                    ? () {
                   final newPos =
                       playerState.position - const Duration(seconds: 10);
                   onSeek(newPos < Duration.zero ? Duration.zero : newPos);
-                },
+                }
+                    : null,
               ),
               const SizedBox(width: 24),
               IconButton(
                 iconSize: 48,
                 icon: Icon(
                   playerState.isPlaying
-                      ? Icons.pause_circle_filled
-                      : Icons.play_circle_filled,
+                      ? KtuberIcons.pauseCircle
+                      : KtuberIcons.playCircle,
                   color: Colors.white,
                 ),
                 onPressed: onPlayPause,
               ),
               const SizedBox(width: 24),
               IconButton(
-                iconSize: 28,
-                icon: const Icon(Icons.forward_10, color: Colors.white),
-                onPressed: () {
-                  final newPos =
-                      playerState.position + const Duration(seconds: 10);
-                  onSeek(
-                    newPos > playerState.duration
-                        ? playerState.duration
-                        : newPos,
-                  );
-                },
+                iconSize: 26,
+                icon: const Icon(KtuberIcons.seekForward10, color: Colors.white),
+                onPressed: playerState.isSeekable && playerState.durationKnown
+                    ? () {
+                        final newPos =
+                            playerState.position + const Duration(seconds: 10);
+                        onSeek(
+                          newPos > playerState.duration
+                              ? playerState.duration
+                              : newPos,
+                        );
+                      }
+                    : null,
               ),
             ],
           ),
@@ -93,6 +98,8 @@ class PlayerControls extends StatelessWidget {
             duration: playerState.duration,
             bufferPosition: playerState.bufferPosition,
             onSeek: onSeek,
+            isSeekable: playerState.isSeekable,
+            durationKnown: playerState.durationKnown,
           ),
         ],
       ),

@@ -4,14 +4,21 @@ import '../../../../core/player/system_player.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../../core/innertube/models/video_item.dart';
+import '../../../../core/theme/dock_snackbar.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/ktuber_surfaces.dart';
+import '../../../../core/theme/yt_theme.dart';
 import '../../../player/presentation/widgets/download_quality_dialog.dart';
 import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
+import '../../../playlist/providers/user_playlists_provider.dart';
 
 import '../../../history/providers/history_provider.dart';
 import '../../../channel/presentation/channel_screen.dart';
 import '../../../player/presentation/widgets/queue_bottom_sheet.dart';
+import '../../providers/feed_provider.dart';
 
 enum _Action {
+  watchLater,
   save,
   download,
   share,
@@ -27,8 +34,8 @@ class VideoCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onPointerDown;
   final VoidCallback? onMore;
-  final VoidCallback Function()? onHide;
-  final VoidCallback Function()? onDontRecommend;
+  final VoidCallback Function(Future<void> undoUntil)? onHide;
+  final VoidCallback Function(Future<void> undoUntil)? onDontRecommend;
 
   const VideoCard({
     super.key,
@@ -53,96 +60,102 @@ class VideoCard extends StatelessWidget {
   static Future<void> showActions(
     BuildContext context,
     VideoItem video, {
-    VoidCallback Function()? onHide,
-    VoidCallback Function()? onDontRecommend,
+    VoidCallback Function(Future<void> undoUntil)? onHide,
+    VoidCallback Function(Future<void> undoUntil)? onDontRecommend,
   }) async {
     final action = await showModalBottomSheet<_Action>(
       context: context,
       useRootNavigator: true,
       isScrollControlled: true,
       useSafeArea: true,
-      backgroundColor: const Color(0xFF212121),
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(16)),
-      ),
-      builder: (ctx) => SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                margin: const EdgeInsets.symmetric(vertical: 12),
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF555555),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              for (final (option, icon, label) in [
-                (_Action.save, Icons.playlist_add, 'Lưu vào danh sách phát'),
-                (_Action.download, Icons.download_outlined, 'Tải xuống'),
-                (_Action.share, Icons.share_outlined, 'Chia sẻ'),
-                (_Action.next, Icons.playlist_play, 'Phát tiếp theo'),
-                (_Action.queue, Icons.queue_music, 'Thêm vào danh sách chờ'),
-                if (video.channelId?.isNotEmpty == true)
-                  (
-                    _Action.channel,
-                    Icons.account_circle_outlined,
-                    'Đi tới kênh',
+      backgroundColor: Colors.transparent,
+      builder: (ctx) {
+        final p = ctx.palette;
+        final items = [
+          (_Action.watchLater, KtuberIcons.watchLater, 'Lưu vào Xem sau'),
+          (_Action.save, KtuberIcons.playlistAdd, 'Lưu vào danh sách phát'),
+          (_Action.download, KtuberIcons.download, 'Tải xuống'),
+          (_Action.share, KtuberIcons.share, 'Chia sẻ'),
+          (_Action.next, KtuberIcons.playlistPlay, 'Phát tiếp theo'),
+          (_Action.queue, KtuberIcons.queue, 'Thêm vào danh sách chờ'),
+          if (video.channelId?.isNotEmpty == true)
+            (_Action.channel, KtuberIcons.account, 'Đi tới kênh'),
+          if (onHide != null)
+            (_Action.hide, KtuberIcons.notInterested, 'Không quan tâm'),
+          if (onDontRecommend != null &&
+              video.dontRecommendChannelFeedbackToken?.isNotEmpty == true)
+            (
+              _Action.dontRecommend,
+              KtuberIcons.dontRecommend,
+              'Không đề xuất kênh này',
+            ),
+        ];
+        return KtuberBottomSheetFrame(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < items.length; i++) ...[
+                  if (i > 0)
+                    Divider(
+                      height: 1,
+                      thickness: 0.5,
+                      indent: 56,
+                      endIndent: 20,
+                      color: p.hairline,
+                    ),
+                  ListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 20),
+                    textColor: p.inkPrimary,
+                    iconColor: p.inkPrimary,
+                    leading: Icon(items[i].$2),
+                    title: Text(items[i].$3),
+                    onTap: () => Navigator.pop(ctx, items[i].$1),
                   ),
-                if (onHide != null)
-                  (_Action.hide, Icons.not_interested, 'Không quan tâm'),
-                if (onDontRecommend != null &&
-                    video.dontRecommendChannelFeedbackToken?.isNotEmpty == true)
-                  (
-                    _Action.dontRecommend,
-                    Icons.do_not_disturb_on_outlined,
-                    'Không đề xuất kênh này',
-                  ),
-              ])
-                ListTile(
-                  textColor: const Color(0xFFF1F1F1),
-                  iconColor: const Color(0xFFF1F1F1),
-                  leading: Icon(icon),
-                  title: Text(label),
-                  onTap: () => Navigator.pop(ctx, option),
-                ),
-            ],
+                ],
+              ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
     if (action == null || !context.mounted) return;
+    void showFeedback(
+      String message,
+      VoidCallback Function(Future<void> undoUntil) hide,
+    ) {
+      late final VoidCallback undo;
+      final closed = showDockAwareSnackBar(
+        context,
+        Text(message),
+        action: SnackBarAction(label: 'Hoàn tác', onPressed: () => undo()),
+        duration: feedFeedbackUndoWindow,
+        replace: true,
+      );
+      undo = hide(closed.then((_) {}));
+    }
+
     switch (action) {
       case _Action.channel:
         _openChannel(context, video);
       case _Action.hide:
-        final messenger = ScaffoldMessenger.of(context);
-        final undo = onHide!();
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: const Text('Đã ẩn video'),
-              action: SnackBarAction(label: 'Hoàn tác', onPressed: undo),
-            ),
-          );
+        showFeedback('Đã ẩn video', onHide!);
       case _Action.dontRecommend:
-        final messenger = ScaffoldMessenger.of(context);
-        final undo = onDontRecommend!();
-        messenger
-          ..hideCurrentSnackBar()
-          ..showSnackBar(
-            SnackBar(
-              content: const Text('Đã ẩn video từ kênh này'),
-              action: SnackBarAction(label: 'Hoàn tác', onPressed: undo),
-            ),
-          );
+        showFeedback('Đã ẩn video từ kênh này', onDontRecommend!);
       case _Action.next:
       case _Action.queue:
         enqueueVideo(context, video, next: action == _Action.next);
+      case _Action.watchLater:
+        var message = 'Đã lưu vào Xem sau';
+        try {
+          await ProviderScope.containerOf(context, listen: false)
+              .read(userPlaylistsProvider.notifier)
+              .addVideoToPlaylist('watch_later', video.id, video: video);
+        } catch (_) {
+          message = 'Không thể lưu vào Xem sau. Vui lòng thử lại.';
+        }
+        if (context.mounted) showDockAwareSnackBar(context, Text(message));
       case _Action.save:
         await showModalBottomSheet<void>(
           context: context,
@@ -156,7 +169,6 @@ class VideoCard extends StatelessWidget {
       case _Action.download:
         await showDownloadDialog(context, video);
       case _Action.share:
-        final messenger = ScaffoldMessenger.of(context);
         try {
           if (await shareText(
             'https://youtu.be/${Uri.encodeComponent(video.id)}',
@@ -165,14 +177,16 @@ class VideoCard extends StatelessWidget {
             return;
           }
           if (context.mounted) {
-            messenger.showSnackBar(
-              const SnackBar(content: Text('Đã sao chép liên kết video')),
+            showDockAwareSnackBar(
+              context,
+              const Text('Đã sao chép liên kết video'),
             );
           }
         } catch (_) {
           if (context.mounted) {
-            messenger.showSnackBar(
-              const SnackBar(content: Text('Không thể sao chép liên kết.')),
+            showDockAwareSnackBar(
+              context,
+              const Text('Không thể sao chép liên kết.'),
             );
           }
         }
@@ -181,11 +195,11 @@ class VideoCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final channelTap = video.channelId?.isNotEmpty == true
         ? () => _openChannel(context, video)
         : null;
     final largeText = MediaQuery.textScalerOf(context).scale(12.5) > 12.5;
-    // Keep short age labels together on a wrapped metadata line.
     final age = video.publishedTime?.trim();
     final metadata =
         [
@@ -199,7 +213,6 @@ class VideoCard extends StatelessWidget {
             .map((value) => value.trim())
             .where((value) => value.isNotEmpty)
             .join(largeText ? ' ·\u00a0' : ' · ');
-    // Only a playback target should start warming the stream.
     Widget warm(Widget child) => Listener(
       behavior: HitTestBehavior.translucent,
       onPointerDown: (_) {
@@ -220,10 +233,34 @@ class VideoCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 warm(
-                  _Thumbnail(video: video, width: constraints.maxWidth),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        borderRadius: YtTheme.thumbRadius,
+                        boxShadow: [
+                          BoxShadow(
+                            color: p.ambientShadow,
+                            blurRadius: 14,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: ClipRRect(
+                        borderRadius: YtTheme.thumbRadius,
+                        child: _Thumbnail(
+                          video: video,
+                          width: (constraints.maxWidth - 24).clamp(
+                            0.0,
+                            double.infinity,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 12, 16, 12),
+                  padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -232,10 +269,16 @@ class VideoCard extends StatelessWidget {
                         button: channelTap != null,
                         child: InkWell(
                           onTap: channelTap,
-                          child: _Avatar(video: video),
+                          child: SizedBox(
+                            width: 48,
+                            height: channelTap == null ? 36 : 48,
+                            child: Align(
+                              alignment: AlignmentDirectional.topStart,
+                              child: _Avatar(video: video),
+                            ),
+                          ),
                         ),
                       ),
-                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -245,10 +288,12 @@ class VideoCard extends StatelessWidget {
                                 video.title,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.w500,
+                                style: TextStyle(
+                                  fontWeight: FontWeight.w600,
                                   fontSize: 15,
                                   height: 1.28,
+                                  letterSpacing: -0.15,
+                                  color: p.inkPrimary,
                                 ),
                               ),
                             ),
@@ -261,9 +306,7 @@ class VideoCard extends StatelessWidget {
                                   maxLines: largeText ? 2 : 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    color: Theme.of(
-                                      context,
-                                    ).colorScheme.onSurfaceVariant,
+                                    color: p.inkSecondary,
                                     fontSize: 12.5,
                                   ),
                                 ),
@@ -281,10 +324,14 @@ class VideoCard extends StatelessWidget {
           ),
           Positioned(
             right: 0,
-            top: constraints.maxWidth * 9 / 16 + 4,
+            top:
+                ((constraints.maxWidth - 24).clamp(0.0, double.infinity)) *
+                    9 /
+                    16 +
+                10,
             child: IconButton(
               constraints: const BoxConstraints.tightFor(width: 48, height: 48),
-              icon: const Icon(Icons.more_vert, size: 20),
+              icon: Icon(KtuberIcons.moreVert, size: 20, color: p.inkSecondary),
               tooltip: 'Thao tác khác',
               onPressed:
                   onMore ??
@@ -310,6 +357,7 @@ class _Thumbnail extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
     final live = VideoCard.isLive(video);
     final progress = ref.watch(
       historyProvider.select(
@@ -322,17 +370,13 @@ class _Thumbnail extends ConsumerWidget {
       ),
     );
     final badge = live ? 'TRỰC TIẾP' : video.duration.trim();
-    const missing = Center(
-      child: Icon(
-        Icons.video_library_outlined,
-        color: Colors.white24,
-        size: 36,
-      ),
+    final missing = Center(
+      child: Icon(KtuberIcons.videoFile, color: p.inkDisabled, size: 36),
     );
     return AspectRatio(
       aspectRatio: 16 / 9,
       child: ColoredBox(
-        color: const Color(0xFF1C1C1C),
+        color: p.surfaceTonal,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -343,7 +387,6 @@ class _Thumbnail extends ConsumerWidget {
                     .round()
                     .clamp(160, 1280),
                 fit: BoxFit.cover,
-                // Don't queue full-width alpha blends while Watch is starting.
                 fadeInDuration: Duration.zero,
                 fadeOutDuration: Duration.zero,
                 placeholder: (_, _) => const SizedBox.expand(),
@@ -359,7 +402,7 @@ class _Thumbnail extends ConsumerWidget {
                 child: LinearProgressIndicator(
                   value: progress,
                   minHeight: 3,
-                  color: const Color(0xffff0033),
+                  color: p.actionBg,
                   backgroundColor: Colors.white38,
                 ),
               ),
@@ -370,44 +413,7 @@ class _Thumbnail extends ConsumerWidget {
                 left: 8,
                 child: Align(
                   alignment: Alignment.centerRight,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: live
-                          ? const Color(0xFFCC0000)
-                          : const Color(0xD1000000),
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (live) ...[
-                          const Icon(
-                            Icons.circle,
-                            size: 6,
-                            color: Colors.white,
-                          ),
-                          const SizedBox(width: 4),
-                        ],
-                        Flexible(
-                          child: Text(
-                            badge,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              fontFeatures: [FontFeature.tabularFigures()],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                  child: KtuberMediaBadge(label: badge, isLive: live),
                 ),
               ),
           ],
@@ -423,11 +429,11 @@ class _Avatar extends StatelessWidget {
   final VideoItem video;
 
   static const _tints = [
-    Color(0xFF8B4360),
-    Color(0xFF2D6874),
-    Color(0xFF725490),
-    Color(0xFF46628F),
-    Color(0xFF866239),
+    Color(0xFF3E4438),
+    Color(0xFF3A3E4A),
+    Color(0xFF47443B),
+    Color(0xFF384448),
+    Color(0xFF443D46),
   ];
 
   @override

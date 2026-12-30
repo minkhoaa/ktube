@@ -31,7 +31,6 @@ class YouTubeRangeDataSourceTest {
 
             val rangeParam = Regex("""(?:[?&])range=(\d+)-(\d+)""").find(spec.url)
             if (rangeParam == null) {
-                // Passthrough request (e.g. HLS manifest or SABR).
                 val start = spec.position.toInt().coerceAtMost(backingData.size)
                 val end = if (spec.length == RangeChunkEngine.LENGTH_UNSET) {
                     backingData.size
@@ -112,17 +111,14 @@ class YouTubeRangeDataSourceTest {
             poToken = "MnToken+Value/Test==",
         )
 
-        // Signed parameters must stay byte-for-byte identical.
         assertTrue(rewritten.contains("sparams=expire%2Cei%2Cip"))
         assertTrue(rewritten.contains("sig=AbC%2F123%3D"))
-        // Old range/rn must be replaced cleanly.
         assertFalse(rewritten.contains("range=0-99999999"))
         assertFalse(rewritten.contains("rn=99"))
         assertTrue(rewritten.contains("range=0-262143"))
         assertTrue(rewritten.contains("rn=1"))
         assertTrue(rewritten.contains("pot=MnToken%2BValue%2FTest%3D%3D"))
 
-        // If URL already contains pot=, it must NOT be duplicated.
         val withExistingPot = "$signedUrl&pot=EXISTING_POT"
         val rewrittenExisting = YouTubeUrlRewriter.rewritePlaybackUrl(
             url = withExistingPot,
@@ -137,7 +133,7 @@ class YouTubeRangeDataSourceTest {
 
     @Test
     fun openEndedStreamSplitsInto256KbThen2MbChunksWithZeroRangeHeadersAndExactBytes() {
-        val totalSize = 5 * 1024 * 1024 + 512 * 1024 // 5.5 MiB
+        val totalSize = 5 * 1024 * 1024 + 512 * 1024
         val media = makePatternBytes(totalSize)
         val upstream = FakeChunkUpstream(media)
         val rnCounter = AtomicLong(0L)
@@ -163,7 +159,6 @@ class YouTubeRangeDataSourceTest {
         )
         assertEquals(totalSize.toLong(), returnedLen)
 
-        // Read zero-length edge case returns 0 immediately.
         assertEquals(0, engine.read(ByteArray(16), 0, 0))
 
         val received = readAll(engine, readBufferSize = 37_000)
@@ -171,11 +166,6 @@ class YouTubeRangeDataSourceTest {
 
         assertArrayEquals(media, received)
 
-        // Expected chunks:
-        // #1: 0 .. 262143 (256 KiB)
-        // #2: 262144 .. 2359295 (2 MiB)
-        // #3: 2359296 .. 4456447 (2 MiB)
-        // #4: 4456448 .. 5767167 (1.25 MiB remainder; clen prevents extra 416 request!)
         assertEquals(4, upstream.recordedRequests.size)
         val expectedRanges = listOf(
             "range=0-262143&rn=1&pot=GVS_POT_TOKEN_ABC",
@@ -210,7 +200,6 @@ class YouTubeRangeDataSourceTest {
 
         val url = "https://rr5---sn-42u-nbos.googlevideo.com/videoplayback?itag=399&clen=${media.size}"
 
-        // 1. Seek to 1_500_000 open-ended.
         val seekOffset = 1_500_000L
         val len1 = engine.open(
             ChunkRequestSpec(
@@ -230,7 +219,6 @@ class YouTubeRangeDataSourceTest {
         assertTrue(upstream.recordedRequests[0].url.contains("range=1500000-1762143&rn=1"))
         assertFalse(upstream.recordedRequests[0].url.contains("pot="))
 
-        // 2. Bounded DASH initRange read after close: resets chunkIndex=0 while rn continues incrementing.
         val prevCount = upstream.recordedRequests.size
         val initLen = engine.open(
             ChunkRequestSpec(
@@ -254,7 +242,6 @@ class YouTubeRangeDataSourceTest {
 
     @Test
     fun unknownClenHandlesBothMidChunkShortReadAndExactBoundary416Eof() {
-        // Case A: 300 KiB without clen -> chunk 0 = 256 KiB (full), chunk 1 = 44 KiB (short read EOF).
         val mediaShort = makePatternBytes(300 * 1024)
         val upstreamShort = FakeChunkUpstream(mediaShort, return416PastEnd = true)
         val engineShort = RangeChunkEngine(
@@ -273,7 +260,6 @@ class YouTubeRangeDataSourceTest {
         engineShort.close()
         assertEquals(2, upstreamShort.recordedRequests.size)
 
-        // Case B: Exact 256 KiB without clen -> chunk 0 = 256 KiB (full), chunk 1 triggers HTTP 416 -> clean EOF!
         val mediaExact = makePatternBytes(256 * 1024)
         val upstreamExact = FakeChunkUpstream(mediaExact, return416PastEnd = true)
         val engineExact = RangeChunkEngine(
@@ -294,7 +280,6 @@ class YouTubeRangeDataSourceTest {
         val media = makePatternBytes(512 * 1024)
         val upstream = FakeChunkUpstream(media)
 
-        // Requesting 16 MiB chunks must be clamped strictly below GGC's 10 MiB cliff (8 MiB max).
         val engine = RangeChunkEngine(
             upstream = upstream,
             poTokenSupplier = { "POT_123" },
@@ -315,7 +300,6 @@ class YouTubeRangeDataSourceTest {
         assertArrayEquals(byteArrayOf(120, 0), postReq.httpBody)
         assertEquals("application/octet-stream", postReq.headers["Content-Type"])
 
-        // HLS manifest and SABR URLs must pass through untouched.
         val hlsUrl = "https://manifest.googlevideo.com/api/manifest/hls_variant/id/abc/index.m3u8"
         engine.open(ChunkRequestSpec(hlsUrl, 0L, 128L, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()))
         readAll(engine)
@@ -339,8 +323,8 @@ class YouTubeRangeDataSourceTest {
     }
 
     @Test
-    fun clampsOversizedSpecLengthToClenAndHandlesPositionPastClenAndOverflow() {
-        val totalSize = 100 * 1024 // 100 KiB
+    fun boundedOpenReturnsRequestedLengthBeyondEof() {
+        val totalSize = 100 * 1024
         val media = makePatternBytes(totalSize)
         val upstream = FakeChunkUpstream(media)
         val engine = RangeChunkEngine(
@@ -352,17 +336,15 @@ class YouTubeRangeDataSourceTest {
         )
         val url = "https://rr2---sn-42u-nbos.googlevideo.com/videoplayback?itag=140&clen=$totalSize"
 
-        // Request 256 KiB from a 100 KiB file -> must clamp to 100 KiB and send range=0-102399.
         val returned = engine.open(
             ChunkRequestSpec(url, 0L, 256L * 1024L, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()),
         )
-        assertEquals(totalSize.toLong(), returned)
+        assertEquals(256L * 1024L, returned)
         assertArrayEquals(media, readAll(engine))
         engine.close()
         assertEquals(1, upstream.recordedRequests.size)
         assertTrue(upstream.recordedRequests[0].url.contains("range=0-${totalSize - 1}&rn=1"))
 
-        // Position at clen -> 0 bytes, zero upstream requests.
         val atEnd = engine.open(
             ChunkRequestSpec(url, totalSize.toLong(), 1024L, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()),
         )
@@ -371,18 +353,17 @@ class YouTubeRangeDataSourceTest {
         engine.close()
         assertEquals(1, upstream.recordedRequests.size)
 
-        // Position + length signed Long overflow -> clamps safely to clen instead of wrapping negative.
         val overflow = engine.open(
             ChunkRequestSpec(url, 1000L, Long.MAX_VALUE, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()),
         )
-        assertEquals(totalSize - 1000L, overflow)
+        assertEquals(Long.MAX_VALUE, overflow)
         assertArrayEquals(media.copyOfRange(1000, totalSize), readAll(engine))
         engine.close()
     }
 
     @Test
     fun shortFirstChunkWithoutClenReturnsExactLengthAndSkips416Probe() {
-        val totalSize = 80 * 1024 // 80 KiB (< 256 KiB initial chunk)
+        val totalSize = 80 * 1024
         val media = makePatternBytes(totalSize)
         val upstream = FakeChunkUpstream(media, return416PastEnd = true)
         val engine = RangeChunkEngine(
@@ -396,7 +377,6 @@ class YouTubeRangeDataSourceTest {
         val openedLen = engine.open(
             ChunkRequestSpec(urlNoClen, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()),
         )
-        // Server returned Content-Length=81920 < 262144 -> open() returns exact 81920 and avoids chunk #2 416!
         assertEquals(totalSize.toLong(), openedLen)
         assertArrayEquals(media, readAll(engine))
         engine.close()
@@ -405,7 +385,6 @@ class YouTubeRangeDataSourceTest {
 
     @Test
     fun prematureMidChunkTruncationThrowsEofExceptionAndHeadersSurviveChunkBoundary() {
-        // Part 1: Premature connection drop mid-chunk (promises 256 KiB, cuts off after 10 KiB).
         val truncatingUpstream = object : ChunkUpstream {
             private var served = 0
             override fun open(spec: ChunkRequestSpec): Long {
@@ -447,8 +426,6 @@ class YouTubeRangeDataSourceTest {
         }
         assertTrue("Expected EOFException on premature mid-chunk truncation", gotEof)
 
-        // Part 2: Response headers remain available at exact chunk boundary after chunk 0 closes lazily,
-        // and URLs with unescaped query characters (e.g. brackets/pipes) still classify as playback URLs.
         val exoticUrl = "https://rr2---sn-42u-nbos.googlevideo.com/videoplayback?itag=248&clen=524288&extra=a|b[1]"
         assertTrue(YouTubeUrlRewriter.isGoogleVideoPlaybackUrl(exoticUrl))
         assertEquals("rr2---sn-42u-nbos.googlevideo.com", YouTubeUrlRewriter.extractGoogleVideoHost(exoticUrl))
@@ -480,7 +457,6 @@ class YouTubeRangeDataSourceTest {
         boundaryEngine.open(
             ChunkRequestSpec(exoticUrl, 0L, RangeChunkEngine.LENGTH_UNSET, RangeChunkEngine.HTTP_METHOD_GET, null, emptyMap()),
         )
-        // Read exact 256 KiB -> chunk 0 closes lazily.
         val buf = ByteArray(256 * 1024)
         var readSoFar = 0
         while (readSoFar < buf.size) {

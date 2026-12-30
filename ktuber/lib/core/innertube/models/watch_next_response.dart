@@ -1,6 +1,8 @@
 import 'video_item.dart';
 import 'paged_result.dart';
 
+enum RemoteLikeStatus { like, dislike, indifferent }
+
 class VideoChapter {
   final String title;
   final Duration start;
@@ -15,7 +17,28 @@ class VideoChapter {
   );
 }
 
+enum AutoplaySource { explicitSet, compactRenderer }
+
 class WatchNextResponse {
+  final String? autoplayVideoId;
+  final VideoItem? autoplayVideo;
+  final AutoplaySource? autoplaySource;
+
+  static final _videoIdPattern = RegExp(r'^[a-zA-Z0-9_-]+$');
+
+  static bool isWatchTarget(String id, String currentId) =>
+      id != currentId && _videoIdPattern.hasMatch(id);
+
+  static VideoItem resolveTarget(String id, Iterable<VideoItem> cards) =>
+      cards.where((card) => card.id == id).firstOrNull ??
+      VideoItem(
+        id: id,
+        title: 'Video · $id',
+        author: '',
+        duration: '',
+        thumbnailUrl: 'https://i.ytimg.com/vi/$id/hqdefault.jpg',
+      );
+
   final List<VideoChapter> chapters;
   final String? liveChatContinuation;
   final String videoId;
@@ -31,6 +54,13 @@ class WatchNextResponse {
   final String? relatedContinuationToken;
   final bool loadingRelated;
   final String? relatedError;
+  final String? commentContinuationToken;
+  final int? commentCount;
+  final bool commentsDisabled;
+  final RemoteLikeStatus? likeStatus;
+  final int? likeCount;
+  final String? likeCountText;
+  final bool? isSubscribed;
 
   WatchNextResponse withRelated({
     PagedResult<VideoItem>? page,
@@ -51,6 +81,13 @@ class WatchNextResponse {
     commentContinuationToken: commentContinuationToken,
     commentCount: commentCount,
     commentsDisabled: commentsDisabled,
+    likeStatus: likeStatus,
+    likeCount: likeCount,
+    likeCountText: likeCountText,
+    isSubscribed: isSubscribed,
+    autoplayVideoId: autoplayVideoId,
+    autoplayVideo: autoplayVideo,
+    autoplaySource: autoplaySource,
     relatedVideos: page?.items ?? relatedVideos,
     loadingRelated: loading,
     relatedError: error,
@@ -58,9 +95,6 @@ class WatchNextResponse {
         ? relatedContinuationToken
         : page.continuationToken,
   );
-  final String? commentContinuationToken;
-  final int? commentCount;
-  final bool commentsDisabled;
 
   const WatchNextResponse({
     required this.videoId,
@@ -74,6 +108,9 @@ class WatchNextResponse {
     this.subscriberCountText,
     this.viewCount,
     this.publishDateText,
+    this.autoplayVideoId,
+    this.autoplayVideo,
+    this.autoplaySource,
     this.relatedVideos = const [],
     this.relatedContinuationToken,
     this.loadingRelated = false,
@@ -81,5 +118,9 @@ class WatchNextResponse {
     this.commentContinuationToken,
     this.commentCount,
     this.commentsDisabled = false,
+    this.likeStatus,
+    this.likeCount,
+    this.likeCountText,
+    this.isSubscribed,
   });
 }

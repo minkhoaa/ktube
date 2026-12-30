@@ -106,8 +106,8 @@ void main() {
       );
 
       expect(find.text('Trò chuyện trực tiếp'), findsOneWidget);
-      expect(find.textContaining('Viewer 1'), findsOneWidget);
-      expect(find.text('Hello from Vietnam!'), findsOneWidget);
+      expect(find.textContaining('Viewer 1', findRichText: true), findsOneWidget);
+      expect(find.textContaining('Hello from Vietnam!', findRichText: true), findsOneWidget);
       expect(find.text('MOD'), findsOneWidget);
       expect(find.text('Fan Cung'), findsOneWidget);
       expect(find.text('100.000 ₫'), findsOneWidget);

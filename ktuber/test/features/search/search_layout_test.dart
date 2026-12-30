@@ -12,6 +12,7 @@ import 'package:ktuber/features/player/providers/player_provider.dart';
 import 'package:ktuber/features/search/presentation/search_screen.dart';
 import 'package:ktuber/features/search/presentation/widgets/search_filter_bottom_sheet.dart';
 import 'search_history_and_filters_test.dart' show MockSearchHistoryStore;
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 class _Client extends InnertubeClient {
   final calls = <SearchFilter>[];
@@ -76,6 +77,20 @@ void main() {
     await t.pump();
   }
 
+  testWidgets('search clear has a 48dp target at large text size', (t) async {
+    await open(t, scale: 1.6);
+    await t.enterText(find.byType(TextField), 'flutter');
+    await t.pumpAndSettle();
+    final clear = find.byKey(const ValueKey('search_clear_button'));
+    expect(t.getSize(clear), const Size.square(48));
+    await t.tapAt(t.getTopLeft(clear) + const Offset(2, 2));
+    await t.pumpAndSettle();
+    expect(
+      t.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+  });
+
   testWidgets('history touch targets and confirmation preserve tap-to-search', (
     t,
   ) async {
@@ -112,7 +127,7 @@ void main() {
       expect(rich.children!.last.style!.fontWeight, FontWeight.w700);
       expect(
         t.getSize(find.byKey(const ValueKey('search_clear_button'))),
-        const Size.square(44),
+        const Size.square(48),
       );
       await t.tap(find.byTooltip('Điền vào ô tìm kiếm').last);
       await t.pump(const Duration(milliseconds: 230));
@@ -165,7 +180,7 @@ void main() {
     await open(t, scale: 1.6);
     await search(t, 'test');
     await t.pumpAndSettle();
-    await t.tap(find.byIcon(Icons.tune));
+    await t.tap(find.byIcon(KtuberIcons.filter));
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
     final sheet = find.byType(SearchFilterBottomSheet);

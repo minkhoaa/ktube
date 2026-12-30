@@ -41,10 +41,12 @@ typedef BrowseChip = ({String label, String token});
 class HomePage extends PagedResult<VideoItem> {
   final List<BrowseChip> chips;
   final List<VideoItem> shortsShelf;
+  final bool hasHistoryNudge;
   const HomePage({
     required super.items,
     super.continuationToken,
     this.chips = const [],
     this.shortsShelf = const [],
+    this.hasHistoryNudge = false,
   });
 }

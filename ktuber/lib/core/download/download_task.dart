@@ -1,3 +1,5 @@
+import 'download_option.dart';
+
 enum DownloadStatus { pending, downloading, paused, completed, failed }
 
 class DownloadTask {
@@ -13,7 +15,10 @@ class DownloadTask {
   final DownloadStatus status;
   final String? localPath;
   final int? itag;
+  final int? videoItag;
+  final int? audioItag;
   final String? audioTrackId;
+  final int? audioBitrate;
   final int? adaptiveAudioItag;
   final int? videoTotalBytes;
   final int? audioTotalBytes;
@@ -34,7 +39,10 @@ class DownloadTask {
     this.status = DownloadStatus.pending,
     this.localPath,
     this.itag,
+    this.videoItag,
+    this.audioItag,
     this.audioTrackId,
+    this.audioBitrate,
     this.adaptiveAudioItag,
     this.videoTotalBytes,
     this.audioTotalBytes,
@@ -43,8 +51,6 @@ class DownloadTask {
     DateTime? createdAt,
   }) : _createdAt = createdAt;
 
-  // The downloader puts the start time into dl_<safeVideoId>_<itag>_<ms>.
-  // Never derive a timestamp from a legacy ID with just a numeric suffix.
   static final _taskId = RegExp(
     r'^dl_([a-zA-Z0-9_-]+)_[0-9]+_([1-9][0-9]{12})$',
   );
@@ -85,7 +91,24 @@ class DownloadTask {
     return p > 1.0 ? 1.0 : (p < 0.0 ? 0.0 : p);
   }
 
-  bool get isAdaptive => adaptiveAudioItag != null;
+  bool get isAdaptive =>
+      !isAudioOnly && (adaptiveAudioItag != null || audioItag != null);
+
+  DownloadStreamIdentity? get streamIdentity {
+    final hasVideo = (videoItag ?? 0) > 0;
+    final hasAudio = (audioItag ?? 0) > 0;
+    if (isAudioOnly
+        ? !hasAudio || videoItag != null
+        : !hasVideo || (isAdaptive && !hasAudio)) {
+      return null;
+    }
+    return (
+      videoItag: videoItag,
+      audioItag: audioItag,
+      audioTrackId: audioTrackId,
+      audioBitrate: audioBitrate,
+    );
+  }
 
   List<String> get partialSuffixes =>
       isAdaptive ? const ['.video.part', '.audio.part'] : const ['.part'];
@@ -119,7 +142,10 @@ class DownloadTask {
     DownloadStatus? status,
     String? localPath,
     int? itag,
+    int? videoItag,
+    int? audioItag,
     String? audioTrackId,
+    int? audioBitrate,
     int? adaptiveAudioItag,
     int? videoTotalBytes,
     int? audioTotalBytes,
@@ -140,7 +166,10 @@ class DownloadTask {
       status: status ?? this.status,
       localPath: localPath ?? this.localPath,
       itag: itag ?? this.itag,
+      videoItag: videoItag ?? this.videoItag,
+      audioItag: audioItag ?? this.audioItag,
       audioTrackId: audioTrackId ?? this.audioTrackId,
+      audioBitrate: audioBitrate ?? this.audioBitrate,
       adaptiveAudioItag: adaptiveAudioItag ?? this.adaptiveAudioItag,
       videoTotalBytes: videoTotalBytes ?? this.videoTotalBytes,
       audioTotalBytes: audioTotalBytes ?? this.audioTotalBytes,
@@ -164,7 +193,10 @@ class DownloadTask {
       'status': status.name,
       'localPath': localPath,
       'itag': itag,
+      'videoItag': videoItag,
+      'audioItag': audioItag,
       'audioTrackId': audioTrackId,
+      'audioBitrate': audioBitrate,
       'adaptiveAudioItag': adaptiveAudioItag,
       'videoTotalBytes': videoTotalBytes,
       'audioTotalBytes': audioTotalBytes,
@@ -192,7 +224,10 @@ class DownloadTask {
       ),
       localPath: map['localPath'] as String?,
       itag: map['itag'] as int?,
+      videoItag: map['videoItag'] as int?,
+      audioItag: map['audioItag'] as int?,
       audioTrackId: map['audioTrackId'] as String?,
+      audioBitrate: map['audioBitrate'] as int?,
       adaptiveAudioItag: map['adaptiveAudioItag'] as int?,
       videoTotalBytes: map['videoTotalBytes'] as int?,
       audioTotalBytes: map['audioTotalBytes'] as int?,

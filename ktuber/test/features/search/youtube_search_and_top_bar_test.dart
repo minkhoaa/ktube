@@ -22,6 +22,7 @@ import 'package:ktuber/core/storage/downloads_store.dart';
 import 'package:ktuber/core/storage/local_playlists_store.dart';
 import 'package:ktuber/core/storage/search_history_store.dart';
 import 'package:ktuber/features/channel/presentation/channel_screen.dart';
+import 'package:ktuber/features/feed/presentation/widgets/shorts_shelf.dart';
 import 'package:ktuber/features/feed/presentation/feed_screen.dart';
 import 'package:ktuber/features/library/presentation/downloads_screen.dart';
 import 'package:ktuber/features/library/presentation/library_screen.dart';
@@ -38,6 +39,7 @@ import 'package:ktuber/features/settings/presentation/settings_screen.dart';
 import 'package:ktuber/features/shorts/providers/shorts_provider.dart';
 import 'package:ktuber/features/sound_effects/presentation/equalizer_screen.dart';
 import 'package:ktuber/main.dart';
+import 'package:ktuber/core/theme/ktuber_icons.dart';
 
 class _InMemorySearchHistoryStore implements SearchHistoryStore {
   final List<String> _history;
@@ -146,12 +148,13 @@ class _Likes extends Fake implements LocalPlaylistsStore {
   Future<bool> isVideoInPlaylist(String playlistId, String videoId) async =>
       ids.contains(videoId);
   @override
-  Future<void> toggleVideoInPlaylist(
+  Future<bool> toggleVideoInPlaylist(
     String playlistId,
     String videoId, {
     VideoItem? video,
   }) async {
     if (!ids.remove(videoId)) ids.add(videoId);
+    return ids.contains(videoId);
   }
 
   @override
@@ -223,7 +226,7 @@ class _NavigationClient extends _FakeSearchInnertubeClient {
       );
 }
 
-class _FakeBackend implements KtuberPlayerBackend {
+class _FakeBackend extends KtuberPlayerBackend {
   final _events = StreamController<BackendPlayerEvent>.broadcast();
   final List<String> prefetchPointerDownIds = [];
   final List<List<String>> watchPrefetchCalls = [];
@@ -264,6 +267,7 @@ class _FakeBackend implements KtuberPlayerBackend {
     List<String> videoIds, {
     bool precacheFirst = true,
     Map<String, String> roles = const {},
+    Map<String, String>? standbyMetadata,
     bool preferVietnameseAudio = true,
     int? preferredQualityHeight,
   }) async {
@@ -291,6 +295,7 @@ class _FakeBackend implements KtuberPlayerBackend {
     String? thumbnailUrl,
     bool preferVietnameseAudio = true,
     bool loop = true,
+    bool forceRefresh = false,
   }) async => playVideo(
     slot: KtuberPlayerBackend.shortsSlot,
     videoId: videoId,
@@ -301,6 +306,7 @@ class _FakeBackend implements KtuberPlayerBackend {
     preferVietnameseAudio: preferVietnameseAudio,
     autoPlay: true,
     loop: loop,
+    forceRefresh: forceRefresh,
   );
 
   @override
@@ -376,7 +382,11 @@ class _FakeBackend implements KtuberPlayerBackend {
   Future<bool> setVolume(String slot, double volume) async => true;
 
   @override
-  Future<bool> setQuality(String slot, int maxHeight) async => true;
+  Future<bool> setQuality(
+    String slot,
+    int maxHeight, {
+    bool fixedMode = false,
+  }) async => true;
 
   @override
   Future<bool> setAudioTrack(
@@ -466,7 +476,7 @@ void main() {
         tester.element(find.byType(PersistentShell)),
         listen: false,
       );
-      await tester.tap(find.byIcon(Icons.search));
+      await tester.tap(find.byIcon(KtuberIcons.search));
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), 'navigation');
       await tester.testTextInput.receiveAction(TextInputAction.search);
@@ -517,9 +527,9 @@ void main() {
       await start(tester);
       final target = find.textContaining('Result #').hitTestable().first;
       await play(tester, target);
-      await tester.tap(find.byIcon(Icons.thumb_up_outlined));
+      await tester.tap(find.byIcon(KtuberIcons.like));
       await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.thumb_up_rounded), findsOneWidget);
+      expect(find.byIcon(KtuberIcons.likeActive), findsOneWidget);
       final id = backend.playedMainIds.single;
       bool liked() => scope
           .read(userPlaylistsProvider)
@@ -531,11 +541,11 @@ void main() {
       await play(tester, target);
       expect(backend.playedMainIds, [id, id]);
       expect(liked(), isTrue);
-      expect(find.byIcon(Icons.thumb_up_rounded), findsOneWidget);
-      await tester.tap(find.byIcon(Icons.thumb_up_rounded));
+      expect(find.byIcon(KtuberIcons.likeActive), findsOneWidget);
+      await tester.tap(find.byIcon(KtuberIcons.likeActive));
       await tester.pumpAndSettle();
       expect(liked(), isFalse);
-      expect(find.byIcon(Icons.thumb_up_outlined), findsOneWidget);
+      expect(find.byIcon(KtuberIcons.like), findsOneWidget);
     });
 
     testWidgets(
@@ -543,12 +553,12 @@ void main() {
       (tester) async {
         await start(tester);
         await play(tester, find.textContaining('Result #').hitTestable().first);
-        await tester.tap(find.byIcon(Icons.fullscreen_rounded));
+        await tester.tap(find.byIcon(KtuberIcons.fullscreen));
         tester.view.physicalSize = const Size(640, 320);
         await tester.pumpAndSettle();
         await tester.sendKeyEvent(LogicalKeyboardKey.tab);
         await tester.pumpAndSettle();
-        final icon = find.byIcon(Icons.keyboard_arrow_down_rounded);
+        final icon = find.byIcon(KtuberIcons.chevronDown);
         final focus = Focus.of(tester.element(icon));
         expect(focus.hasFocus, isTrue);
         await tester.pump(const Duration(seconds: 4));
@@ -574,10 +584,10 @@ void main() {
       await play(tester, find.textContaining('Result #').hitTestable().first);
       tester.view.physicalSize = const Size(320, 640);
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.closed_caption_outlined));
+      await tester.tap(find.byIcon(KtuberIcons.captions));
       await tester.pumpAndSettle();
       final cc = tester.getRect(find.text(_NavigationClient.cue));
-      final pause = tester.getRect(find.byIcon(Icons.pause_rounded));
+      final pause = tester.getRect(find.byIcon(KtuberIcons.pause));
       final slider = tester.getRect(find.byType(Slider));
       expect(
         cc.top,
@@ -595,10 +605,10 @@ void main() {
       tester.view.physicalSize = const Size(640, 320);
       tester.view.viewInsets = const FakeViewPadding(bottom: 190);
       await tester.pumpAndSettle();
-      final pause = tester.getRect(find.byIcon(Icons.pause_rounded));
+      final pause = tester.getRect(find.byIcon(KtuberIcons.pause));
       final slider = tester.getRect(find.byType(Slider));
-      final skip = tester.getRect(find.byIcon(Icons.skip_next_rounded));
-      final fullscreen = tester.getRect(find.byIcon(Icons.fullscreen_rounded));
+      final skip = tester.getRect(find.byIcon(KtuberIcons.skipNext));
+      final fullscreen = tester.getRect(find.byIcon(KtuberIcons.fullscreen));
       expect(
         pause.bottom,
         lessThanOrEqualTo(slider.top),
@@ -624,7 +634,6 @@ void main() {
         backend.emit('main', 'firstFrame', {
           'videoId': backend.playedMainIds.single,
         });
-        // Deliver the backend event before drawing the first updated frame.
         await tester.pump();
         expect(scope.read(playerProvider).isFirstFrameRendered, isTrue);
         await tester.pump();
@@ -635,9 +644,9 @@ void main() {
         expect(backend.playedMainIds, hasLength(2));
         expect(backend.playedMainIds.last, 'Related_0');
         expect(poster, findsOneWidget);
-        await tester.tap(find.byIcon(Icons.fullscreen_rounded));
+        await tester.tap(find.byIcon(KtuberIcons.fullscreen));
         await tester.pumpAndSettle();
-        expect(find.byIcon(Icons.fullscreen_exit_rounded), findsOneWidget);
+        expect(find.byIcon(KtuberIcons.fullscreenExit), findsOneWidget);
         await back(tester);
         expect(scope.read(playerExpandedProvider), isTrue);
         expect(scope.read(playerFullscreenProvider), isFalse);
@@ -685,7 +694,7 @@ void main() {
         await start(tester);
         await play(tester, find.textContaining('Result #').hitTestable().first);
         final id = scope.read(playerProvider).currentVideo?.id;
-        await tester.tap(find.byIcon(Icons.settings_outlined));
+        await tester.tap(find.byIcon(KtuberIcons.settings));
         await tester.pumpAndSettle();
         expect(find.text('Tùy chọn trình phát'), findsOneWidget);
         for (final enabled in [true, false]) {
@@ -960,7 +969,9 @@ void main() {
         innertubeClientProvider.overrideWithValue(client),
       ],child: const KTuberApp()));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Shelf video'));
+      await tester.tap(find.descendant(
+        of: find.byType(ShortsShelf), matching: find.byType(InkWell),
+      ));
       await tester.pumpAndSettle();
       expect(tester.widget<BottomNavigationBar>(find.byType(BottomNavigationBar)).currentIndex, 1);
       expect(backend.playedShortsIds, ['shelf-id']);
@@ -992,7 +1003,6 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // BottomNavigationBar has strictly 4 tabs, NO bottom Search tab
         final bottomNav = tester.widget<BottomNavigationBar>(
           find.byType(BottomNavigationBar),
         );
@@ -1003,42 +1013,37 @@ void main() {
         expect(find.text('Thư viện'), findsOneWidget);
         expect(find.text('Tìm kiếm'), findsNothing);
 
-        // Tap Search icon in FeedScreen AppBar BEFORE 450ms idle prefetch timer fires
         final feedSearchBtn = find.descendant(
           of: find.byType(FeedScreen),
-          matching: find.byIcon(Icons.search),
+          matching: find.byIcon(KtuberIcons.search),
         );
         expect(feedSearchBtn, findsOneWidget);
         await tester.tap(feedSearchBtn);
         await tester.pumpAndSettle();
 
         expect(find.byType(SearchScreen), findsOneWidget);
-        // Idle viewport prefetch timer from FeedScreen was cancelled!
         await tester.pump(const Duration(milliseconds: 500));
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // Press Back -> returns to FeedScreen
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsNothing);
         expect(find.byType(FeedScreen), findsOneWidget);
 
-        // Switch to Library tab (index 3) and tap top AppBar Search icon
         await tester.tap(find.text('Thư viện'));
         await tester.pumpAndSettle();
         expect(find.byType(LibraryScreen), findsOneWidget);
 
         final librarySearchBtn = find.descendant(
           of: find.byType(LibraryScreen),
-          matching: find.byIcon(Icons.search),
+          matching: find.byIcon(KtuberIcons.search),
         );
         expect(librarySearchBtn, findsOneWidget);
         await tester.tap(librarySearchBtn);
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsOneWidget);
 
-        // Back returns to LibraryScreen
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsNothing);
         expect(find.byType(LibraryScreen), findsOneWidget);
@@ -1070,7 +1075,6 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // Switch to Shorts tab (index 1)
         await tester.tap(find.text('Shorts'));
         await tester.pump();
         await tester.pump();
@@ -1086,20 +1090,17 @@ void main() {
         final pausesBefore = backend.pauseShortsCalls;
         final resumesBefore = backend.resumeShortsCalls;
 
-        // Tap top-right Search overlay button on ShortsScreen
         final shortsSearchBtn = find.byKey(const ValueKey('shorts_search_button'));
         expect(shortsSearchBtn, findsOneWidget);
         await tester.tap(shortsSearchBtn);
         await tester.pumpAndSettle();
 
-        // SearchScreen is pushed AND Shorts is paused & inactive!
         expect(find.byType(SearchScreen), findsOneWidget);
         expect(container.read(shortsProvider).isActive, isFalse);
         expect(container.read(shortsProvider).isPlaying, isFalse);
         expect(backend.pauseShortsCalls, greaterThan(pausesBefore));
 
-        // Press Back -> SearchScreen pops AND Shorts resumes cleanly!
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
 
         expect(find.byType(SearchScreen), findsNothing);
@@ -1135,7 +1136,6 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // Go to Shorts tab -> playing short_1
         await tester.tap(find.text('Shorts'));
         await tester.pump();
         await tester.pump();
@@ -1145,13 +1145,11 @@ void main() {
         );
         expect(container.read(shortsProvider).isPlaying, isTrue);
 
-        // Open Search from Shorts
         await tester.tap(find.byKey(const ValueKey('shorts_search_button')));
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsOneWidget);
         expect(container.read(shortsProvider).isActive, isFalse);
 
-        // Search & submit
         await tester.enterText(find.byType(TextField), 'flutter');
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
@@ -1159,8 +1157,6 @@ void main() {
 
         final resumesBeforeTap = backend.resumeShortsCalls;
 
-        // Tap video result -> pointerDown prefetches, tap plays Watch video,
-        // expands player above Search, and Shorts does NOT resume!
         await tester.ensureVisible(find.text('Flutter Riverpod Deep Dive'));
         await tester.pumpAndSettle();
         await tester.tap(find.text('Flutter Riverpod Deep Dive'));
@@ -1213,7 +1209,6 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // Enter Shorts tab
         await tester.tap(find.text('Shorts'));
         await tester.pump();
         await tester.pump();
@@ -1222,7 +1217,6 @@ void main() {
           tester.element(find.byType(PersistentShell)),
         );
 
-        // Start Watch video, expand, then collapse back onto Shorts (background audio mode)
         await container.read(playerProvider.notifier).playVideo(sampleFeedVideo);
         container.read(playerExpandedProvider.notifier).state = true;
         await tester.pump();
@@ -1234,13 +1228,11 @@ void main() {
         expect(container.read(shortsProvider).isPlaying, isFalse);
         final mainPausesBefore = backend.pauseMainCalls;
 
-        // Open Search from Shorts, then immediately press Back
         await tester.tap(find.byKey(const ValueKey('shorts_search_button')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
 
-        // Background Watch audio MUST NOT be paused and Shorts MUST NOT steal audio!
         expect(backend.pauseMainCalls, mainPausesBefore);
         expect(container.read(shortsProvider).isPlaying, isFalse);
       },
@@ -1253,7 +1245,7 @@ void main() {
       (tester) async {
         final client = _FakeSearchInnertubeClient(
           onGetSuggestions: (query) async => [
-            'flutter tutorial', // duplicate of history item -> should deduplicate
+            'flutter tutorial',
             'flutter riverpod',
             'flutter animation',
           ],
@@ -1276,7 +1268,6 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Autofocus active immediately + TextInputAction.search + Filter hidden in editing mode
         final textField = tester.widget<TextField>(find.byType(TextField));
         expect(textField.autofocus, isTrue);
         expect(textField.textInputAction, TextInputAction.search);
@@ -1284,14 +1275,13 @@ void main() {
         expect(find.byKey(const ValueKey('search_filter_button')), findsNothing);
         expect(find.text('Lịch sử tìm kiếm'), findsOneWidget);
 
-        // Tap insert arrow (↖) on history item 'son tung mtp' -> fills text & cursor at end WITHOUT searching!
         final sonTungTile = find.ancestor(
           of: find.text('son tung mtp'),
           matching: find.byType(ListTile),
         );
         final sonTungInsertBtn = find.descendant(
           of: sonTungTile,
-          matching: find.byIcon(Icons.north_west),
+          matching: find.byIcon(KtuberIcons.arrowUpLeft),
         );
         await tester.tap(sonTungInsertBtn);
         await tester.pump();
@@ -1300,7 +1290,6 @@ void main() {
         expect(textField.focusNode!.hasFocus, isTrue);
         expect(client.searchCalls, isEmpty);
 
-        // Clear and test 200ms debounce on rapid typing
         await tester.tap(find.byKey(const ValueKey('search_clear_button')));
         await tester.pump();
         expect(textField.controller!.text, isEmpty);
@@ -1313,29 +1302,24 @@ void main() {
         await tester.pump(const Duration(milliseconds: 80));
         await tester.enterText(find.byType(TextField), 'flu');
         await tester.pump(const Duration(milliseconds: 150));
-        // Still < 200ms since last keystroke -> ZERO live requests!
         expect(client.suggestionQueries, isEmpty);
 
-        // Matching history item is visible IMMEDIATELY while typing!
         expect(find.text('flutter tutorial'), findsOneWidget);
         expect(find.text('nhac chill'), findsNothing);
 
-        // Cross 200ms -> exactly ONE debounced suggestion call for 'flu'
         await tester.pump(const Duration(milliseconds: 60));
         expect(client.suggestionQueries, ['flu']);
-        // Deduplicated: 'flutter tutorial' appears ONCE (from history), plus 2 live suggestions
         expect(find.text('flutter tutorial'), findsOneWidget);
         expect(find.text('flutter riverpod'), findsOneWidget);
         expect(find.text('flutter animation'), findsOneWidget);
 
-        // Tap insert arrow (↖) on live suggestion 'flutter riverpod' -> fills text, cursor at end, does NOT submit!
         final riverpodTile = find.ancestor(
           of: find.text('flutter riverpod'),
           matching: find.byType(ListTile),
         );
         final riverpodInsertBtn = find.descendant(
           of: riverpodTile,
-          matching: find.byIcon(Icons.north_west),
+          matching: find.byIcon(KtuberIcons.arrowUpLeft),
         );
         await tester.tap(riverpodInsertBtn);
         await tester.pump();
@@ -1348,7 +1332,6 @@ void main() {
         expect(textField.focusNode!.hasFocus, isTrue);
         expect(client.searchCalls, isEmpty);
 
-        // Flush pending debounce timer cleanly before test ends
         await tester.pump(const Duration(milliseconds: 250));
       },
     );
@@ -1378,24 +1361,19 @@ void main() {
 
         final textField = tester.widget<TextField>(find.byType(TextField));
 
-        // Whitespace-only submit is ignored
         await tester.enterText(find.byType(TextField), '   ');
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pump();
         expect(client.searchCalls, isEmpty);
 
-        // Submit actual search
         await tester.enterText(find.byType(TextField), 'flutter');
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
 
-        // Keyboard unfocused, Filter shown (no red dot yet), results rendered, history saved!
         expect(textField.focusNode!.hasFocus, isFalse);
         expect(find.byKey(const ValueKey('search_filter_button')), findsOneWidget);
         expect(find.byKey(const ValueKey('search_filter_active_dot')), findsNothing);
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
-        // The quick-filter strip reduces the lazy list viewport. Scroll to
-        // render the second card instead of depending on the cache extent.
         await tester.scrollUntilVisible(
           find.text('YouTube Search UX Clone'),
           240,
@@ -1410,7 +1388,6 @@ void main() {
 
         expect(await historyStore.getHistory(), contains('flutter'));
 
-        // Apply filter -> re-searches with filter & displays red active dot on Filter icon
         await tester.tap(find.byKey(const ValueKey('search_filter_button')));
         await tester.pumpAndSettle();
         await tester.tap(find.descendant(
@@ -1427,20 +1404,16 @@ void main() {
           findsOneWidget,
         );
 
-        // Tap search bar while viewing results -> refocuses keyboard & switches BACK to suggestions mode
-        // EVEN THOUGH previous results were non-empty!
         await tester.tap(find.byType(TextField));
         await tester.pump();
         expect(textField.focusNode!.hasFocus, isTrue);
         expect(find.byKey(const ValueKey('search_filter_button')), findsNothing);
         expect(find.text('Flutter Riverpod Deep Dive'), findsNothing);
 
-        // Wait 200ms debounce -> live suggestions appear!
         await tester.pump(const Duration(milliseconds: 220));
         expect(find.text('flutter full course'), findsOneWidget);
         expect(find.text('flutter tips'), findsOneWidget);
 
-        // Tap a live suggestion row -> submits that suggestion immediately!
         await tester.tap(find.text('flutter tips'));
         await tester.pumpAndSettle();
         expect(textField.controller!.text, 'flutter tips');
@@ -1448,7 +1421,6 @@ void main() {
         expect(client.searchCalls.last.query, 'flutter tips');
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
 
-        // Tap Clear (X) while in Results mode -> clears query, shows history, refocuses keyboard!
         await tester.tap(find.byKey(const ValueKey('search_clear_button')));
         await tester.pumpAndSettle();
         expect(textField.controller!.text, isEmpty);
@@ -1488,7 +1460,6 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Empty search results -> shows "Không tìm thấy kết quả", NOT history!
         await tester.enterText(find.byType(TextField), 'no_match_xyz');
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
@@ -1497,7 +1468,6 @@ void main() {
         expect(find.text('Lịch sử tìm kiếm'), findsNothing);
         expect(find.byKey(const ValueKey('search_filter_button')), findsOneWidget);
 
-        // 2. Error search -> shows error + "Thử lại" button -> tapping Retry succeeds!
         await tester.tap(find.byKey(const ValueKey('search_clear_button')));
         await tester.pump();
         await tester.enterText(find.byType(TextField), 'flaky');
@@ -1511,7 +1481,6 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
 
-        // 3. Pull-to-refresh via RefreshIndicator triggers another search call
         final searchCallsBeforeRefresh = client.searchCalls.length;
         await tester.fling(
           find.byType(ListView),
@@ -1544,7 +1513,6 @@ void main() {
         );
         addTearDown(container.dispose);
 
-        // Keep autoDispose provider alive during test
         final sub = container.listen(searchProvider, (_, _) {});
         addTearDown(sub.close);
 
@@ -1557,12 +1525,10 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 230));
         expect(client.suggestionQueries, ['first', 'second']);
 
-        // Second finishes first
         fastCompleter.complete(['second result']);
         await Future<void>.delayed(Duration.zero);
         expect(container.read(searchProvider).suggestions, ['second result']);
 
-        // First finishes late -> MUST NOT overwrite newer suggestions!
         slowCompleter.complete(['stale first result']);
         await Future<void>.delayed(Duration.zero);
         expect(container.read(searchProvider).suggestions, ['second result']);
@@ -1593,12 +1559,10 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(container.read(searchProvider).isLoading, isTrue);
 
-        // User taps Clear before slow search finishes
         notifier.clear();
         expect(container.read(searchProvider).showSuggestions, isTrue);
         expect(container.read(searchProvider).isLoading, isFalse);
 
-        // Late response completes -> MUST NOT flip back to results!
         searchCompleter.complete(sampleResultVideos);
         await searchFuture;
         expect(container.read(searchProvider).showSuggestions, isTrue);
@@ -1673,31 +1637,27 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // Open Search from FeedScreen
         await tester.tap(
           find.descendant(
             of: find.byType(FeedScreen),
-            matching: find.byIcon(Icons.search),
+            matching: find.byIcon(KtuberIcons.search),
           ),
         );
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsOneWidget);
 
-        // Submit search -> results visible
         await tester.enterText(find.byType(TextField), 'flutter');
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
 
-        // Tap search bar to re-edit & type a draft query
         await tester.tap(find.byType(TextField));
         await tester.pump();
         await tester.enterText(find.byType(TextField), 'draft edit');
         await tester.pump();
         expect(find.text('Flutter Riverpod Deep Dive'), findsNothing);
 
-        // First Back press (AppBar arrow) cancels editing -> restores 'flutter' results without popping!
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsOneWidget);
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
@@ -1705,7 +1665,6 @@ void main() {
         expect(textField.controller!.text, 'flutter');
         expect(textField.focusNode!.hasFocus, isFalse);
 
-        // Re-edit again and trigger Android system Back (PopScope) -> also restores results!
         await tester.tap(find.byType(TextField));
         await tester.pump();
         await tester.enterText(find.byType(TextField), 'another draft');
@@ -1716,17 +1675,15 @@ void main() {
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
         expect(textField.controller!.text, 'flutter');
 
-        // Second Back press (from Results mode) pops SearchScreen back to FeedScreen!
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsNothing);
         expect(find.byType(FeedScreen), findsOneWidget);
 
-        // Re-open Search, search, tap Clear (X) -> Back now pops immediately!
         await tester.tap(
           find.descendant(
             of: find.byType(FeedScreen),
-            matching: find.byIcon(Icons.search),
+            matching: find.byIcon(KtuberIcons.search),
           ),
         );
         await tester.pumpAndSettle();
@@ -1736,7 +1693,7 @@ void main() {
 
         await tester.tap(find.byKey(const ValueKey('search_clear_button')));
         await tester.pumpAndSettle();
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsNothing);
       },
@@ -1765,7 +1722,6 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // 1. Submit slow search -> immediately tap Clear (X) while still loading!
         await tester.enterText(find.byType(TextField), 'slow_cancel');
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pump();
@@ -1774,13 +1730,11 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('search_clear_button')));
         await tester.pump();
 
-        // 'slow_cancel' MUST already appear in SearchHistoryView on screen!
         expect(find.text('Lịch sử tìm kiếm'), findsOneWidget);
         expect(find.text('slow_cancel'), findsOneWidget);
         slowSearch.complete(sampleResultVideos);
         await tester.pump();
 
-        // 2. Submit 'flutter', apply Video filter, verify refresh/filter do NOT duplicate addQuery
         await tester.enterText(find.byType(TextField), 'flutter');
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pumpAndSettle();
@@ -1798,7 +1752,6 @@ void main() {
         expect(client.searchCalls.last.filter?.type, SearchContentType.video);
         expect(historyStore.addQueryCalls, addCallsAfterSearch);
 
-        // 3. Edit bar & submit a brand-new query -> filter resets to default (YouTube behavior)
         await tester.tap(find.byType(TextField));
         await tester.pump();
         await tester.enterText(find.byType(TextField), 'dart language');
@@ -1808,7 +1761,6 @@ void main() {
         expect(client.searchCalls.last.filter?.hasActiveFilters, isFalse);
         expect(find.byKey(const ValueKey('search_filter_active_dot')), findsNothing);
 
-        // 4. Apply filter again -> tap Clear (X) -> filter resets to default!
         await tester.tap(find.byKey(const ValueKey('search_filter_button')));
         await tester.pumpAndSettle();
         await tester.tap(find.descendant(
@@ -1859,11 +1811,9 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
 
-        // Pull to refresh -> throws 'Refresh offline'
         await tester.fling(find.byType(ListView), const Offset(0, 300), 1000);
         await tester.pumpAndSettle();
 
-        // Existing results remain visible AND SnackBar surfaces the refresh error!
         expect(find.text('Flutter Riverpod Deep Dive'), findsOneWidget);
         expect(find.byType(SnackBar), findsOneWidget);
         expect(find.textContaining('Refresh offline'), findsOneWidget);
@@ -1895,11 +1845,10 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // Open Search #1, search 'flutter', apply filter
         await tester.tap(
           find.descendant(
             of: find.byType(FeedScreen),
-            matching: find.byIcon(Icons.search),
+            matching: find.byIcon(KtuberIcons.search),
           ),
         );
         await tester.pumpAndSettle();
@@ -1921,16 +1870,14 @@ void main() {
           tester.element(find.byType(SearchScreen)),
         ).read(searchProvider.notifier);
 
-        // Press Back, pump only 50ms (mid-300ms MaterialPageRoute pop animation!)
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
 
-        // Immediately tap Search again while SearchScreen #1 is still animating out!
         await tester.tap(
           find.descendant(
             of: find.byType(FeedScreen),
-            matching: find.byIcon(Icons.search),
+            matching: find.byIcon(KtuberIcons.search),
           ),
         );
         await tester.pump();
@@ -1941,7 +1888,6 @@ void main() {
           isNot(same(firstNotifier)),
         );
 
-        // SearchScreen #2 MUST start clean in editing/history mode with empty box & no active filter!
         expect(find.byType(SearchScreen), findsOneWidget);
         final textField = tester.widget<TextField>(find.byType(TextField));
         expect(textField.controller!.text, isEmpty);
@@ -1977,17 +1923,15 @@ void main() {
         await tester.pump();
         await tester.pump();
 
-        // Rapid double-tap Search icon on FeedScreen -> pushes only ONE SearchScreen
         final feedSearchBtn = find.descendant(
           of: find.byType(FeedScreen),
-          matching: find.byIcon(Icons.search),
+          matching: find.byIcon(KtuberIcons.search),
         );
         await tester.tap(feedSearchBtn);
         await tester.tap(feedSearchBtn, warnIfMissed: false);
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsOneWidget);
 
-        // Start a slow search, then tap the search bar BEFORE it completes
         await tester.enterText(find.byType(TextField), 'pending query');
         await tester.testTextInput.receiveAction(TextInputAction.search);
         await tester.pump();
@@ -1995,8 +1939,7 @@ void main() {
 
         await tester.tap(find.byType(TextField));
         await tester.pump();
-        // Pressing Back MUST pop SearchScreen directly (NOT restore fake empty results!)
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsNothing);
         expect(find.byType(FeedScreen), findsOneWidget);
@@ -2028,25 +1971,21 @@ void main() {
         );
         await tester.pump();
 
-        // Tap Search BEFORE feed finishes loading
         await tester.tap(
           find.descendant(
             of: find.byType(FeedScreen),
-            matching: find.byIcon(Icons.search),
+            matching: find.byIcon(KtuberIcons.search),
           ),
         );
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsOneWidget);
 
-        // Feed finishes loading WHILE SearchScreen is covering FeedScreen!
         feedCompleter.complete(const [sampleFeedVideo]);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 600));
-        // MUST NOT prefetch in background while covered by SearchScreen!
         expect(backend.watchPrefetchCalls, isEmpty);
 
-        // Back out to FeedScreen -> idle prefetch cleanly schedules and runs after 450ms!
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
         await tester.pump(const Duration(milliseconds: 500));
         expect(backend.watchPrefetchCalls, hasLength(1));
@@ -2092,33 +2031,28 @@ void main() {
           tester.element(find.byType(PersistentShell)),
         );
 
-        // Start Watch video in background miniplayer, then navigate to Shorts tab
         await container.read(playerProvider.notifier).playVideo(sampleFeedVideo);
         await tester.pump();
         await tester.tap(find.text('Shorts'));
         await tester.pump();
         await tester.pump();
 
-        // Shorts feed is still loading -> tap Search before fetchShortsFeed resolves
         expect(container.read(shortsProvider).isLoading, isTrue);
         await tester.tap(find.byKey(const ValueKey('shorts_search_button')));
         await tester.pumpAndSettle();
         expect(find.byType(SearchScreen), findsOneWidget);
 
-        // Shorts feed arrives while SearchScreen is open -> MUST stay silent!
         shortsCompleter.complete(sampleShorts);
         await tester.pump();
         await tester.pump();
         expect(backend.playedShortsIds, isEmpty);
         expect(container.read(shortsProvider).isPlaying, isFalse);
 
-        // Press Back -> Shorts now activates, pauses Watch, and plays short_1!
-        await tester.tap(find.byIcon(Icons.arrow_back));
+        await tester.tap(find.byIcon(KtuberIcons.back));
         await tester.pumpAndSettle();
         expect(backend.playedShortsIds, ['short_1']);
         expect(container.read(shortsProvider).isPlaying, isTrue);
 
-        // Now test PiP while Search is open over Shorts (with background Watch playing):
         await container.read(playerProvider.notifier).playVideo(sampleFeedVideo);
         container.read(playerExpandedProvider.notifier).state = true;
         await tester.pump();
@@ -2134,7 +2068,6 @@ void main() {
 
         final mainPausesBeforePip = backend.pauseMainCalls;
         const codec = StandardMethodCodec();
-        // Enter PiP -> PersistentShell hides browsing content
         await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .handlePlatformMessage(
           'com.ktuber/system_player',
@@ -2147,7 +2080,6 @@ void main() {
         expect(find.byType(SearchScreen), findsNothing);
         expect(container.read(isInPipModeProvider), isTrue);
 
-        // Exit PiP -> Watch audio MUST keep playing (Shorts MUST NOT hijack!)
         await TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
             .handlePlatformMessage(
           'com.ktuber/system_player',
@@ -2205,7 +2137,6 @@ void main() {
         await tester.pump(const Duration(milliseconds: 220));
         expect(tester.takeException(), isNull);
 
-        // 'flutter tutorial' appears ONCE (history) and 'Flutter Riverpod' appears ONCE (deduplicated)
         expect(find.text('flutter tutorial'), findsOneWidget);
         expect(find.text('Flutter Tutorial'), findsNothing);
         expect(find.text('Flutter Riverpod'), findsOneWidget);

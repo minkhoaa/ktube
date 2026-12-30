@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../../../core/innertube/models/video_item.dart';
 import '../../../../core/player/viewport_idle_prefetcher.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/yt_theme.dart';
 import '../../../playlist/presentation/widgets/save_to_playlist_bottom_sheet.dart';
 
 import 'queue_bottom_sheet.dart';
@@ -10,17 +12,18 @@ import '../../../feed/presentation/widgets/pagination.dart';
 
 enum _VideoAction { save, copyLink, next, queue }
 
-/// Shared related video row with pointer-down prefetch hook (scroll-guarded).
 class RelatedVideoTile extends StatelessWidget {
   final VideoItem item;
   final VoidCallback onTap;
   final VoidCallback? onPointerDown;
+  final VoidCallback? onMore;
 
   const RelatedVideoTile({
     super.key,
     required this.item,
     required this.onTap,
     this.onPointerDown,
+    this.onMore,
   });
 
   Future<void> _handleAction(BuildContext context, _VideoAction action) async {
@@ -55,6 +58,7 @@ class RelatedVideoTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -100,8 +104,8 @@ class RelatedVideoTile extends StatelessWidget {
                               item.title,
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Color(0xfff1f1f1),
+                              style: TextStyle(
+                                color: p.inkPrimary,
                                 fontSize: 14,
                                 fontWeight: FontWeight.w500,
                                 height: 1.25,
@@ -114,10 +118,12 @@ class RelatedVideoTile extends StatelessWidget {
                                   .join(' • '),
                               maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Color(0xffaaaaaa),
+                              style: TextStyle(
+                                color: p.inkSecondary,
                                 fontSize: 12,
-                                fontFeatures: [FontFeature.tabularFigures()],
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
                               ),
                             ),
                           ],
@@ -130,41 +136,48 @@ class RelatedVideoTile extends StatelessWidget {
             ),
           ),
         ),
-        // An overflow tap must never trigger playback or pointer prefetch.
-        if (item.id.isNotEmpty)
+        if (item.id.isNotEmpty && onMore != null)
+          IconButton(
+            tooltip: 'Thao tác khác',
+            onPressed: onMore,
+            icon: Icon(KtuberIcons.moreVert, size: 20, color: p.inkPrimary),
+          )
+        else if (item.id.isNotEmpty)
           PopupMenuButton<_VideoAction>(
             tooltip: 'Tùy chọn video',
-            icon: const Icon(
-              Icons.more_vert,
-              size: 20,
-              color: Color(0xfff1f1f1),
-            ),
-            color: const Color(0xff212121),
+            icon: Icon(KtuberIcons.moreVert, size: 20, color: p.inkPrimary),
+            color: p.surface,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(12),
             ),
             onSelected: (action) => _handleAction(context, action),
-            itemBuilder: (_) => const [
+            itemBuilder: (_) => [
               PopupMenuItem(
                 value: _VideoAction.next,
-                child: Text('Phát tiếp theo'),
+                child: Text(
+                  'Phát tiếp theo',
+                  style: TextStyle(color: p.inkPrimary),
+                ),
               ),
               PopupMenuItem(
                 value: _VideoAction.queue,
-                child: Text('Thêm vào danh sách chờ'),
+                child: Text(
+                  'Thêm vào danh sách chờ',
+                  style: TextStyle(color: p.inkPrimary),
+                ),
               ),
               PopupMenuItem(
                 value: _VideoAction.save,
                 child: Text(
                   'Lưu vào danh sách phát',
-                  style: TextStyle(color: Color(0xfff1f1f1)),
+                  style: TextStyle(color: p.inkPrimary),
                 ),
               ),
               PopupMenuItem(
                 value: _VideoAction.copyLink,
                 child: Text(
                   'Sao chép liên kết',
-                  style: TextStyle(color: Color(0xfff1f1f1)),
+                  style: TextStyle(color: p.inkPrimary),
                 ),
               ),
             ],
@@ -174,14 +187,12 @@ class RelatedVideoTile extends StatelessWidget {
   }
 
   Widget _thumbnail(BuildContext context, double width) {
-    const placeholder = Icon(
-      Icons.video_library_rounded,
-      color: Colors.white24,
-    );
+    final p = context.palette;
+    final placeholder = Icon(KtuberIcons.videoFile, color: p.inkDisabled);
     return ClipRRect(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: YtTheme.smallThumbRadius,
       child: ColoredBox(
-        color: const Color(0xff1c1c1c),
+        color: p.surfaceTonal,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -233,12 +244,12 @@ class RelatedVideoTile extends StatelessWidget {
   }
 }
 
-/// Virtualized sliver variant for use inside [CustomScrollView] (zero shrinkWrap).
 class RelatedVideosSliverList extends StatelessWidget {
   final List<VideoItem> videos;
   final ValueChanged<VideoItem> onVideoTap;
   final ValueChanged<VideoItem>? onVideoPointerDown;
   final EdgeInsetsGeometry padding;
+  final bool prefetchVisible;
 
   const RelatedVideosSliverList({
     super.key,
@@ -246,6 +257,7 @@ class RelatedVideosSliverList extends StatelessWidget {
     required this.onVideoTap,
     this.onVideoPointerDown,
     this.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    this.prefetchVisible = false,
   });
 
   @override
@@ -261,20 +273,22 @@ class RelatedVideosSliverList extends StatelessWidget {
         separatorBuilder: (context, index) => const SizedBox(height: 12),
         itemBuilder: (context, index) {
           final item = videos[index];
-          return RelatedVideoTile(
+          final row = RelatedVideoTile(
             item: item,
             onTap: () => onVideoTap(item),
             onPointerDown: onVideoPointerDown == null
                 ? null
                 : () => onVideoPointerDown!(item),
           );
+          return prefetchVisible
+              ? ViewportPrefetchVideo(video: item, child: row)
+              : row;
         },
       ),
     );
   }
 }
 
-/// Virtualized list variant (no shrinkWrap, no nested SingleChildScrollView).
 class RelatedVideosList extends StatelessWidget {
   final List<VideoItem> videos;
   final ValueChanged<VideoItem> onVideoTap;

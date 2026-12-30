@@ -13,8 +13,7 @@ void main() {
       timestampSeconds: fixedTimestamp,
     );
 
-    // Header format: SAPISIDHASH <timestamp>_<sha1(timestamp + " " + sapisid + " " + origin)>
     expect(header.startsWith('SAPISIDHASH 1729670000_'), isTrue);
-    expect(header.length, equals('SAPISIDHASH 1729670000_'.length + 40)); // 40 chars hex sha1
+    expect(header.length, equals('SAPISIDHASH 1729670000_'.length + 40));
   });
 }

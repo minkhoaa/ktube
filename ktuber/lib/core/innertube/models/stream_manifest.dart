@@ -195,6 +195,7 @@ class StreamManifest {
   final int? approxDurationMs;
   final bool isLive;
   final String? clientUsed;
+  final int profileRevision;
   final String? hlsManifestUrl;
   final String? dashManifestUrl;
   final String? serverAbrStreamingUrl;
@@ -202,6 +203,7 @@ class StreamManifest {
   final List<StreamFormat> audioStreams;
   final List<StreamFormat> progressiveStreams;
   final List<CaptionTrack> captionTracks;
+  final String? storyboardSpec;
   final DateTime? fetchedAt;
   final DateTime? expiresAt;
 
@@ -211,10 +213,12 @@ class StreamManifest {
     required this.audioStreams,
     required this.progressiveStreams,
     this.captionTracks = const [],
+    this.storyboardSpec,
     this.title,
     this.approxDurationMs,
     this.isLive = false,
     this.clientUsed,
+    this.profileRevision = 0,
     this.hlsManifestUrl,
     this.dashManifestUrl,
     this.serverAbrStreamingUrl,

@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/theme/ktuber_surfaces.dart';
+import '../../../core/theme/yt_theme.dart';
+import '../../settings/providers/settings_provider.dart';
 import '../providers/equalizer_provider.dart';
 
 class EqualizerScreen extends ConsumerWidget {
@@ -15,9 +18,8 @@ class EqualizerScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
     final eqState = ref.watch(equalizerProvider);
-
-    final colors = Theme.of(context).colorScheme;
     final eq = ref.read(equalizerProvider.notifier);
     Widget strength(String label, double value, bool supported, ValueChanged<double> update) {
       return ListTile(
@@ -45,11 +47,15 @@ class EqualizerScreen extends ConsumerWidget {
           ),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Đặt lại mặc định',
+            icon: const Icon(Icons.restart_alt),
+            onPressed: eqState.isEnabled ? eq.reset : null,
+          ),
           Semantics(
             label: 'Bật bộ cân bằng',
             child: Switch(
               value: eqState.isEnabled,
-              activeThumbColor: const Color(0xFFFF0033),
               onChanged: (val) =>
                   ref.read(equalizerProvider.notifier).toggleEnabled(val),
             ),
@@ -63,7 +69,6 @@ class EqualizerScreen extends ConsumerWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Presets row
               const Text(
                 'Cấu hình có sẵn (Presets)',
                 style: TextStyle(
@@ -75,77 +80,118 @@ class EqualizerScreen extends ConsumerWidget {
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
-                  children: EqualizerNotifier.presets.keys.map((p) {
-                    final isSelected = p == eqState.preset;
+                  children: EqualizerNotifier.presets.keys.map((preset) {
+                    final isSelected = preset == eqState.preset;
                     return Padding(
                       padding: const EdgeInsets.only(right: 8.0),
-                      child: ChoiceChip(
-                        label: Text(p),
+                      child: KtuberChoicePill(
+                        label: preset,
                         selected: isSelected,
-                        selectedColor: colors.onSurface,
-                        showCheckmark: false,
-                        shape: const StadiumBorder(),
-                        side: BorderSide.none,
-                        backgroundColor: colors.surfaceContainer,
-                        labelStyle: TextStyle(
-                          color: isSelected
-                              ? colors.surface
-                              : colors.onSurface,
-                          fontWeight: isSelected
-                              ? FontWeight.bold
-                              : FontWeight.normal,
-                        ),
+                        enabled: eqState.isEnabled,
                         onSelected: eqState.isEnabled
-                            ? (_) => ref
+                            ? () => ref
                                   .read(equalizerProvider.notifier)
-                                  .setPreset(p)
+                                  .setPreset(preset)
                             : null,
                       ),
                     );
                   }).toList(),
                 ),
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 16),
 
-              // 5 EQ Frequency Sliders
-              Container(
+              KtuberGroupedCard(
+                margin: EdgeInsets.zero,
                 padding: const EdgeInsets.symmetric(vertical: 16),
-                decoration: BoxDecoration(
-                  color: colors.surfaceContainerHighest,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: Column(
-                  children: [
-                    for (
-                      int index = 0;
-                      index < _bandFrequencies.length;
-                      index++
-                    )
-                      _Band(
-                        frequency: _bandFrequencies[index],
-                        gain: eqState.bandGains[index],
-                        onChanged: eqState.isEnabled
-                            ? (value) => ref
-                                  .read(equalizerProvider.notifier)
-                                  .setGain(index, value)
-                            : null,
-                      ),
-                  ],
-                ),
+                showDividers: false,
+                children: [
+                  for (
+                    int index = 0;
+                    index < _bandFrequencies.length;
+                    index++
+                  )
+                    _Band(
+                      frequency: _bandFrequencies[index],
+                      gain: eqState.bandGains[index],
+                      onChanged: eqState.isEnabled
+                          ? (value) => ref
+                                .read(equalizerProvider.notifier)
+                                .setGain(index, value)
+                          : null,
+                    ),
+                ],
               ),
               const SizedBox(height: 16),
-              Material(
-                color: colors.surfaceContainerHighest,
-                borderRadius: const BorderRadius.all(Radius.circular(16)),
-                child: Column(
-                  children: [
-                    strength('Tăng âm trầm (Bass Boost)', eqState.bassBoost, eqState.bassSupported, eq.setBassBoost),
-                    const Divider(height: 1),
-                    strength('Âm thanh vòm 3D (Virtualizer)', eqState.virtualizer, eqState.virtualizerSupported, eq.setVirtualizer),
-                    if (eqState.error != null)
-                      ListTile(title: Text('Không thể áp dụng: ${eqState.error}')),
-                  ],
-                ),
+              KtuberGroupedCard(
+                margin: EdgeInsets.zero,
+                dividerIndent: 16,
+                children: [
+                  strength(
+                    'Tăng âm trầm (Bass Boost)',
+                    eqState.bassBoost,
+                    eqState.bassSupported,
+                    eq.setBassBoost,
+                  ),
+                  strength(
+                    'Âm thanh vòm 3D (Virtualizer)',
+                    eqState.virtualizer,
+                    eqState.virtualizerSupported,
+                    eq.setVirtualizer,
+                  ),
+                  ListTile(
+                    enabled: eqState.loudnessSupported,
+                    title: const Text('Tăng âm lượng (Loudness +10 dB)'),
+                    trailing: Text(
+                      '+${(eqState.loudnessBoost * 10).toStringAsFixed(0)} dB',
+                    ),
+                    subtitle: eqState.loudnessSupported
+                        ? Padding(
+                            padding: const EdgeInsets.only(top: 8),
+                            child: Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                for (final (value, label) in const [
+                                  (0.0, 'Tắt'),
+                                  (0.3, '+3 dB'),
+                                  (0.6, '+6 dB'),
+                                  (1.0, '+10 dB'),
+                                ])
+                                  KtuberChoicePill(
+                                    label: label,
+                                    selected:
+                                        (eqState.loudnessBoost - value).abs() <
+                                        0.08,
+                                    enabled: eqState.isEnabled,
+                                    onSelected: eqState.isEnabled
+                                        ? () => eq.setLoudnessBoost(value)
+                                        : null,
+                                  ),
+                              ],
+                            ),
+                          )
+                        : const Text('Thiết bị không hỗ trợ hiệu ứng này'),
+                  ),
+                  CheckboxListTile(
+                    title: const Text('Bỏ qua khoảng lặng (Skip Silence)'),
+                    subtitle: const Text(
+                      'Tự động rút ngắn đoạn im lặng khi nghe podcast hoặc bài giảng',
+                    ),
+                    value: ref.watch(
+                      settingsProvider.select((s) => s.skipSilence),
+                    ),
+                    onChanged: (enabled) => ref
+                        .read(settingsProvider.notifier)
+                        .setSkipSilence(enabled == true),
+                  ),
+                  if (eqState.error != null)
+                    ListTile(
+                      title: Text(
+                        'Không thể áp dụng: ${eqState.error}',
+                        style: TextStyle(color: p.danger),
+                      ),
+                    ),
+                ],
               ),
             ],
           ),
@@ -163,9 +209,8 @@ class _Band extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     final label = '${gain > 0 ? '+' : ''}${gain.toStringAsFixed(1)} dB';
-    // Keep the frequency, dB value and native slider actions together.
-    // The value is already announced by semanticFormatterCallback.
     return MergeSemantics(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -199,7 +244,7 @@ class _Band extends StatelessWidget {
             value: gain,
             min: -10,
             max: 10,
-            activeColor: const Color(0xffff0033),
+            activeColor: p.actionBg,
             semanticFormatterCallback: (value) =>
                 '${value.toStringAsFixed(1)} dB',
             onChanged: onChanged,

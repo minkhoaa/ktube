@@ -1,9 +1,12 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/navigation/network_recovery.dart';
 import '../../../core/innertube/innertube_client.dart';
 import '../../../core/innertube/models/subscribed_channel.dart';
 import '../../../core/innertube/models/video_item.dart';
 import '../../../core/storage/local_subscriptions_store.dart';
 import '../../player/providers/player_provider.dart';
+import '../../settings/providers/settings_provider.dart';
 import '../../../core/innertube/models/paged_result.dart';
 import '../../history/providers/history_provider.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -11,7 +14,7 @@ import '../../auth/providers/auth_provider.dart';
 final _age = RegExp(
   r'(\d+)\s+(giây|phút|giờ|ngày|tuần|tháng|năm|seconds?|minutes?|hours?|days?|weeks?|months?|years?)\s+(?:trước|ago)',
 );
-int _ageSeconds(VideoItem v) {
+int _parsePublishedAgeSeconds(VideoItem v) {
   final text = v.publishedTime?.trim().toLowerCase() ?? '';
   if (v.isLive || text == 'vừa xong' || text == 'just now') return 0;
   if (text == 'hôm nay' || text == 'today') return 1;
@@ -37,7 +40,7 @@ bool isToday(VideoItem v) {
   final now = DateTime.now();
   return date != null
       ? date.year == now.year && date.month == now.month && date.day == now.day
-      : _ageSeconds(v) < 86400;
+      : _parsePublishedAgeSeconds(v) < 86400;
 }
 
 bool isShortVideo(VideoItem video) {
@@ -57,6 +60,7 @@ class SubscriptionSyncException implements Exception {
 class SubscriptionsState {
   final List<SubscribedChannel> channels;
   final List<VideoItem> feedVideos;
+  final Set<String> watchedIds;
   final bool isLoading;
   final bool isAuthenticated;
   final String? errorMessage;
@@ -66,6 +70,7 @@ class SubscriptionsState {
   const SubscriptionsState({
     this.channels = const [],
     this.feedVideos = const [],
+    this.watchedIds = const {},
     this.isLoading = false,
     this.isAuthenticated = false,
     this.errorMessage,
@@ -75,11 +80,16 @@ class SubscriptionsState {
 
   SubscriptionsState update({
     List<VideoItem>? videos,
+    List<SubscribedChannel>? updatedChannels,
+    Set<String>? watchedIds,
+    bool? loading,
     bool more = false,
     String? error,
   }) => SubscriptionsState(
-    channels: channels,
+    channels: updatedChannels ?? channels,
     feedVideos: videos ?? feedVideos,
+    watchedIds: watchedIds ?? this.watchedIds,
+    isLoading: loading ?? isLoading,
     isAuthenticated: isAuthenticated,
     continuationToken: continuationToken,
     isLoadingMore: more,
@@ -87,13 +97,14 @@ class SubscriptionsState {
   );
 }
 
-/// Lightweight local-only subscribed channel IDs notifier.
-/// Reads exclusively from [LocalSubscriptionsStore] so watching it from
-/// VideoPlayerView or ChannelScreen NEVER triggers [InnertubeClient.getHomeFeed].
 class LocalSubscribedIdsNotifier extends StateNotifier<Set<String>> {
   final LocalSubscriptionsStore _store;
   final InnertubeClient _client;
   final Set<String> _explicitlyUnsubscribed = <String>{};
+  final Set<String> _remoteSubscribedIds = <String>{};
+  List<SubscribedChannel> _remoteChannels = const [];
+  int _remoteSyncGen = 0;
+  late final Future<void> ready;
 
   final void Function()? onChanged;
   LocalSubscribedIdsNotifier({
@@ -103,10 +114,17 @@ class LocalSubscribedIdsNotifier extends StateNotifier<Set<String>> {
   }) : _store = store,
        _client = client,
        super(const {}) {
-    _loadLocal();
+    ready = _loadLocalSubscriptions();
   }
 
-  Future<void> _loadLocal() async {
+  List<SubscribedChannel> get remoteChannels => _remoteChannels;
+
+  void invalidateRemoteChannels() {
+    _remoteSyncGen++;
+    _remoteChannels = const [];
+  }
+
+  Future<void> _loadLocalSubscriptions() async {
     try {
       final localChannels = await _store.getSubscriptions();
       if (!mounted) return;
@@ -117,8 +135,44 @@ class LocalSubscribedIdsNotifier extends StateNotifier<Set<String>> {
       if (merged.length != state.length) {
         state = merged;
       }
+    } catch (_) {}
+  }
+
+  Future<void> syncFromYouTube() async {
+    if (!_client.isAuthenticated) return;
+    final gen = ++_remoteSyncGen;
+    await ready;
+    if (!mounted || gen != _remoteSyncGen || !_client.isAuthenticated) return;
+    try {
+      final channels = await _client.fetchAllSubscribedChannels();
+      if (!mounted || gen != _remoteSyncGen || !_client.isAuthenticated) return;
+      _remoteChannels = List.unmodifiable(channels);
+      final remoteIds = channels
+          .map((c) => c.channelId)
+          .where((id) => id.isNotEmpty && !_explicitlyUnsubscribed.contains(id))
+          .toSet();
+      _remoteSubscribedIds
+        ..clear()
+        ..addAll(remoteIds);
+      syncKnownSubscribedIds(remoteIds);
     } catch (_) {
-      // Keep current state when local storage is unavailable.
+      if (mounted && gen == _remoteSyncGen) rethrow;
+    }
+  }
+
+  Future<void> clearRemoteSubscriptions() async {
+    _remoteSyncGen++;
+    _remoteSubscribedIds.clear();
+    _remoteChannels = const [];
+    _explicitlyUnsubscribed.clear();
+    await ready;
+    if (!mounted) return;
+    try {
+      final localChannels = await _store.getSubscriptions();
+      if (!mounted) return;
+      state = localChannels.map((c) => c.channelId).toSet();
+    } catch (_) {
+      if (mounted) state = const {};
     }
   }
 
@@ -146,7 +200,6 @@ class LocalSubscribedIdsNotifier extends StateNotifier<Set<String>> {
       }
     } else {
       _explicitlyUnsubscribed.add(channelId);
-      // A remote hint can be true before this ID is present locally.
       state = Set<String>.from(state)..remove(channelId);
     }
   }
@@ -181,17 +234,23 @@ class LocalSubscribedIdsNotifier extends StateNotifier<Set<String>> {
   }
 }
 
-// Subscribing from Watch must not instantiate the full feed.
 final _subscriptionRevision = StateProvider<int>((_) => 0);
 
 final localSubscribedIdsProvider =
     StateNotifierProvider<LocalSubscribedIdsNotifier, Set<String>>((ref) {
-      ref.watch(authProvider.select((auth) => auth.isLoggedIn));
-      return LocalSubscribedIdsNotifier(
+      ref.watch(
+        authProvider.select((auth) => (auth.isLoggedIn, auth.sessionRevision)),
+      );
+      final notifier = LocalSubscribedIdsNotifier(
         store: ref.watch(localSubscriptionsStoreProvider),
         client: ref.watch(innertubeClientProvider),
         onChanged: () => ref.read(_subscriptionRevision.notifier).state++,
       );
+      ref.listen(
+        settingsProvider.select((s) => s.contentCountry),
+        (_, _) => notifier.invalidateRemoteChannels(),
+      );
+      return notifier;
     });
 
 class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
@@ -202,7 +261,9 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
   final Set<String> Function()? _watched;
   int _generation = 0;
 
+  final RecoverySlot? recovery;
   SubscriptionsNotifier({
+    this.recovery,
     required InnertubeClient client,
     required LocalSubscriptionsStore store,
     LocalSubscribedIdsNotifier? ids,
@@ -222,17 +283,48 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
     super.dispose();
   }
 
-  void _publish(
+  void refreshWatched() {
+    final watched = _watched?.call() ?? const <String>{};
+    if (setEquals(watched, state.watchedIds)) return;
+    state = state.update(
+      watchedIds: Set.unmodifiable(watched),
+      updatedChannels: _annotateChannelsWithUnreadStatus(
+        state.channels,
+        state.feedVideos,
+        watched,
+      ),
+      more: state.isLoadingMore,
+      error: state.errorMessage,
+    );
+  }
+
+  List<SubscribedChannel> _annotateChannelsWithUnreadStatus(
+    Iterable<SubscribedChannel> channels,
+    List<VideoItem> videos,
+    Set<String> watched,
+  ) {
+    final fresh = videos
+        .where((v) => isToday(v) && !watched.contains(v.id))
+        .map((v) => v.channelId)
+        .toSet();
+    return [
+      for (final channel in channels)
+        SubscribedChannel(
+          channelId: channel.channelId,
+          title: channel.title,
+          avatarUrl: channel.avatarUrl,
+          hasNewVideos: fresh.contains(channel.channelId),
+        ),
+    ];
+  }
+
+  void _publishSubscriptionsState(
     Iterable<SubscribedChannel> channels,
     List<VideoItem> videos,
     String? token, {
     String? error,
   }) {
     final watched = _watched?.call() ?? const <String>{};
-    final fresh = videos
-        .where((v) => isToday(v) && !watched.contains(v.id))
-        .map((v) => v.channelId)
-        .toSet();
     final byId = <String, SubscribedChannel>{
       if (_client.isAuthenticated)
         for (final v in videos)
@@ -246,15 +338,8 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
     }..removeWhere((id, _) => _ids._explicitlyUnsubscribed.contains(id));
     state = SubscriptionsState(
       isAuthenticated: _client.isAuthenticated,
-      channels: [
-        for (final channel in byId.values)
-          SubscribedChannel(
-            channelId: channel.channelId,
-            title: channel.title,
-            avatarUrl: channel.avatarUrl,
-            hasNewVideos: fresh.contains(channel.channelId),
-          ),
-      ],
+      watchedIds: Set.unmodifiable(watched),
+      channels: _annotateChannelsWithUnreadStatus(byId.values, videos, watched),
       feedVideos: videos
           .where((v) => !_ids._explicitlyUnsubscribed.contains(v.channelId))
           .toList(),
@@ -266,6 +351,7 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
 
   Future<void> loadSubscriptions() async {
     final gen = ++_generation;
+    final attempt = recovery?.begin();
     state = SubscriptionsState(
       isLoading: true,
       isAuthenticated: _client.isAuthenticated,
@@ -286,13 +372,31 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
           ? await _client.getSubscriptionsFeedPage()
           : null;
       if (!mounted || gen != _generation) return;
+      if (_client.isAuthenticated) {
+        var allRemoteChannels = _ids.remoteChannels;
+        if (allRemoteChannels.isEmpty) {
+          try {
+            allRemoteChannels = await _client.fetchAllSubscribedChannels();
+          } catch (_) {
+            allRemoteChannels = const [];
+          }
+          if (!mounted || gen != _generation) return;
+        }
+        if (allRemoteChannels.isNotEmpty) {
+          channels.insertAll(0, allRemoteChannels);
+        }
+      }
       if (remote != null) channels.insertAll(0, remote.channels);
       if (remote != null && (remote.items.isNotEmpty || local.isEmpty)) {
-        _publish(channels, remote.items, remote.continuationToken);
+        _publishSubscriptionsState(
+          channels,
+          remote.items,
+          remote.continuationToken,
+        );
         return;
       }
       final videos = <VideoItem>[];
-      String? error;
+      Object? failure;
       final seen = <String>{};
       for (var i = 0; i < local.length; i += 4) {
         await Future.wait(
@@ -311,18 +415,35 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
                 }
               }
             } catch (e) {
-              error = e.toString();
+              if (failure == null || !isTransportFailure(e)) failure = e;
             }
           }),
         );
         if (!mounted || gen != _generation) return;
       }
-      final ages = {for (final v in videos) v.id: _ageSeconds(v)};
+      final ages = {for (final v in videos) v.id: _parsePublishedAgeSeconds(v)};
       videos.sort((a, b) => ages[a.id]!.compareTo(ages[b.id]!));
-      _publish(channels, videos, remote?.continuationToken, error: error);
+      if (failure != null) {
+        attempt?.failed(
+          failure!,
+          loadSubscriptions,
+          when: () => mounted && gen == _generation,
+        );
+      }
+      _publishSubscriptionsState(
+        channels,
+        videos,
+        remote?.continuationToken,
+        error: failure?.toString(),
+      );
     } catch (e) {
       if (mounted && gen == _generation) {
-        _publish(channels, [], null, error: e.toString());
+        attempt?.failed(
+          e,
+          loadSubscriptions,
+          when: () => mounted && gen == _generation,
+        );
+        _publishSubscriptionsState(channels, [], null, error: e.toString());
       }
     }
   }
@@ -331,6 +452,7 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
     final token = state.continuationToken;
     if (token == null || state.isLoadingMore || state.isLoading) return;
     final gen = _generation;
+    final attempt = recovery?.begin();
     state = state.update(more: true);
     try {
       final next = await _client.getSubscriptionsFeedPage(continuation: token);
@@ -339,13 +461,19 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
         items: state.feedVideos,
         continuationToken: token,
       ).append(next, (v) => v.id);
-      _publish(
+      _publishSubscriptionsState(
         [...state.channels, ...next.channels],
         merged.items,
         merged.continuationToken,
       );
     } catch (e) {
       if (mounted && gen == _generation) {
+        attempt?.failed(
+          e,
+          loadMore,
+          when: () =>
+              mounted && gen == _generation && state.continuationToken == token,
+        );
         state = state.update(error: e.toString());
       }
     }
@@ -387,8 +515,11 @@ class SubscriptionsNotifier extends StateNotifier<SubscriptionsState> {
 
 final subscriptionsProvider =
     StateNotifierProvider<SubscriptionsNotifier, SubscriptionsState>((ref) {
-      ref.watch(authProvider.select((auth) => auth.isLoggedIn));
+      ref.watch(
+        authProvider.select((auth) => (auth.isLoggedIn, auth.sessionRevision)),
+      );
       final notifier = SubscriptionsNotifier(
+        recovery: RecoverySlot(ref),
         client: ref.watch(innertubeClientProvider),
         store: ref.watch(localSubscriptionsStoreProvider),
         ids: ref.watch(localSubscribedIdsProvider.notifier),
@@ -397,6 +528,14 @@ final subscriptionsProvider =
             .items
             .map((item) => item.video.id)
             .toSet(),
+      );
+      ref.listen(
+        historyProvider.select((history) => history.items),
+        (_, _) => notifier.refreshWatched(),
+      );
+      ref.listen(
+        requestCountryProvider,
+        (_, _) => notifier.loadSubscriptions(),
       );
       ref.listen(_subscriptionRevision, (_, _) => notifier.loadSubscriptions());
       return notifier;

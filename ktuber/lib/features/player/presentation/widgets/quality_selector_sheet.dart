@@ -5,12 +5,22 @@ import 'player_more_options_sheet.dart';
 class QualitySelectorSheet extends StatelessWidget {
   final List<String> availableQualities;
   final String? selectedQuality;
+  final int activeVideoHeight;
+
+  static String qualityLabel(
+    String quality,
+    int height, {
+    required bool selected,
+  }) => quality == 'Auto' && selected && height > 0
+      ? 'Tự động (${height}p)'
+      : quality;
   final ValueChanged<String> onQualitySelected;
 
   const QualitySelectorSheet({
     super.key,
     required this.availableQualities,
     this.selectedQuality,
+    this.activeVideoHeight = 0,
     required this.onQualitySelected,
   });
 
@@ -23,7 +33,11 @@ class QualitySelectorSheet extends StatelessWidget {
           const PlayerOption(label: 'Không có chất lượng khác'),
         for (final quality in availableQualities)
           PlayerOption(
-            label: quality,
+            label: qualityLabel(
+              quality,
+              activeVideoHeight,
+              selected: quality == selectedQuality,
+            ),
             badge: PlayerOption.qualityBadge(quality),
             selected: quality == selectedQuality,
             onTap: () {

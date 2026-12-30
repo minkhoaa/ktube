@@ -42,7 +42,6 @@ void main() {
     expect(find.text('Video'), findsOneWidget);
     expect(find.text('Giới thiệu'), findsOneWidget);
 
-    // Switch to Video tab
     await tester.tap(find.text('Video'));
     await tester.pumpAndSettle();
     expect(find.text('Video Kenh 1'), findsOneWidget);

@@ -1,7 +1,20 @@
+import 'dart:ui';
+
 import 'package:flutter/material.dart';
 import '../../../../core/innertube/models/audio_track.dart';
+import '../../../../core/theme/ktuber_icons.dart';
+import '../../../../core/theme/ktuber_surfaces.dart';
+import '../../../../core/theme/yt_theme.dart';
 
-/// Shared frame: even the header can scroll away on short landscape surfaces.
+String formatPlayerTime(Duration time, {bool padMinutes = false}) {
+  final seconds = (time.inSeconds % 60).toString().padLeft(2, '0');
+  final minutes = (time.inMinutes % 60).toString();
+  if (time.inHours > 0) {
+    return '${time.inHours}:${minutes.padLeft(2, '0')}:$seconds';
+  }
+  return '${padMinutes ? minutes.padLeft(2, '0') : minutes}:$seconds';
+}
+
 class PlayerSheet extends StatelessWidget {
   const PlayerSheet({
     super.key,
@@ -16,80 +29,94 @@ class PlayerSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: const Color(0xff212121),
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+    final p = context.palette;
+    final disableAnim = MediaQuery.disableAnimationsOf(context);
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final material = Material(
+      color: disableAnim ? p.surface : p.sheet,
+      shape: const RoundedRectangleBorder(borderRadius: YtTheme.sheetRadius),
       clipBehavior: Clip.antiAlias,
-      child: SafeArea(
-        top: false,
-        child: ListView(
-          shrinkWrap: true,
-          padding: const EdgeInsets.only(bottom: 8),
-          children: [
-            Center(
-              child: Container(
-                width: 36,
-                height: 4,
-                margin: const EdgeInsets.only(top: 10, bottom: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xff555555),
-                  borderRadius: BorderRadius.circular(2),
+      child: CustomPaint(
+        foregroundPainter: KtuberSpecularRimPainter(
+          borderRadius: YtTheme.sheetRadius,
+          highlightColor: isLight ? p.borderSubtle : p.glassSpecular,
+          strokeWidth: 0.9,
+        ),
+        child: SafeArea(
+          top: false,
+          child: ListView(
+            shrinkWrap: true,
+            padding: const EdgeInsets.only(bottom: 8),
+            children: [
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(top: 10, bottom: 2),
+                  decoration: BoxDecoration(
+                    color: p.dragHandle,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsetsDirectional.only(start: 16, end: 4),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Semantics(
-                      header: true,
-                      child: Text(
-                        title,
-                        style: const TextStyle(
-                          color: Color(0xfff1f1f1),
-                          fontSize: 16,
-                          fontWeight: FontWeight.bold,
+              Padding(
+                padding: const EdgeInsetsDirectional.only(start: 20, end: 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: Text(
+                          title,
+                          style: TextStyle(
+                            color: p.inkPrimary,
+                            fontSize: 18,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.25,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                  IconButton(
-                    tooltip: 'Đóng',
-                    onPressed: () => Navigator.maybePop(context),
-                    icon: const Icon(
-                      Icons.close,
-                      size: 22,
-                      color: Color(0xfff1f1f1),
+                    IconButton(
+                      tooltip: 'Đóng',
+                      onPressed: () => Navigator.maybePop(context),
+                      icon: Icon(
+                        KtuberIcons.close,
+                        size: 20,
+                        color: p.inkPrimary,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (subtitle != null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                child: Text(
-                  subtitle!,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Color(0xffaaaaaa),
-                    fontSize: 13,
-                  ),
+                  ],
                 ),
               ),
-            const Divider(height: 1, thickness: 1, color: Color(0x14ffffff)),
-            ...children,
-          ],
+              if (subtitle != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+                  child: Text(
+                    subtitle!,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.inkSecondary, fontSize: 13),
+                  ),
+                ),
+              Divider(height: 1, thickness: 0.5, color: p.hairline),
+              ...children,
+            ],
+          ),
         ),
+      ),
+    );
+    if (disableAnim) return material;
+    return ClipRRect(
+      borderRadius: YtTheme.sheetRadius,
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+        child: material,
       ),
     );
   }
 }
 
-/// A selection has a reserved leading check column; actions use that space
-/// for an icon instead. 48dp is a minimum, not a clipping height.
 class PlayerOption extends StatelessWidget {
   const PlayerOption({
     super.key,
@@ -126,8 +153,7 @@ class PlayerOption extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const primary = Color(0xfff1f1f1);
-    const secondary = Color(0xffaaaaaa);
+    final p = context.palette;
     final hasDetail = detail?.isNotEmpty == true;
     return Semantics(
       selected: selected,
@@ -145,9 +171,9 @@ class PlayerOption extends StatelessWidget {
                   SizedBox(
                     width: 22,
                     child: Icon(
-                      selected == true ? Icons.check_rounded : icon,
-                      size: 22,
-                      color: primary,
+                      selected == true ? KtuberIcons.check : icon,
+                      size: 20,
+                      color: selected == true ? p.navActiveIcon : p.inkPrimary,
                     ),
                   ),
                 Expanded(
@@ -158,7 +184,7 @@ class PlayerOption extends StatelessWidget {
                       Text(
                         label,
                         style: TextStyle(
-                          color: onTap == null ? secondary : primary,
+                          color: onTap == null ? p.inkSecondary : p.inkPrimary,
                           fontWeight: selected == true
                               ? FontWeight.w600
                               : FontWeight.w500,
@@ -170,11 +196,11 @@ class PlayerOption extends StatelessWidget {
                       if (hasDetail)
                         Text(
                           detail!,
-                          style: const TextStyle(
-                            color: secondary,
+                          style: TextStyle(
+                            color: p.inkSecondary,
                             fontSize: 12,
                             height: 1.25,
-                            fontFeatures: [FontFeature.tabularFigures()],
+                            fontFeatures: const [FontFeature.tabularFigures()],
                           ),
                         ),
                     ],
@@ -183,8 +209,8 @@ class PlayerOption extends StatelessWidget {
                 if (badge != null)
                   DecoratedBox(
                     decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(4),
-                      color: const Color(0xff3a3a3a),
+                      borderRadius: BorderRadius.circular(6),
+                      color: p.surfaceTonal,
                     ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
@@ -193,19 +219,19 @@ class PlayerOption extends StatelessWidget {
                       ),
                       child: Text(
                         badge!,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 11,
-                          color: primary,
+                          color: p.inkPrimary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
                   ),
                 if (showArrow)
-                  const Icon(
-                    Icons.chevron_right_rounded,
-                    size: 20,
-                    color: secondary,
+                  Icon(
+                    KtuberIcons.chevronRight,
+                    size: 18,
+                    color: p.inkSecondary,
                   ),
               ],
             ),
@@ -221,6 +247,9 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
   final AudioTrack? currentAudioTrack;
   final double currentSpeed;
   final bool isLooping;
+  final bool skipSilence;
+  final bool isLive;
+  final VoidCallback? onSeekToLiveEdge;
   final String? sleepTimerRemainingText;
   final VoidCallback? onSelectQuality;
   final VoidCallback? onSelectAudioTrack;
@@ -229,8 +258,15 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
   final bool audioOnly;
   final VoidCallback? onSelectCaptions;
   final String captionLabel;
+  final VoidCallback? onTranscript;
+  final Duration? abLoopStart;
+  final Duration? abLoopEnd;
+  final VoidCallback? onSetAbStart;
+  final VoidCallback? onSetAbEnd;
+  final VoidCallback? onClearAb;
   final ValueChanged<double> onSelectSpeed;
   final ValueChanged<bool> onToggleLoop;
+  final ValueChanged<bool>? onToggleSkipSilence;
   final VoidCallback onSetSleepTimer;
   final VoidCallback? onShowTelemetry;
   final String? telemetrySummary;
@@ -241,6 +277,9 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
     this.currentAudioTrack,
     required this.currentSpeed,
     required this.isLooping,
+    this.skipSilence = false,
+    this.isLive = false,
+    this.onSeekToLiveEdge,
     this.sleepTimerRemainingText,
     required this.onSelectQuality,
     required this.onSelectAudioTrack,
@@ -249,73 +288,122 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
     this.onAudioOnly,
     this.audioOnly = false,
     this.captionLabel = 'Tắt',
+    this.onTranscript,
+    this.abLoopStart,
+    this.abLoopEnd,
+    this.onSetAbStart,
+    this.onSetAbEnd,
+    this.onClearAb,
     required this.onSelectSpeed,
     required this.onToggleLoop,
+    this.onToggleSkipSilence,
     required this.onSetSleepTimer,
     this.onShowTelemetry,
     this.telemetrySummary,
   });
 
-  void _showSpeedPicker(BuildContext context) {
+  static void showSpeedPickerSheet(
+    BuildContext context, {
+    required double currentSpeed,
+    required ValueChanged<double> onSelectSpeed,
+  }) {
     var value = currentSpeed.clamp(0.25, 4.0);
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => PlayerSheet(
-          title: 'Tốc độ phát · ${value.toStringAsFixed(2)}x',
-          children: [
-            Slider(
-              min: 0.25,
-              max: 4,
-              divisions: 75,
-              value: value,
-              label: '${value.toStringAsFixed(2)}x',
-              onChanged: (v) => update(() => value = (v * 20).round() / 20),
-              onChangeEnd: (_) => onSelectSpeed(value),
-            ),
-            Wrap(
-              alignment: WrapAlignment.center,
-              spacing: 6,
-              children: [
-                for (final speed in const [
-                  0.25,
-                  0.5,
-                  0.75,
-                  1.0,
-                  1.25,
-                  1.5,
-                  1.75,
-                  2.0,
-                  2.5,
-                  3.0,
-                  3.5,
-                  4.0,
-                ])
-                  ChoiceChip(
-                    label: Text(speed == 1.0 ? 'Chuẩn' : '${speed}x'),
-                    selected: value == speed,
-                    onSelected: (_) {
-                      onSelectSpeed(speed);
-                      Navigator.pop(ctx);
-                    },
-                  ),
-              ],
-            ),
-          ],
-        ),
+        builder: (ctx, update) {
+          final p = ctx.palette;
+          final brightness = Theme.of(ctx).brightness;
+          return PlayerSheet(
+            title: 'Tốc độ phát · ${value.toStringAsFixed(2)}x',
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Slider(
+                  min: 0.25,
+                  max: 4,
+                  divisions: 75,
+                  value: value,
+                  label: '${value.toStringAsFixed(2)}x',
+                  onChanged: (v) => update(() => value = (v * 20).round() / 20),
+                  onChangeEnd: (_) => onSelectSpeed(value),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                child: Wrap(
+                  alignment: WrapAlignment.center,
+                  spacing: 6,
+                  children: [
+                    for (final speed in const [
+                      0.25,
+                      0.5,
+                      0.75,
+                      1.0,
+                      1.25,
+                      1.5,
+                      1.75,
+                      2.0,
+                      2.5,
+                      3.0,
+                      3.5,
+                      4.0,
+                    ])
+                      ChoiceChip(
+                        showCheckmark: false,
+                        side: BorderSide.none,
+                        shape: const StadiumBorder(),
+                        selectedColor: p.selectBg,
+                        backgroundColor: p.chipBackground(brightness),
+                        labelStyle: TextStyle(
+                          color: value == speed ? p.selectFg : p.inkPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
+                        label: Text(speed == 1.0 ? 'Chuẩn' : '${speed}x'),
+                        selected: value == speed,
+                        onSelected: (_) {
+                          onSelectSpeed(speed);
+                          Navigator.pop(ctx);
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          );
+        },
       ),
+    );
+  }
+
+  void _showSpeedPicker(BuildContext context) {
+    showSpeedPickerSheet(
+      context,
+      currentSpeed: currentSpeed,
+      onSelectSpeed: onSelectSpeed,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final p = context.palette;
     return PlayerSheet(
       title: 'Tùy chọn trình phát',
       children: [
+        if (isLive && onSeekToLiveEdge != null)
+          PlayerOption(
+            icon: KtuberIcons.live,
+            label: 'Nhảy về trực tiếp',
+            detail: 'Đồng bộ với thời gian thực',
+            onTap: () {
+              Navigator.pop(context);
+              onSeekToLiveEdge!();
+            },
+          ),
         if (onSelectQuality != null)
           PlayerOption(
-            icon: Icons.tune_rounded,
+            icon: KtuberIcons.filter,
             label: 'Chất lượng',
             detail: currentQuality ?? 'Tự động',
             showArrow: true,
@@ -324,68 +412,106 @@ class PlayerMoreOptionsSheet extends StatelessWidget {
           ),
         if (onSelectAudioTrack != null)
           PlayerOption(
-            icon: Icons.audiotrack_rounded,
+            icon: KtuberIcons.audioTrack,
             label: 'Bản lồng tiếng / Âm thanh',
             detail: currentAudioTrack?.displayName ?? 'Mặc định',
             showArrow: true,
             onTap: onSelectAudioTrack,
           ),
         PlayerOption(
-          icon: Icons.closed_caption_rounded,
+          icon: KtuberIcons.captions,
           label: 'Phụ đề (CC)',
           detail: captionLabel,
           showArrow: onSelectCaptions != null,
           onTap: onSelectCaptions,
         ),
         PlayerOption(
-          icon: Icons.speed_rounded,
+          icon: KtuberIcons.speed,
           label: 'Tốc độ phát',
           detail: currentSpeed == 1.0 ? 'Chuẩn' : '${currentSpeed}x',
           showArrow: true,
           onTap: () => _showSpeedPicker(context),
         ),
         PlayerOption(
-          icon: Icons.bedtime_outlined,
+          icon: KtuberIcons.sleepTimer,
           label: 'Hẹn giờ tắt nhạc',
           detail: sleepTimerRemainingText,
           showArrow: true,
           onTap: onSetSleepTimer,
         ),
-        SwitchListTile(
-          secondary: const Icon(
-            Icons.repeat_rounded,
-            color: Color(0xfff1f1f1),
-            size: 22,
-          ),
-          title: const Text(
-            'Phát lặp lại video',
-            style: TextStyle(
-              color: Color(0xfff1f1f1),
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
+        if (!isLive)
+          SwitchListTile(
+            secondary: Icon(KtuberIcons.repeat, color: p.inkPrimary, size: 20),
+            title: Text(
+              'Phát lặp lại video',
+              style: TextStyle(
+                color: p.inkPrimary,
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+              ),
             ),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            value: isLooping,
+            onChanged: onToggleLoop,
           ),
-          contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-          value: isLooping,
-          activeTrackColor: const Color(0xffff0033),
-          onChanged: onToggleLoop,
-        ),
+        if (onTranscript != null)
+          PlayerOption(
+            icon: KtuberIcons.captions,
+            label: 'Bản chép lời',
+            showArrow: true,
+            onTap: onTranscript,
+          ),
+        if (!isLive && onSetAbStart != null)
+          ExpansionTile(
+            title: const Text('Lặp đoạn A–B'),
+            leading: Icon(KtuberIcons.repeat, color: p.inkPrimary, size: 20),
+            children: [
+              PlayerOption(
+                label: 'Đặt A',
+                detail: abLoopStart == null
+                    ? null
+                    : formatPlayerTime(abLoopStart!),
+                onTap: onSetAbStart,
+              ),
+              PlayerOption(
+                label: 'Đặt B',
+                detail: abLoopEnd == null
+                    ? (abLoopStart == null
+                          ? 'Đặt A trước'
+                          : 'Cách A ít nhất 1 giây')
+                    : formatPlayerTime(abLoopEnd!),
+                onTap: abLoopStart == null ? null : onSetAbEnd,
+              ),
+              PlayerOption(
+                label: 'Xóa đoạn lặp',
+                onTap: abLoopStart == null ? null : onClearAb,
+              ),
+            ],
+          ),
         if (onEqualizer != null)
           PlayerOption(
-            icon: Icons.equalizer_rounded,
+            icon: KtuberIcons.equalizer,
             label: 'Bộ cân bằng âm thanh',
             showArrow: true,
             onTap: onEqualizer,
           ),
         if (onAudioOnly != null)
           PlayerOption(
-            icon: Icons.headphones_rounded,
-            label: audioOnly ? 'Hiện video' : 'Chỉ phát âm thanh',
+            icon: KtuberIcons.headphones,
+            label: audioOnly ? 'Hiện video' : 'Chỉ âm thanh',
             onTap: () => onAudioOnly!(!audioOnly),
+          ),
+        if (!isLive && onToggleSkipSilence != null)
+          PlayerOption(
+            icon: KtuberIcons.waveform,
+            label: 'Bỏ qua khoảng lặng',
+            detail: skipSilence ? 'Đang bật' : 'Tắt',
+            badge: skipSilence ? 'Bật' : null,
+            onTap: () => onToggleSkipSilence!(!skipSilence),
           ),
         if (onShowTelemetry != null)
           PlayerOption(
-            icon: Icons.analytics_outlined,
+            icon: KtuberIcons.analytics,
             label: 'Thống kê tốc độ (TTFF)',
             detail: telemetrySummary ?? 'Xem TTFF, protocol & codec',
             showArrow: true,

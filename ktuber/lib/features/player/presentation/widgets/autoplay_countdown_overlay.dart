@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../../core/theme/yt_theme.dart';
 import '../../providers/player_provider.dart';
 
 class AutoplayCountdownOverlay extends ConsumerWidget {
@@ -11,8 +12,16 @@ class AutoplayCountdownOverlay extends ConsumerWidget {
     final countdown = ref.watch(autoplayCountdownProvider);
     if (countdown == null) return const SizedBox.shrink();
     final player = ref.read(playerProvider.notifier);
+    void ifCurrent(VoidCallback action) {
+      if (context.mounted &&
+          identical(ref.read(autoplayCountdownProvider), countdown)) {
+        action();
+      }
+    }
+
+    const dark = KtuberPalette.dark;
     return Material(
-      color: Colors.black87,
+      color: dark.canvas.withValues(alpha: 0.88),
       child: Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -21,7 +30,7 @@ class AutoplayCountdownOverlay extends ConsumerWidget {
             children: [
               Text(
                 'Tiếp theo sau ${countdown.secondsRemaining} giây',
-                style: const TextStyle(color: Colors.white70),
+                style: TextStyle(color: dark.inkSecondary),
               ),
               const SizedBox(height: 6),
               Text(
@@ -29,21 +38,29 @@ class AutoplayCountdownOverlay extends ConsumerWidget {
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: Colors.white,
+                style: TextStyle(
+                  color: dark.inkPrimary,
                   fontWeight: FontWeight.bold,
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 12),
               Wrap(
                 spacing: 12,
                 children: [
                   TextButton(
-                    onPressed: player.cancelAutoplay,
+                    style: TextButton.styleFrom(
+                      foregroundColor: dark.inkPrimary,
+                      backgroundColor: dark.surfaceTonal.withValues(alpha: 0.8),
+                    ),
+                    onPressed: () => ifCurrent(player.cancelAutoplay),
                     child: const Text('Hủy'),
                   ),
                   FilledButton(
-                    onPressed: player.playUpNext,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: dark.actionBg,
+                      foregroundColor: dark.actionFg,
+                    ),
+                    onPressed: () => ifCurrent(player.playUpNext),
                     child: const Text('Phát ngay'),
                   ),
                 ],

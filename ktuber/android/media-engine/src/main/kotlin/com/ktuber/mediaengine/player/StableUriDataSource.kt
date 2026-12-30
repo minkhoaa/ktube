@@ -9,21 +9,6 @@ import androidx.media3.datasource.TransferListener
 import com.ktuber.mediaengine.upstream.YouTubeUrlRewriter
 import java.io.IOException
 
-/**
- * Upstream [DataSource] decorator placed underneath Media3's [androidx.media3.datasource.cache.CacheDataSource].
- *
- * Why this exists:
- * `YouTubeRangeDataSource.getUri()` returns the rewritten chunk URL (`&range=...&rn=...&pot=...`
- * and an ephemeral `expire=` / IP-bound `ip=` parameter, or a 302 GGC redirect URL). Because that
- * URI differs from `requestDataSpec.uri`, `CacheDataSource.openNextSource()` persists it into
- * `SimpleCache`'s `exo_redir` metadata under the stable `cacheKey`. On every later playback (after
- * URL expiry or a Wi-Fi <-> 4G IP switch), `CacheDataSource.getRedirectedUriOrDefault()` would
- * overwrite the fresh manifest URL with the stale `exo_redir` URL, causing permanent HTTP 403s!
- *
- * Returning the caller's exact `requestDataSpec.uri` from [getUri] guarantees `CacheDataSource`
- * NEVER persists stale/expired/IP-bound YouTube URLs into `exo_redir`, while preserving 100%
- * byte-range cache hits across fresh manifest URLs.
- */
 @OptIn(UnstableApi::class)
 internal class StableUriDataSourceFactory(
     private val upstreamFactory: DataSource.Factory,

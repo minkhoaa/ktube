@@ -3,6 +3,41 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../navigation/deep_link_handler.dart';
 
+enum PlaybackOwner { none, watch, shorts }
+
+class PlaybackDecisionSnapshot {
+  final PlaybackOwner owner;
+  final int playGeneration;
+  final int lifecycleRevision;
+  final int settingsRevision;
+  final bool isInPipMode;
+  final bool userPauseIntent;
+
+  const PlaybackDecisionSnapshot({
+    required this.owner,
+    required this.playGeneration,
+    required this.lifecycleRevision,
+    required this.settingsRevision,
+    required this.isInPipMode,
+    required this.userPauseIntent,
+  });
+
+  bool matches({
+    required PlaybackOwner owner,
+    required int playGeneration,
+    required int lifecycleRevision,
+    required int settingsRevision,
+    required bool isInPipMode,
+    required bool userPauseIntent,
+  }) =>
+      this.owner == owner &&
+      this.playGeneration == playGeneration &&
+      this.lifecycleRevision == lifecycleRevision &&
+      this.settingsRevision == settingsRevision &&
+      this.isInPipMode == isInPipMode &&
+      this.userPauseIntent == userPauseIntent;
+}
+
 class PipController {
   final deepLinks = DeepLinkHandler();
   static const meteredNetworkTtl = Duration(seconds: 15);
@@ -18,10 +53,30 @@ class PipController {
   final StreamController<bool> _pipModeController =
       StreamController<bool>.broadcast();
   bool _isInPipMode = false;
+  void Function(String)? onAction;
   bool _disposed = false;
   bool? _meteredNetwork;
+  int? _meteredNetworkRevision;
   DateTime? _meteredNetworkAt;
-  Future<bool>? _meteredNetworkRequest;
+  Future<({bool metered, int revision})>? _meteredNetworkRequest;
+  int _lifecycleRevision = 0;
+  int _settingsRevision = 0;
+  int _connectivityRevision = 0;
+
+  int get lifecycleRevision => _lifecycleRevision;
+  int get settingsRevision => _settingsRevision;
+  int get connectivityRevision => _connectivityRevision;
+
+  int bumpLifecycleRevision() => ++_lifecycleRevision;
+  int bumpSettingsRevision() => ++_settingsRevision;
+  int bumpConnectivityRevision() {
+    _connectivityRevision++;
+    _meteredNetwork = null;
+    _meteredNetworkRevision = null;
+    _meteredNetworkAt = null;
+    _meteredNetworkRequest = null;
+    return _connectivityRevision;
+  }
 
   PipController({MethodChannel? channel, DateTime Function()? clock})
     : _channel = channel ?? _defaultChannel,
@@ -29,9 +84,7 @@ class PipController {
     try {
       _channel.setMethodCallHandler(_handleMethodCall);
       _activeHandlers[_channel.name] = this;
-    } catch (_) {
-      // Headless unit tests without ServicesBinding initialized.
-    }
+    } catch (_) {}
   }
 
   bool get isInPipMode => _isInPipMode;
@@ -40,6 +93,10 @@ class PipController {
   Future<dynamic> _handleMethodCall(MethodCall call) async {
     if (call.method == 'onDeepLink') {
       deepLinks.receive(call.arguments);
+      return true;
+    }
+    if (call.method == 'onPipAction' && call.arguments is String) {
+      if (!_disposed && _isInPipMode) onAction?.call(call.arguments as String);
       return true;
     }
     if (call.method == 'onPipModeChanged') {
@@ -64,9 +121,9 @@ class PipController {
         await _channel.invokeMethod<Object?>('getInitialDeepLink'),
       );
     } on MissingPluginException {
-      // No Android intent bridge on other platforms.
+      return;
     } on PlatformException {
-      // A failed initial intent must not prevent subsequent live links.
+      return;
     }
   }
 
@@ -80,11 +137,19 @@ class PipController {
     }
   }
 
-  Future<bool> _systemFlag(String method, [bool? enabled]) async {
+  Future<bool> _systemFlag(
+    String method, [
+    bool? enabled,
+    bool? detachedRecovery,
+  ]) async {
     try {
       return await _channel.invokeMethod<bool>(
-        method, enabled == null ? null : {'enabled': enabled},
-      ) ?? false;
+            method,
+            enabled == null
+                ? null
+                : {'enabled': enabled, 'detachedRecovery': ?detachedRecovery},
+          ) ??
+          false;
     } on MissingPluginException {
       return false;
     } on PlatformException {
@@ -92,7 +157,6 @@ class PipController {
     }
   }
 
-  /// Returns the last classification immediately and refreshes stale values.
   bool? get cachedMeteredNetwork {
     final cached = _meteredNetwork;
     if (cached != null &&
@@ -103,32 +167,67 @@ class PipController {
     return cached;
   }
 
-  Future<bool> isMeteredNetwork() {
+  ({bool metered, int revision})? get cachedMeteredNetworkSnapshot {
     final cached = cachedMeteredNetwork;
+    final rev = _meteredNetworkRevision;
+    if (cached == null || rev == null || rev != _connectivityRevision) {
+      return null;
+    }
+    return (metered: cached, revision: rev);
+  }
+
+  Future<bool> isMeteredNetwork() async =>
+      (await isMeteredNetworkWithRevision()).metered;
+
+  Future<({bool metered, int revision})> isMeteredNetworkWithRevision() {
+    final cached = cachedMeteredNetworkSnapshot;
     return cached == null ? _queryMeteredNetwork() : Future.value(cached);
   }
 
   void refreshMeteredNetwork() {
-    _meteredNetworkAt = null;
+    bumpConnectivityRevision();
     unawaited(_queryMeteredNetwork());
   }
 
-  Future<bool> _queryMeteredNetwork() {
-    if (_disposed) return Future.value(false);
-    return _meteredNetworkRequest ??= _systemFlag('isMeteredNetwork')
+  Future<({bool metered, int revision})> _queryMeteredNetwork() {
+    if (_disposed) {
+      return Future.value((metered: false, revision: _connectivityRevision));
+    }
+    final existing = _meteredNetworkRequest;
+    if (existing != null) return existing;
+    final requestRevision = _connectivityRevision;
+    late final Future<({bool metered, int revision})> request;
+    request = _systemFlag('isMeteredNetwork')
         .then((metered) {
+          if (_disposed || requestRevision != _connectivityRevision) {
+            return (metered: metered, revision: requestRevision);
+          }
+          if (_meteredNetwork != null && _meteredNetwork != metered) {
+            _connectivityRevision++;
+          }
+          final effectiveRevision = _connectivityRevision;
           _meteredNetwork = metered;
+          _meteredNetworkRevision = effectiveRevision;
           _meteredNetworkAt = _now();
-          return metered;
+          return (metered: metered, revision: effectiveRevision);
         })
-        .whenComplete(() => _meteredNetworkRequest = null);
+        .whenComplete(() {
+          if (identical(_meteredNetworkRequest, request)) {
+            _meteredNetworkRequest = null;
+          }
+        });
+    _meteredNetworkRequest = request;
+    return request;
   }
 
   Future<bool> hasExternalAudio() => _systemFlag('hasExternalAudio');
   Future<bool> inNativePip() => _systemFlag('isInPipMode');
-  Future<bool> setKeepScreenOn(bool enabled) => _systemFlag('setKeepScreenOn', enabled);
-  Future<bool> setBackgroundPlaybackEnabled(bool enabled) =>
-      _systemFlag('setBackgroundPlaybackEnabled', enabled);
+  Future<bool> setKeepScreenOn(bool enabled) =>
+      _systemFlag('setKeepScreenOn', enabled);
+  Future<bool> setBackgroundPlaybackEnabled(
+    bool enabled, {
+    bool detachedRecovery = false,
+  }) => _systemFlag('setBackgroundPlaybackEnabled', enabled, detachedRecovery);
 
   Future<bool> isPipSupported() async {
     try {
@@ -139,18 +238,15 @@ class PipController {
     }
   }
 
-  static (int, int) _clampAspectRatio(int aspectRatioWidth, int aspectRatioHeight) {
-    // Fallback cleanly to 16:9 whenever EITHER dimension is non-positive so a
-    // partial dimension like (0, 1080) or (1920, 0) never collapses to 16:1080
-    // or 1920:9 and clamps to an extreme portrait/ultrawide ratio.
+  static (int, int) _clampAspectRatio(
+    int aspectRatioWidth,
+    int aspectRatioHeight,
+  ) {
     if (aspectRatioWidth <= 0 || aspectRatioHeight <= 0) {
       return (16, 9);
     }
     var width = aspectRatioWidth;
     var height = aspectRatioHeight;
-    // Clamp to Android PictureInPictureParams valid aspect ratio bounds
-    // (~0.42 to ~2.39) to avoid IllegalArgumentException on ultra-wide or
-    // ultra-tall video dimensions.
     final ratio = width / height;
     if (ratio > 2.39) {
       width = 239;
@@ -174,10 +270,7 @@ class PipController {
 
       final bool? result = await _channel.invokeMethod<bool>(
         'enterPictureInPicture',
-        {
-          'width': width,
-          'height': height,
-        },
+        {'width': width, 'height': height},
       );
       return result ?? false;
     } catch (_) {
@@ -191,9 +284,17 @@ class PipController {
     int? height,
     int? aspectRatioWidth,
     int? aspectRatioHeight,
+    ({bool previous, bool playing, bool next})? actions,
   }) async {
     try {
-      final args = <String, dynamic>{'enabled': enabled};
+      final args = <String, dynamic>{
+        'enabled': enabled,
+        if (actions != null) ...{
+          'previous': actions.previous,
+          'playing': actions.playing,
+          'next': actions.next,
+        },
+      };
       final rawWidth = width ?? aspectRatioWidth;
       final rawHeight = height ?? aspectRatioHeight;
       if (rawWidth != null &&
@@ -249,3 +350,7 @@ final isInPipModeProvider = Provider<bool>((ref) {
   final asyncPip = ref.watch(_pipModeStreamProvider);
   return asyncPip.valueOrNull ?? controller.isInPipMode;
 });
+
+final playbackOwnerProvider = StateProvider<PlaybackOwner>(
+  (ref) => PlaybackOwner.none,
+);

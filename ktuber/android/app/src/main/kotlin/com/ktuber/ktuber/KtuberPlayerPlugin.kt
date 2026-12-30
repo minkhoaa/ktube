@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import androidx.annotation.OptIn
@@ -15,6 +16,8 @@ import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
 import com.ktuber.mediaengine.download.AdaptiveMediaMuxer
 import com.ktuber.mediaengine.extractor.EngineStreamFormat
+import com.ktuber.mediaengine.extractor.EngineStreamManifest
+import com.ktuber.mediaengine.extractor.InnerTubeException
 import com.ktuber.mediaengine.extractor.PlaybackRole
 import com.ktuber.mediaengine.player.ActivatePreparedShortRequest
 import com.ktuber.mediaengine.player.EngineEventListener
@@ -22,6 +25,8 @@ import com.ktuber.mediaengine.player.KtuberEngineHolder
 import com.ktuber.mediaengine.player.KtuberMedia3Engine
 import com.ktuber.mediaengine.player.PlayVideoRequest
 import com.ktuber.mediaengine.player.PrepareNextShortRequest
+import com.ktuber.mediaengine.player.WatchGesture
+import com.ktuber.mediaengine.player.WatchTouches
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
@@ -41,16 +46,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/**
- * Flutter Platform Channel bridge implementing the exact frozen contract in
- * `option_b_plus_contract.md`:
- * - MethodChannel: `"com.ktuber.ktuber/media_engine"`
- * - EventChannel:  `"com.ktuber.ktuber/media_engine_events"`
- *
- * Manages one Impeller/Android [TextureRegistry.SurfaceProducer] per slot (`"main"`, `"shorts"`)
- * with full background/PiP surface lifecycle re-attachment (`onSurfaceAvailable` / `onSurfaceCleanup`)
- * so returning from background or PiP NEVER produces a black screen or interrupts audio.
- */
 @OptIn(UnstableApi::class)
 class KtuberPlayerPlugin(
     var onMainPlaybackChanged: ((isPlaying: Boolean, width: Int, height: Int) -> Unit)? = null,
@@ -63,7 +58,8 @@ class KtuberPlayerPlugin(
     private class SlotSurfaceEntry(
         @Volatile var slot: String,
         val producer: TextureRegistry.SurfaceProducer,
-        var currentSurface: Surface? = null,
+        @Volatile var currentSurface: Surface? = null,
+        @Volatile var surfaceEpoch: Long = 0L,
         var width: Int = 0,
         var height: Int = 0,
     )
@@ -87,6 +83,80 @@ class KtuberPlayerPlugin(
     private val slotSurfaces = ConcurrentHashMap<String, SlotSurfaceEntry>()
     private val activePlayJobs = ConcurrentHashMap<String, Job>()
     private var activeStandbyPreparation: Pair<String, Job>? = null
+    private var watchForeground = false
+    private var watchEpoch = 0L
+    private var watchJob: Job? = null
+    private var alternateWatchJob: Job? = null
+    private var pendingAlternate: (() -> Unit)? = null
+    private val expireWatch = Runnable { discardWatchStandby() }
+    private val expireQuickReturn = Runnable { discardWatchStandby() }
+    private val touches = WatchTouches()
+    private var acceptedTap: Pair<String, WatchGesture>? = null
+
+    fun recordTouch(touch: WatchGesture) = touches.record(touch)
+
+    fun setWatchForeground(visible: Boolean) {
+        watchForeground = visible
+        if (!visible) {
+            touches.clear()
+            acceptedTap = null
+            engine?.watchPreloadController?.cancelActivePreloads()
+            discardWatchStandby()
+        }
+    }
+
+    private fun discardWatchStandby() {
+        val epoch = ++watchEpoch
+        mainHandler.removeCallbacks(expireWatch)
+        mainHandler.removeCallbacks(expireQuickReturn)
+        pendingAlternate = null
+        watchJob?.cancel()
+        watchJob = null
+        alternateWatchJob?.cancel()
+        alternateWatchJob = null
+        val currentEngine = engine ?: return
+        releaseSlotSurface(KtuberMedia3Engine.SLOT_WATCH_NEXT, currentEngine)
+        currentEngine.disposeSlot(KtuberMedia3Engine.SLOT_WATCH_NEXT)
+        val hasAlternate = slotSurfaces.containsKey(KtuberMedia3Engine.SLOT_WATCH_ALTERNATE) ||
+            currentEngine.getPlayerOrNull(KtuberMedia3Engine.SLOT_WATCH_ALTERNATE) != null
+        if (hasAlternate) {
+            currentEngine.pauseWatchStandbyImmediate()
+            mainHandler.post {
+                if (epoch != watchEpoch || engine !== currentEngine) return@post
+                releaseSlotSurface(KtuberMedia3Engine.SLOT_WATCH_ALTERNATE, currentEngine)
+                currentEngine.disposeSlot(KtuberMedia3Engine.SLOT_WATCH_ALTERNATE)
+            }
+        }
+    }
+
+    private fun discardWatchStandbyDeferred() {
+        val epoch = ++watchEpoch
+        mainHandler.removeCallbacks(expireWatch)
+        mainHandler.removeCallbacks(expireQuickReturn)
+        pendingAlternate = null
+        watchJob?.cancel()
+        watchJob = null
+        alternateWatchJob?.cancel()
+        alternateWatchJob = null
+        val currentEngine = engine ?: return
+        val hasStandby = listOf(
+            KtuberMedia3Engine.SLOT_WATCH_NEXT,
+            KtuberMedia3Engine.SLOT_WATCH_ALTERNATE,
+        ).any { slot -> slotSurfaces.containsKey(slot) || currentEngine.getPlayerOrNull(slot) != null }
+        if (!hasStandby) return
+        currentEngine.pauseWatchStandbyImmediate()
+        mainHandler.postDelayed({
+            if (epoch != watchEpoch || engine !== currentEngine) return@postDelayed
+            releaseSlotSurface(KtuberMedia3Engine.SLOT_WATCH_NEXT, currentEngine)
+            currentEngine.disposeSlot(KtuberMedia3Engine.SLOT_WATCH_NEXT)
+            mainHandler.post {
+                if (epoch != watchEpoch || engine !== currentEngine) return@post
+                releaseSlotSurface(KtuberMedia3Engine.SLOT_WATCH_ALTERNATE, currentEngine)
+                currentEngine.disposeSlot(KtuberMedia3Engine.SLOT_WATCH_ALTERNATE)
+            }
+        }, DEFERRED_STANDBY_TEARDOWN_MS)
+    }
+
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
 
     private val deferredPoTokenWarmupRunnable = Runnable {
@@ -104,6 +174,7 @@ class KtuberPlayerPlugin(
 
         val sharedEngine = KtuberEngineHolder.getOrCreate(context)
         engine = sharedEngine
+        sharedEngine.onFlutterAttached()
         sharedEngine.addListener(this)
 
         methodChannel = MethodChannel(binding.binaryMessenger, METHOD_CHANNEL).also {
@@ -117,14 +188,13 @@ class KtuberPlayerPlugin(
             it.setStreamHandler(this)
         }
 
-        // Defer WebView-backed PoToken warm-up ~1.2s after attach so it never contends with
-        // Flutter cold-start Frame 1 rendering.
         mainHandler.removeCallbacks(deferredPoTokenWarmupRunnable)
         mainHandler.postDelayed(deferredPoTokenWarmupRunnable, PO_TOKEN_WARMUP_DELAY_MS)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         isAttached = false
+        setWatchForeground(false)
         mainHandler.removeCallbacks(deferredPoTokenWarmupRunnable)
         methodChannel?.setMethodCallHandler(null)
         methodChannel = null
@@ -135,22 +205,23 @@ class KtuberPlayerPlugin(
         eventChannel = null
         eventSink = null
 
+        engine?.setQueueCommandsEnabled(false)
+        engine?.cancelSeekPreview()
         engine?.removeListener(this)
+        engine?.onFlutterDetached(KtuberMediaSessionService::hasActiveSession)
 
-        // Cancel in-flight playVideo coroutines, pause active Shorts, and release idle standby Shorts
-        // so zero surplus HW MediaCodec instances survive Activity detach.
-        // Never pause "main" so real Background Play continues seamlessly via KtuberMediaSessionService.
         activePlayJobs.values.forEach { it.cancel() }
         activePlayJobs.clear()
         activeStandbyPreparation = null
         engine?.pause(KtuberMedia3Engine.SLOT_SHORTS)
         engine?.releaseStandbyShorts()
 
-        // Detach Flutter surfaces and clear stale textureIds without halting background audio on "main".
         for ((slot, entry) in slotSurfaces) {
-            engine?.clearVideoSurface(slot, entry.currentSurface)
-            engine?.setSlotTextureId(slot, null)
+            val capturedSurface = entry.currentSurface
+            entry.surfaceEpoch++
             entry.currentSurface = null
+            engine?.clearVideoSurface(slot, capturedSurface)
+            engine?.setSlotTextureId(slot, null)
             runCatching { entry.producer.release() }
         }
         slotSurfaces.clear()
@@ -162,11 +233,6 @@ class KtuberPlayerPlugin(
         appContext = null
     }
 
-    /**
-     * Ensures a Flutter [TextureRegistry.SurfaceProducer] exists and is attached to [slot].
-     * Used by `MainActivity`'s `--es bench_video_id` CLI benchmark hook so video decoding and
-     * `T6_FirstFrameRendered` / `KTUBER_TTFF` fire even before Dart invokes `initialize`.
-     */
     fun ensureSlotSurface(slot: String): Long? {
         val registry = textureRegistry ?: return null
         val currentEngine = engine ?: return null
@@ -185,17 +251,24 @@ class KtuberPlayerPlugin(
 
     override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
         eventSink = events
+        engine?.setQueueCommandsEnabled(events != null)
     }
 
     override fun onCancel(arguments: Any?) {
         eventSink = null
+        engine?.setQueueCommandsEnabled(false)
     }
 
     override fun onEngineEvent(event: Map<String, Any?>) {
         runOnMainImmediately {
             eventSink?.success(event)
+            if (event["slot"] == KtuberMedia3Engine.SLOT_WATCH_NEXT && event["type"] == "standbyTexture") {
+                pendingAlternate?.let { prepare ->
+                    pendingAlternate = null
+                    mainHandler.post { prepare() }
+                }
+            }
             if (event["slot"] == KtuberMedia3Engine.SLOT_MAIN && event["type"] == "firstFrame") {
-                // Permission UI must not compete with player startup or the first frame.
                 mainHandler.post { onRequestNotificationPermission?.invoke() }
             }
         }
@@ -219,6 +292,7 @@ class KtuberPlayerPlugin(
     override fun onPlaybackActiveChanged(slot: String, isPlaying: Boolean) {
         if (slot == KtuberMedia3Engine.SLOT_MAIN) {
             mainHandler.post {
+                if (!isAttached || engine?.isSlotPlaying(slot) != isPlaying) return@post
                 if (isPlaying) {
                     ensureMediaSessionBound()
                 }
@@ -310,11 +384,60 @@ class KtuberPlayerPlugin(
         try {
             when (call.method) {
                 "initialize" -> handleInitialize(call, currentEngine, result)
+                "markWatchPrivate" -> result.success(currentEngine.markWatchPrivate(
+                    call.argument<String>("videoId").orEmpty(),
+                    call.argument<Number>("playGeneration")?.toLong(),
+                ))
+                "getSlotSnapshot" -> result.success(currentEngine.getSlotSnapshot(requireSlot(call)))
+                "getCredentialState" -> result.success(currentEngine.poTokenProvider.credentialState.name)
+                "setContentCountry" -> {
+                    if (currentEngine.extractor.setContentCountry(call.argument<String>("gl").orEmpty())) {
+                        discardWatchStandby()
+                        activePlayJobs.remove(KtuberMedia3Engine.SLOT_SHORTS_NEXT)?.cancel()
+                        currentEngine.releaseStandbyShorts()
+                    }
+                    result.success(true)
+                }
+                "applyRemoteClientConfig" -> {
+                    val applied = currentEngine.extractor.applyRemoteClientConfig(
+                        call.argument<String>("json").orEmpty(),
+                        replace = call.argument<Boolean>("replace") ?: true,
+                    )
+                    if (applied) {
+                        discardWatchStandby()
+                        activePlayJobs.remove(KtuberMedia3Engine.SLOT_SHORTS_NEXT)?.cancel()
+                        currentEngine.releaseStandbyShorts()
+                    }
+                    result.success(applied)
+                }
+                "resetRemoteClientConfig" -> {
+                    val changed = currentEngine.extractor.resetRemoteClientConfig()
+                    if (changed) {
+                        discardWatchStandby()
+                        activePlayJobs.remove(KtuberMedia3Engine.SLOT_SHORTS_NEXT)?.cancel()
+                        currentEngine.releaseStandbyShorts()
+                    }
+                    result.success(changed)
+                }
+                "resetPlaybackIdentityContext" -> pluginScope.launch {
+                    discardWatchStandby()
+                    activePlayJobs.remove(KtuberMedia3Engine.SLOT_SHORTS_NEXT)?.cancel()
+                    currentEngine.releaseStandbyShorts()
+                    try {
+                        withContext(Dispatchers.IO) { currentEngine.extractor.resetPlaybackIdentityContext() }
+                        result.success(true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        result.error("IDENTITY_RESET_FAILED", "Could not reset native playback session", null)
+                    }
+                }
                 "getCachedManifestFormats" -> result.success(
                     currentEngine.getCachedManifestFormats(call.argument<String>("videoId").orEmpty())?.let {
                         mapOf(
                             "videoId" to it.videoId,
-                            "isLive" to it.isLive,
+                            "isLive" to it.isActiveLive,
+                            "broadcastLifecycle" to it.broadcastLifecycle.name,
                             "approxDurationMs" to it.durationMs,
                             "videoStreams" to it.videoStreams.map(::downloadFormat),
                             "audioStreams" to it.audioStreams.map(::downloadFormat),
@@ -323,6 +446,7 @@ class KtuberPlayerPlugin(
                     },
                 )
                 "clearMediaCache", "getCacheSizeBytes" -> pluginScope.launch {
+                    if (call.method == "clearMediaCache") discardWatchStandby()
                     try {
                         val value = withContext(Dispatchers.IO) {
                             if (call.method == "clearMediaCache") currentEngine.clearCache()
@@ -333,9 +457,21 @@ class KtuberPlayerPlugin(
                         result.error("CACHE_ERROR", e.message, null)
                     }
                 }
-                "setAudioOnlyMode" -> result.success(
-                    currentEngine.setAudioOnlyMode(requireSlot(call), call.argument<Boolean>("enabled") == true),
-                )
+                "setAudioOnlyMode" -> {
+                    val enabled = call.argument<Boolean>("enabled") == true
+                    if (enabled) discardWatchStandby()
+                    result.success(currentEngine.setAudioOnlyMode(requireSlot(call), enabled))
+                }
+                "markWatchTap" -> {
+                    val id = call.argument<String>("videoId").orEmpty()
+                    val upMs = call.argument<Number>("upMs")?.toLong()
+                    val touch = upMs?.let { touches.take(it, SystemClock.uptimeMillis()) }
+                    acceptedTap = touch?.let { id to it }
+                    if (upMs != null) {
+                        Log.i("KTUBER_WATCH_TAP", "videoId=$id tapMs=$upMs matched=${touch != null}")
+                    }
+                    result.success(acceptedTap != null)
+                }
                 "prefetchPointerDown" -> {
                     val videoId = call.argument<String>("videoId").orEmpty()
                     val role = parseRole(call.argument<String>("role"))
@@ -346,32 +482,37 @@ class KtuberPlayerPlugin(
                         preferredQualityHeight = call.argument<Number>("preferredQualityHeight")?.toInt() ?: 0,
                     ))
                 }
-                "prefetchWatch" -> {
-                    val rawList = call.argument<List<*>>("videoIds").orEmpty()
-                    val ids = rawList.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
-                    val roles = call.argument<Map<*, *>>("roles").orEmpty()
-                    result.success(currentEngine.prefetchWatch(
-                        videoIds = ids,
-                        precacheFirst = call.argument<Boolean>("precacheFirst") ?: true,
-                        preferVietnameseAudio = call.argument<Boolean>("preferVietnameseAudio") ?: true,
-                        roles = ids.associate { it to parseRole(roles[it] as? String) },
-                        preferredQualityHeight = call.argument<Number>("preferredQualityHeight")?.toInt() ?: 0,
-                    ))
-                }
+                "prefetchWatch" -> result.success(prefetchWatch(call, currentEngine))
                 "preloadShorts" -> {
                     val rawList = call.argument<List<*>>("videoIds").orEmpty()
                     val ids = rawList.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }
                     result.success(currentEngine.preloadShorts(ids, call.argument<Boolean>("preferVietnameseAudio") ?: true))
                 }
-                "prepareNextShort" -> handlePrepareNextShort(call, currentEngine, result)
-                "activatePreparedShort" -> handleActivatePreparedShort(call, currentEngine, result)
+                "prepareNextShort" -> {
+                    discardWatchStandby()
+                    handlePrepareNextShort(call, currentEngine, result)
+                }
+                "activatePreparedShort" -> {
+                    discardWatchStandby()
+                    handleActivatePreparedShort(call, currentEngine, result)
+                }
                 "playVideo" -> handlePlayVideo(call, currentEngine, result)
                 "pause" -> {
                     val slot = requireSlot(call)
                     if (slot == KtuberMedia3Engine.SLOT_SHORTS) {
+                        val cancelledActiveLoad = activePlayJobs.remove(KtuberMedia3Engine.SLOT_SHORTS)?.also {
+                            it.cancel()
+                        } != null
                         activePlayJobs.remove(KtuberMedia3Engine.SLOT_SHORTS_NEXT)?.cancel()
+                        activeStandbyPreparation = null
+                        if (cancelledActiveLoad) {
+                            result.success(currentEngine.cancelPendingShortsLoadAndReset())
+                        } else {
+                            result.success(currentEngine.pause(slot))
+                        }
+                    } else {
+                        result.success(currentEngine.pause(slot))
                     }
-                    result.success(currentEngine.pause(slot))
                 }
                 "resume" -> {
                     val slot = requireSlot(call)
@@ -395,6 +536,7 @@ class KtuberPlayerPlugin(
                         }
                     }
                     if (slot == KtuberMedia3Engine.SLOT_MAIN) {
+                        discardWatchStandby()
                         slotSurfaces[slot]?.let {
                             it.width = 0
                             it.height = 0
@@ -403,10 +545,17 @@ class KtuberPlayerPlugin(
                     }
                     result.success(currentEngine.stop(slot))
                 }
+                "previewSeek" -> {
+                    val videoId = call.argument<String>("videoId")
+                    val generation = call.argument<Number>("playGeneration")?.toLong()
+                    result.success(videoId != null && generation != null &&
+                        currentEngine.previewSeek(videoId, generation, call.argument<Number>("positionMs")?.toLong()))
+                }
+                "seekToLiveEdge" -> result.success(currentEngine.seekToLiveEdge(requireSlot(call)))
                 "seekTo" -> {
                     val slot = requireSlot(call)
-                    val posMs = (call.argument<Number>("positionMs"))?.toLong() ?: 0L
-                    result.success(currentEngine.seekTo(slot, posMs))
+                    val posMs = call.argument<Number>("positionMs")?.toLong()
+                    result.success(posMs != null && currentEngine.seekTo(slot, posMs))
                 }
                 "setPlaybackRate" -> {
                     val slot = requireSlot(call)
@@ -426,7 +575,8 @@ class KtuberPlayerPlugin(
                 "setQuality" -> {
                     val slot = requireSlot(call)
                     val maxHeight = (call.argument<Number>("maxHeight"))?.toInt() ?: 0
-                    result.success(currentEngine.setQuality(slot, maxHeight))
+                    val fixedMode = call.argument<Boolean>("fixedMode") ?: false
+                    result.success(currentEngine.setQuality(slot, maxHeight, fixedMode))
                 }
                 "setAudioTrack" -> {
                     val slot = requireSlot(call)
@@ -442,7 +592,13 @@ class KtuberPlayerPlugin(
                         slot, gains,
                         call.argument<Int>("bassBoostStrength") ?: 0,
                         call.argument<Int>("virtualizerStrength") ?: 0,
+                        call.argument<Int>("loudnessGainMb") ?: 0,
                     ))
+                }
+                "setSkipSilence" -> {
+                    val slot = requireSlot(call)
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    result.success(currentEngine.setSkipSilence(slot, enabled))
                 }
                 "getTelemetry" -> {
                     val slot = requireSlot(call)
@@ -457,6 +613,7 @@ class KtuberPlayerPlugin(
                         releaseSlotSurface(KtuberMedia3Engine.SLOT_SHORTS_NEXT, currentEngine)
                     }
                     if (slot == KtuberMedia3Engine.SLOT_MAIN) {
+                        discardWatchStandby()
                         releaseMediaController()
                         onMainPlaybackChanged?.invoke(false, -1, -1)
                     }
@@ -465,7 +622,7 @@ class KtuberPlayerPlugin(
                 else -> result.notImplemented()
             }
         } catch (t: Throwable) {
-            Log.e(TAG, "MethodCall '${call.method}' failed: ${t.message}", t)
+            Log.e(TAG, "MethodCall '${call.method}' failed: ${t.javaClass.simpleName}")
             result.error("MEDIA_ENGINE_ERROR", t.message ?: "Unexpected media engine error", null)
         }
     }
@@ -519,9 +676,114 @@ class KtuberPlayerPlugin(
             "hwVp9" to info.hwVp9,
         )
         if (activeSnapshot != null) {
-            response["activeSnapshot"] = activeSnapshot
+            response["activeSnapshot"] = currentEngine.getSlotSnapshot(slot)
         }
         result.success(response)
+    }
+
+    private fun prefetchWatch(call: MethodCall, currentEngine: KtuberMedia3Engine): Boolean {
+        if (!watchForeground) return false
+        val ids = call.argument<List<String>>("videoIds").orEmpty().filter(String::isNotBlank)
+        val roles = call.argument<Map<String, String>>("roles").orEmpty()
+        val metadata = call.argument<Map<String, String>>("standbyMetadata")
+        val height = call.argument<Number>("preferredQualityHeight")?.toInt() ?: 0
+        val preferVi = call.argument<Boolean>("preferVietnameseAudio") ?: true
+        val primary = ids.firstOrNull()
+        val canPrepare = primary != null && metadata?.get("videoId") == primary
+        val startMs = if (canPrepare) metadata?.get("startPositionMs")?.toLongOrNull() ?: 0L else 0L
+        val secondary = ids.getOrNull(1)?.takeIf { canPrepare && it == metadata?.get("secondaryVideoId") }
+        val retained = currentEngine.retainedWatch(preferVi, height)
+        val keepPrimary = retained != null && primary == retained.videoId && startMs == 0L &&
+            parseRole(roles[primary]) == PlaybackRole.WATCH && (!canPrepare || ids.size == 1 || secondary == null)
+        if (keepPrimary) {
+            if (!retained.isReturn) mainHandler.removeCallbacks(expireQuickReturn)
+            if (ids.size == 1) {
+                currentEngine.watchPreloadController.cancelActivePreloads()
+                return true
+            }
+        } else if (retained == null || canPrepare) discardWatchStandby()
+        else if (retained.videoId in ids) return false
+        val epoch = watchEpoch
+
+        fun prepare(manifest: EngineStreamManifest, alternate: Boolean) {
+            val registry = textureRegistry ?: return
+            if (epoch != watchEpoch || !isAttached || !watchForeground) return
+            if (alternate && !currentEngine.canPrepareAlternateWatch()) return
+            val slot = if (alternate) KtuberMedia3Engine.SLOT_WATCH_ALTERNATE else KtuberMedia3Engine.SLOT_WATCH_NEXT
+            val request = PlayVideoRequest(
+                slot = KtuberMedia3Engine.SLOT_MAIN, videoId = manifest.videoId,
+                title = metadata?.get(if (alternate) "secondaryTitle" else "title"),
+                author = metadata?.get(if (alternate) "secondaryAuthor" else "author"),
+                thumbnailUrl = metadata?.get(if (alternate) "secondaryThumbnailUrl" else "thumbnailUrl"),
+                preferredQualityHeight = height, preferVietnameseAudio = preferVi,
+                startPositionMs = if (alternate) 0L else startMs,
+            )
+            if (!alternate) {
+                mainHandler.removeCallbacks(expireWatch)
+                mainHandler.postDelayed(expireWatch, WATCH_STANDBY_TTL_MS)
+                watchJob?.cancel()
+            } else {
+                alternateWatchJob?.cancel()
+            }
+            val job = pluginScope.launch {
+                var prepared = false
+                var cancelled = false
+                try {
+                    getOrCreateSurfaceEntry(slot, registry, currentEngine)
+                    prepared = currentEngine.prepareWatchStandby(request, manifest, alternate)
+                } catch (ce: CancellationException) {
+                    cancelled = true
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "Watch standby unavailable for ${manifest.videoId}: ${e.javaClass.simpleName}")
+                } finally {
+                    if (!prepared && epoch == watchEpoch) {
+                        if (alternate) {
+                            releaseSlotSurface(slot, currentEngine)
+                            currentEngine.disposeSlot(slot)
+                        } else {
+                            discardWatchStandby()
+                            if (!cancelled && isAttached && watchForeground && engine === currentEngine) {
+                                currentEngine.prefetchWatch(
+                                    videoIds = listOf(manifest.videoId),
+                                    precacheFirst = true,
+                                    preferVietnameseAudio = preferVi,
+                                    roles = mapOf(manifest.videoId to PlaybackRole.WATCH),
+                                    preferredQualityHeight = height,
+                                    primaryStartPositionMs = startMs,
+                                    onPrimaryReady = null,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            if (!alternate) {
+                watchJob = job
+            } else {
+                alternateWatchJob = job
+            }
+        }
+
+        return currentEngine.prefetchWatch(
+            videoIds = ids,
+            precacheFirst = call.argument<Boolean>("precacheFirst") ?: true,
+            preferVietnameseAudio = preferVi,
+            roles = ids.associateWith { parseRole(roles[it]) },
+            preferredQualityHeight = height,
+            primaryStartPositionMs = startMs,
+            primaryPrepared = keepPrimary,
+            onPrimaryReady = if (!canPrepare) null else { manifest ->
+                if (manifest.videoId == primary) mainHandler.post { prepare(manifest, alternate = false) }
+            },
+            onSecondaryHeadReady = if (secondary == null) null else { manifest ->
+                mainHandler.post {
+                    if (epoch != watchEpoch || manifest.videoId != secondary) return@post
+                    if (currentEngine.canPrepareAlternateWatch()) prepare(manifest, alternate = true)
+                    else pendingAlternate = { prepare(manifest, alternate = true) }
+                }
+            },
+        )
     }
 
     private fun handlePlayVideo(
@@ -536,11 +798,11 @@ class KtuberPlayerPlugin(
             return
         }
 
-        // Ensure surface exists & is valid/attached if slot was already initialized.
         slotSurfaces[slot]?.let { entry ->
             val validSurface = entry.currentSurface?.takeIf { it.isValid }
                 ?: runCatching { entry.producer.surface }.getOrNull()?.takeIf { it.isValid }
             if (validSurface != null) {
+                if (entry.currentSurface !== validSurface) entry.surfaceEpoch++
                 entry.currentSurface = validSurface
                 currentEngine.setVideoSurface(slot, validSurface, textureId = entry.producer.id())
             } else {
@@ -548,9 +810,13 @@ class KtuberPlayerPlugin(
             }
         }
 
+        val gesture = if (slot == KtuberMedia3Engine.SLOT_MAIN) {
+            acceptedTap.also { acceptedTap = null }?.takeIf { it.first == videoId }?.second
+        } else null
         val request = PlayVideoRequest(
             slot = slot,
             videoId = videoId,
+            gesture = gesture,
             role = parseRole(call.argument<String>("role")),
             title = call.argument<String>("title"),
             author = call.argument<String>("author"),
@@ -563,35 +829,78 @@ class KtuberPlayerPlugin(
             startPositionMs = call.argument<Number>("startPositionMs")?.toLong() ?: 0L,
             localUri = call.argument<String>("localUri")?.trim()?.takeIf { it.isNotEmpty() },
             isAudioOnly = call.argument<Boolean>("isAudioOnly") == true,
+            privatePlayback = call.argument<Boolean>("privatePlayback") == true,
+            networkRetries = call.argument<Int>("networkRetries") ?: 0,
+            preferredAudioLanguage = call.argument<String>("preferredAudioLanguage"),
+            fixedQuality = call.argument<Boolean>("fixedQuality") == true,
         )
 
+        if (gesture != null) {
+            Log.i("KTUBER_WATCH_START", "videoId=$videoId tapMs=${gesture.upMs} startMs=${request.startPositionMs}")
+        }
         if (slot == KtuberMedia3Engine.SLOT_MAIN) {
-            slotSurfaces[slot]?.let {
-                it.width = 0
-                it.height = 0
-            }
             onMainPlaybackChanged?.invoke(false, -1, -1)
             if (request.autoPlay) {
                 ensureMediaSessionBound()
             }
         }
 
-        // Immediately cancel any previous in-flight playVideo job on this slot so stale
-        // InnerTube network requests are aborted without starving the newly tapped video.
         activePlayJobs.remove(slot)?.cancel()
         var currentJob: Job? = null
         currentJob = pluginScope.launch {
             try {
-                val payload = currentEngine.playVideo(request)
-                if (isAttached) result.success(payload)
+                val next = if (slot == KtuberMedia3Engine.SLOT_MAIN) currentEngine.watchActivationSlot(videoId) else null
+                val hit = if (next != null && slotSurfaces[next]?.currentSurface?.isValid == true) {
+                    currentEngine.tryActivateWatch(request) {
+                        swapSurfaceEntriesOnMain(KtuberMedia3Engine.SLOT_MAIN, next)
+                    }
+                } else null
+                if (hit == null) {
+                    discardWatchStandbyDeferred()
+                    if (slot == KtuberMedia3Engine.SLOT_MAIN) {
+                        slotSurfaces[slot]?.let {
+                            it.width = 0
+                            it.height = 0
+                        }
+                    }
+                    val payload = currentEngine.playVideo(request)
+                    if (isAttached) result.success(payload + ("textureId" to slotSurfaces[slot]?.producer?.id()))
+                } else {
+                    val epoch = ++watchEpoch
+                    pendingAlternate = null
+                    mainHandler.removeCallbacks(expireQuickReturn)
+                    runCatching {
+                        val retained = currentEngine.retainedWatch(
+                            request.preferVietnameseAudio, request.preferredQualityHeight ?: 0,
+                        )
+                        if (retained != null) {
+                            mainHandler.postDelayed(expireQuickReturn, KtuberMedia3Engine.QUICK_RETURN_MS)
+                        }
+                        if (retained == null || (next != slot && next != retained.slot)) {
+                            mainHandler.postDelayed({
+                                if (epoch != watchEpoch) return@postDelayed
+                                if (retained == null) discardWatchStandby()
+                                else if (next != null && next != slot) {
+                                    releaseSlotSurface(next, currentEngine)
+                                    currentEngine.disposeSlot(next)
+                                }
+                            }, if (next == KtuberMedia3Engine.SLOT_WATCH_ALTERNATE) 120L else 0L)
+                        }
+                    }.onFailure { err ->
+                        Log.w(TAG, "Post-activation standby cleanup failed: ${err.javaClass.simpleName}")
+                    }
+                    if (isAttached) result.success(hit)
+                }
             } catch (ce: CancellationException) {
                 if (isAttached) {
                     result.error("SUPERSEDED", ce.message ?: "Superseded by newer playVideo request", null)
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "playVideo($slot, $videoId) failed: ${t.message}", t)
+                Log.e(TAG, "playVideo($slot, $videoId) failed: ${t.javaClass.simpleName}")
                 if (isAttached) {
-                    result.error("PLAY_VIDEO_ERROR", t.message ?: "Failed to play video", null)
+                    val code = (t as? InnerTubeException)?.accessErrorCode
+                        ?: if (t is java.net.SocketTimeoutException) "TIMEOUT" else "PLAY_VIDEO_ERROR"
+                    result.error(code, code, currentEngine.playFailureDetails(slot, videoId, t))
                 }
             } finally {
                 val job = currentJob
@@ -651,7 +960,7 @@ class KtuberPlayerPlugin(
                     result.error("SUPERSEDED", ce.message ?: "Superseded prepareNextShort request", null)
                 }
             } catch (t: Throwable) {
-                Log.w(TAG, "prepareNextShort($videoId) failed: ${t.message}", t)
+                Log.w(TAG, "prepareNextShort($videoId) failed: ${t.javaClass.simpleName}")
                 if (isAttached) {
                     result.error("PREPARE_NEXT_SHORT_ERROR", t.message ?: "Failed to prepare next Short", null)
                 }
@@ -694,13 +1003,16 @@ class KtuberPlayerPlugin(
             val validSurface = standbyEntry.currentSurface?.takeIf { it.isValid }
                 ?: runCatching { standbyEntry.producer.surface }.getOrNull()?.takeIf { it.isValid }
             if (validSurface != null) {
+                if (standbyEntry.currentSurface !== validSurface) standbyEntry.surfaceEpoch++
                 standbyEntry.currentSurface = validSurface
                 currentEngine.setVideoSurface(standbySlot, validSurface, textureId = standbyEntry.producer.id())
             } else {
+                currentEngine.clearVideoSurface(standbySlot, standbyEntry.currentSurface)
                 currentEngine.setSlotTextureId(standbySlot, standbyEntry.producer.id())
             }
         }
 
+        val forceRefresh = call.argument<Boolean>("forceRefresh") ?: false
         val request = ActivatePreparedShortRequest(
             videoId = videoId,
             title = call.argument<String>("title"),
@@ -708,37 +1020,57 @@ class KtuberPlayerPlugin(
             thumbnailUrl = call.argument<String>("thumbnailUrl"),
             preferVietnameseAudio = call.argument<Boolean>("preferVietnameseAudio") ?: true,
             loop = call.argument<Boolean>("loop") ?: true,
+            forceRefresh = forceRefresh,
         )
 
         activePlayJobs.remove(activeSlot)?.cancel()
-        val matchingStandbyJob = activeStandbyPreparation?.let { (preparingId, job) ->
-            job.takeIf { preparingId == videoId && activePlayJobs[standbySlot] === job }
+        val matchingStandbyJob = if (forceRefresh) {
+            activePlayJobs.remove(standbySlot)?.cancel()
+            activeStandbyPreparation = null
+            null
+        } else {
+            activeStandbyPreparation?.let { (preparingId, job) ->
+                job.takeIf { preparingId == videoId && activePlayJobs[standbySlot] === job }
+            }.also { matched ->
+                if (matched == null) activePlayJobs.remove(standbySlot)?.cancel()
+            }
         }
-        if (matchingStandbyJob == null) activePlayJobs.remove(standbySlot)?.cancel()
         var currentJob: Job? = null
         currentJob = pluginScope.launch {
             try {
+                var timedOutStandbyJob: Job? = null
                 if (matchingStandbyJob != null) {
-                    withTimeoutOrNull(STANDBY_HANDOFF_TIMEOUT_MS) { matchingStandbyJob.join() }
-                    // Clear a timed-out match or a superseding preparation before the engine
-                    // swaps the slots. A completed match has already removed itself.
-                    activePlayJobs.remove(standbySlot)?.cancel()
+                    val finished = withTimeoutOrNull(STANDBY_HANDOFF_TIMEOUT_MS) { matchingStandbyJob.join() } != null
+                    if (finished) {
+                        activePlayJobs.remove(standbySlot)?.cancel()
+                    } else {
+                        timedOutStandbyJob = matchingStandbyJob
+                        activeStandbyPreparation = null
+                        if (activePlayJobs[standbySlot] === matchingStandbyJob) {
+                            activePlayJobs.remove(standbySlot, matchingStandbyJob)
+                        }
+                    }
                 }
-                val payload = currentEngine.activatePreparedShort(
-                    request = request,
-                    onShortsSlotsSwappedOnMain = {
-                        swapShortsSurfaceEntriesOnMain()
-                    },
-                )
+                val payload = try {
+                    currentEngine.activatePreparedShort(
+                        request = request,
+                        onShortsSlotsSwappedOnMain = {
+                            swapSurfaceEntriesOnMain(KtuberMedia3Engine.SLOT_SHORTS, KtuberMedia3Engine.SLOT_SHORTS_NEXT)
+                        },
+                    )
+                } finally {
+                    timedOutStandbyJob?.cancel()
+                }
                 if (isAttached) result.success(payload)
             } catch (ce: CancellationException) {
                 if (isAttached) {
                     result.error("SUPERSEDED", ce.message ?: "Superseded activatePreparedShort request", null)
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "activatePreparedShort($videoId) failed: ${t.message}", t)
+                Log.e(TAG, "activatePreparedShort($videoId) failed: ${t.javaClass.simpleName}")
                 if (isAttached) {
-                    result.error("ACTIVATE_SHORT_ERROR", t.message ?: "Failed to activate Short", null)
+                    result.error("ACTIVATE_SHORT_ERROR", "Failed to activate Short",
+                        currentEngine.playFailureDetails(activeSlot, videoId, t))
                 }
             } finally {
                 val job = currentJob
@@ -752,16 +1084,16 @@ class KtuberPlayerPlugin(
         }
     }
 
-    private fun swapShortsSurfaceEntriesOnMain() {
-        val oldActive = slotSurfaces.remove(KtuberMedia3Engine.SLOT_SHORTS)
-        val oldStandby = slotSurfaces.remove(KtuberMedia3Engine.SLOT_SHORTS_NEXT)
+    private fun swapSurfaceEntriesOnMain(active: String, standby: String) {
+        val oldActive = slotSurfaces.remove(active)
+        val oldStandby = slotSurfaces.remove(standby)
         if (oldStandby != null) {
-            oldStandby.slot = KtuberMedia3Engine.SLOT_SHORTS
-            slotSurfaces[KtuberMedia3Engine.SLOT_SHORTS] = oldStandby
+            oldStandby.slot = active
+            slotSurfaces[active] = oldStandby
         }
         if (oldActive != null) {
-            oldActive.slot = KtuberMedia3Engine.SLOT_SHORTS_NEXT
-            slotSurfaces[KtuberMedia3Engine.SLOT_SHORTS_NEXT] = oldActive
+            oldActive.slot = standby
+            slotSurfaces[standby] = oldActive
         }
     }
 
@@ -783,6 +1115,7 @@ class KtuberPlayerPlugin(
             val surface = existing.currentSurface?.takeIf { it.isValid }
                 ?: runCatching { existing.producer.surface }.getOrNull()?.takeIf { it.isValid }
             if (surface != null) {
+                if (existing.currentSurface !== surface) existing.surfaceEpoch++
                 existing.currentSurface = surface
                 currentEngine.setVideoSurface(slot, surface, textureId = existing.producer.id())
             } else {
@@ -802,10 +1135,6 @@ class KtuberPlayerPlugin(
             runCatching { producer.setSize(initialWidth, initialHeight) }
         }
 
-        // Flutter 3.41.9 SurfaceProducer.Callback:
-        // Execute SYNCHRONOUSLY when already on the main looper!
-        // Always read `entry.slot` dynamically so atomic Shorts active <-> standby swaps
-        // continue re-attaching / cleaning up the correct ExoPlayer slot across background/PiP.
         producer.setCallback(
             object : TextureRegistry.SurfaceProducer.Callback {
                 override fun onSurfaceAvailable() {
@@ -816,12 +1145,9 @@ class KtuberPlayerPlugin(
                             runCatching { producer.setSize(entry.width, entry.height) }
                         }
                         val freshSurface = runCatching { producer.surface }.getOrNull()
+                        entry.surfaceEpoch++
                         entry.currentSurface = freshSurface
                         currentEngine.setVideoSurface(currentSlot, freshSurface, textureId = producer.id())
-                        // When returning from background/PiP while paused, MediaCodec will not
-                        // emit a new frame to the fresh ImageReader until nudged. Perform a 1 ms
-                        // exact seek (bypassing ExoPlayer's same-ms no-op short-circuit) to repaint
-                        // the paused frame while suppressing transient buffering spinner flashes.
                         if (freshSurface != null && freshSurface.isValid) {
                             currentEngine.refreshPausedFrame(currentSlot)
                         }
@@ -829,13 +1155,19 @@ class KtuberPlayerPlugin(
                 }
 
                 override fun onSurfaceCleanup() {
-                    // MUST complete before ImageReaderSurfaceProducer.cleanup() closes its ImageReaders.
+                    val capturedSlot = entry.slot
+                    val capturedSurface = entry.currentSurface
+                    val capturedEpoch = entry.surfaceEpoch
                     runOnMainBlocking(timeoutMs = 1_000L) {
+                        if (entry.surfaceEpoch != capturedEpoch) {
+                            return@runOnMainBlocking
+                        }
                         val currentSlot = entry.slot
-                        val staleSurface = entry.currentSurface
                         entry.currentSurface = null
                         if (slotSurfaces[currentSlot] === entry) {
-                            currentEngine.clearVideoSurface(currentSlot, staleSurface)
+                            currentEngine.clearVideoSurface(currentSlot, capturedSurface)
+                        } else if (capturedSurface != null && slotSurfaces[capturedSlot] !== entry) {
+                            currentEngine.clearVideoSurface(capturedSlot, capturedSurface)
                         }
                     }
                 }
@@ -855,8 +1187,10 @@ class KtuberPlayerPlugin(
 
     private fun releaseSlotSurface(slot: String, currentEngine: KtuberMedia3Engine) {
         val entry = slotSurfaces.remove(slot) ?: return
-        currentEngine.clearVideoSurface(slot, entry.currentSurface)
+        val capturedSurface = entry.currentSurface
+        entry.surfaceEpoch++
         entry.currentSurface = null
+        currentEngine.clearVideoSurface(slot, capturedSurface)
         runCatching { entry.producer.release() }
     }
 
@@ -883,10 +1217,6 @@ class KtuberPlayerPlugin(
         mediaControllerFuture = null
     }
 
-    /**
-     * Binds to [KtuberMediaSessionService] via Media3 [MediaController] while the Activity is
-     * in the foreground so Android cleanly promotes the service for Background Play.
-     */
     private fun ensureMediaSessionBound() {
         val context = appContext ?: return
         mainHandler.removeCallbacks(retryBinding)
@@ -963,6 +1293,8 @@ class KtuberPlayerPlugin(
         private const val TAG = "KtuberPlayerPlugin"
         private const val PO_TOKEN_WARMUP_DELAY_MS = 1_200L
         private const val STANDBY_HANDOFF_TIMEOUT_MS = 450L
+        private const val WATCH_STANDBY_TTL_MS = 120_000L
+        private const val DEFERRED_STANDBY_TEARDOWN_MS = 250L
         const val METHOD_CHANNEL = "com.ktuber.ktuber/media_engine"
         const val EVENT_CHANNEL = "com.ktuber.ktuber/media_engine_events"
     }

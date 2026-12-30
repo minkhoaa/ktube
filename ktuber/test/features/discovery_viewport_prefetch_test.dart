@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ktuber/core/innertube/innertube_client.dart';
 import 'package:ktuber/core/innertube/models/channel_detail.dart';
 import 'package:ktuber/core/innertube/models/paged_result.dart';
+import 'package:ktuber/core/innertube/models/playlist_detail.dart';
 import 'package:ktuber/core/innertube/models/search_filter.dart';
 import 'package:ktuber/core/innertube/models/search_result_item.dart';
 import 'package:ktuber/core/innertube/models/video_item.dart';
@@ -13,6 +14,7 @@ import 'package:ktuber/core/storage/search_history_store.dart';
 import 'package:ktuber/features/channel/presentation/channel_screen.dart';
 import 'package:ktuber/features/player/presentation/persistent_shell.dart';
 import 'package:ktuber/features/player/providers/player_provider.dart';
+import 'package:ktuber/features/playlist/presentation/playlist_screen.dart';
 import 'package:ktuber/features/search/presentation/search_screen.dart';
 import 'package:ktuber/features/subscriptions/presentation/subscriptions_screen.dart';
 import 'package:ktuber/features/subscriptions/providers/subscriptions_provider.dart';
@@ -37,6 +39,13 @@ class _Player extends StateNotifier<KtuberPlayerState>
   _Player() : super(const KtuberPlayerState(status: PlaybackStatus.idle));
 
   final calls = <List<String>>[];
+
+  void mini(VideoItem? video) {
+    state = KtuberPlayerState(
+      currentVideo: video,
+      status: video == null ? PlaybackStatus.idle : PlaybackStatus.playing,
+    );
+  }
 
   @override
   Future<void> prefetchPointerDown(VideoItem video) async {}
@@ -151,6 +160,44 @@ void main() {
     expect(calls, 3);
   });
 
+  testWidgets('Search and playlists warm only the first visible rows before the scroll debounce', (tester) async {
+    for (final page in <Widget>[
+      const SearchScreen(initialQuery: 'result'),
+      PlaylistScreen(initialPlaylist: PlaylistDetail(
+        id: 'PL', title: 'Playlist', author: 'KT', videos: _videos('result'),
+      )),
+    ]) {
+      final player = await _mount(tester, page);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 79));
+      expect(player.calls, isEmpty);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(player.calls.single, ['result-0', 'result-1']);
+      await tester.pump(_idle);
+      expect(player.calls, hasLength(1));
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
+  });
+
+  testWidgets('closing the miniplayer rechecks resume for the unchanged playlist viewport', (tester) async {
+    final player = await _mount(tester, PlaylistScreen(initialPlaylist: PlaylistDetail(
+      id: 'PL', title: 'Playlist', author: 'KT', videos: _videos('row'),
+    )));
+    player.mini(_video('row-0'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(player.calls.single, ['row-0', 'row-1']);
+    player.mini(null);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 79));
+    expect(player.calls, hasLength(1));
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(player.calls, hasLength(2));
+    expect(player.calls.last, player.calls.first);
+    await tester.pump(_idle);
+    expect(player.calls, hasLength(2));
+  });
+
   testWidgets('Search cancels on pointer down and rewarms after collapse', (
     tester,
   ) async {
@@ -176,7 +223,7 @@ void main() {
       expect(player.calls, hasLength(i));
       expanded.state = false;
       await tester.pump();
-      await tester.pump(_idle);
+      await tester.pump(const Duration(milliseconds: 80));
       expect(player.calls, hasLength(i + 1));
       expect(player.calls.last, ['result-0', 'result-1']);
     }

@@ -21,21 +21,20 @@ class CommentsPageResult {
 }
 
 class CommentsEndpoint {
-  // Commands can be wrapped in buttons, dialogs or command executors.
-  static dynamic _find(dynamic node, String key) {
+  static dynamic _findFirstValueByKey(dynamic node, String key) {
     if (node is Map && node.containsKey(key)) return node[key];
     if (node is Map || node is List) {
       for (final child in node is Map ? node.values : node) {
-        final found = _find(child, key);
+        final found = _findFirstValueByKey(child, key);
         if (found != null) return found;
       }
     }
     return null;
   }
 
-  static String? _token(dynamic node) =>
-      _find(node, 'continuationCommand')?['token'] ??
-      _find(node, 'nextContinuationData')?['continuation'];
+  static String? _extractContinuationToken(dynamic node) =>
+      _findFirstValueByKey(node, 'continuationCommand')?['token'] ??
+      _findFirstValueByKey(node, 'nextContinuationData')?['continuation'];
 
   static CommentsPageResult parse(Json json) {
     final entities = <String, Map>{};
@@ -72,12 +71,20 @@ class CommentsEndpoint {
           entities[model?['toolbarSurfaceKey']]?['engagementToolbarSurfaceEntityPayload'] ??
           legacy?['actionButtons']?['commentActionButtonsRenderer'] ??
           toolbar;
-      final rating =
-          entities[model?['toolbarStateKey']]?['engagementToolbarStateEntityPayload']?['likeState'] ??
-          legacy?['voteStatus'];
+      final toolbarState =
+          entities[model?['toolbarStateKey']]?['engagementToolbarStateEntityPayload'];
+      final rating = toolbarState?['likeState'] ?? legacy?['voteStatus'];
       final liked = rating == 'TOOLBAR_LIKE_STATE_LIKED' || rating == 'LIKE';
       final disliked =
           rating == 'TOOLBAR_LIKE_STATE_DISLIKED' || rating == 'DISLIKE';
+      final isPinned =
+          legacy?['pinnedCommentBadge'] != null ||
+          model?['pinnedText'] != null ||
+          properties?['pinnedText'] != null;
+      final isHearted =
+          toolbarState?['heartState'] == 'TOOLBAR_HEART_STATE_HEARTED' ||
+          legacy?['actionButtons']?['commentActionButtonsRenderer']?['creatorHeart']?['creatorHeartRenderer']?['isHearted'] ==
+              true;
       final actions = <String, List<String>>{};
       for (final name in ['like', 'dislike', 'unlike', 'undislike']) {
         final undo = name.startsWith('un');
@@ -86,7 +93,10 @@ class CommentsEndpoint {
         final command =
             surface?['${name}Command'] ??
             button?[undo ? 'toggledServiceEndpoint' : 'defaultServiceEndpoint'];
-        final endpoint = _find(command, 'performCommentActionEndpoint');
+        final endpoint = _findFirstValueByKey(
+          command,
+          'performCommentActionEndpoint',
+        );
         if (endpoint?['actions'] case List values) {
           actions[name] = values.whereType<String>().toList();
         } else if (endpoint?['action'] case String action) {
@@ -103,8 +113,8 @@ class CommentsEndpoint {
           toolbar?['likeCountA11y'];
       final replies = thread['replies']?['commentRepliesRenderer'];
       final replyParams =
-          _find(surface, 'createReplyParams') ??
-          _find(surface, 'createCommentReplyParams');
+          _findFirstValueByKey(surface, 'createReplyParams') ??
+          _findFirstValueByKey(surface, 'createCommentReplyParams');
       comments[id] = CommentThread(
         commentId: id,
         authorName: DiscoveryEndpoint.label(
@@ -128,7 +138,9 @@ class CommentsEndpoint {
         isChannelOwner:
             legacy?['authorIsChannelOwner'] == true ||
             author?['isCreator'] == true,
-        replyContinuationToken: _token(replies),
+        isPinned: isPinned,
+        isHearted: isHearted,
+        replyContinuationToken: _extractContinuationToken(replies),
         createReplyParams: replyParams,
         actions: actions,
         rating: liked
@@ -151,7 +163,7 @@ class CommentsEndpoint {
             node['commentViewModel'] != null) {
           readComment(node);
         } else if (node['commentsHeaderRenderer'] case Map header) {
-          final menu = _find(header, 'subMenuItems') as List? ?? [];
+          final menu = _findFirstValueByKey(header, 'subMenuItems') as List? ?? [];
           for (final (index, item) in menu.indexed) {
             final title = DiscoveryEndpoint.label(item['title']).toLowerCase();
             if (title.contains('new') ||
@@ -159,15 +171,15 @@ class CommentsEndpoint {
                 index == 1 &&
                     !title.contains('top') &&
                     !title.contains('hàng đầu')) {
-              newest = _token(item);
+              newest = _extractContinuationToken(item);
             } else {
-              top = _token(item);
+              top = _extractContinuationToken(item);
             }
           }
-          params = _find(header, 'createCommentParams');
+          params = _findFirstValueByKey(header, 'createCommentParams');
         } else if (node['continuationItemRenderer'] != null ||
             node['nextContinuationData'] != null) {
-          next = _token(node);
+          next = _extractContinuationToken(node);
         } else if (node['messageRenderer'] case Map message) {
           final label = DiscoveryEndpoint.label(message['text']).toLowerCase();
           disabled =
